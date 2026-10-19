@@ -1,0 +1,33 @@
+erDiagram
+    USERS ||--o{ MEMBERSHIPS : "belongs to orgs via"
+    ORGANIZATIONS ||--o{ MEMBERSHIPS : "has members via"
+    ORGANIZATIONS ||--o{ AUDIT_LOGS : "illustrative only"
+
+    USERS {
+        uuid id PK
+        text email "globally unique, case-insensitive"
+        text name
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    ORGANIZATIONS {
+        uuid id PK
+        text name
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    MEMBERSHIPS {
+        uuid id PK
+        uuid organization_id FK "NOT NULL"
+        uuid user_id FK "UNIQUE (organization_id, user_id)"
+        text role "storage type decided in ADR 4"
+        timestamptz created_at
+    }
+    AUDIT_LOGS {
+        uuid id PK
+        uuid organization_id FK "NOT NULL"
+        uuid actor_user_id "no FK, survives user deletion"
+        text event_type "e.g. membership.removed"
+        jsonb payload "snapshot: email, role"
+        timestamptz created_at
+    }

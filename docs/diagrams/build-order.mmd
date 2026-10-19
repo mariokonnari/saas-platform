@@ -9,7 +9,7 @@ flowchart LR
     end
     subgraph P3["3. Teams"]
         direction TB
-        C1[Orgs and invites] --> C2[RBAC] --> C3[Projects API/UI<br/>and audit log]
+        C0[Audit foundation<br/>table + in-transaction writer] --> C1[Orgs and invites] --> C2[RBAC] --> C3[Projects API/UI<br/>and audit query/UI]
     end
     subgraph P4["4. Money and ship"]
         direction TB

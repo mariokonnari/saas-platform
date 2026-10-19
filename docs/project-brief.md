@@ -51,7 +51,7 @@ Four phases, each step is one reviewable unit of work.
 
 1. **Foundation:** decisions (ADRs), scaffold, design foundation (creates `docs/design-principles.md`)
 2. **Identity:** data and tenancy (incl. `projects` schema), auth, jobs and email
-3. **Teams:** orgs and invites, RBAC, projects (API/UI) and audit log
+3. **Teams:** audit foundation (table and in-transaction writer), orgs and invites, RBAC, projects (API/UI) and audit query endpoint/UI
 4. **Money and ship:** Stripe, usage limits, security hardening, polish and deploy
 
 ```mermaid
@@ -66,7 +66,7 @@ flowchart LR
     end
     subgraph P3["3. Teams"]
         direction TB
-        C1[Orgs and invites] --> C2[RBAC] --> C3[Projects API/UI<br/>and audit log]
+        C0[Audit foundation<br/>table + in-transaction writer] --> C1[Orgs and invites] --> C2[RBAC] --> C3[Projects API/UI<br/>and audit query/UI]
     end
     subgraph P4["4. Money and ship"]
         direction TB
@@ -88,7 +88,7 @@ Source: [docs/diagrams/build-order.mmd](diagrams/build-order.mmd). Keep the two 
 | Invites | Teams | Auth, RBAC, background jobs (email), token security and expiry |
 | Roles and permissions | Teams | RBAC, tenancy tests |
 | Projects | Identity (schema), Teams (API/UI) | Tenant-owned data, isolation tests |
-| Audit log | Teams | Tenancy, RBAC (who can read it), append-only design |
+| Audit log | Teams (table and writer first, query/UI later) | Tenancy, RBAC (who can read it), append-only design |
 | Transactional emails | Identity | Background jobs, retries, templating |
 | Stripe subscriptions | Money and ship | Webhooks, idempotency, background jobs |
 | Usage limits | Money and ship | Plan enforcement, rate limiting, tenancy |
@@ -113,7 +113,7 @@ The order is fixed. Options are always presented first and the owner chooses (se
 | # | Title | Status |
 |---|---|---|
 | 0001 | [Tenancy model](adr/0001-tenancy-model.md) | Accepted |
-| 0002 | User, organization and membership data model | Proposed |
+| 0002 | [User, organization and membership data model](adr/0002-user-org-membership-model.md) | Accepted |
 | 0003 | Auth: sessions vs JWT | Proposed |
 | 0004 | RBAC model | Proposed |
 | 0005 | Background jobs | Proposed |
@@ -121,8 +121,15 @@ The order is fixed. Options are always presented first and the owner chooses (se
 | 0007 | Repo structure and frontend setup (incl. ORM / query layer) | Proposed |
 | 0008 | Testing strategy | Proposed |
 | 0009 | UI styling approach | Proposed |
+| 0010 | Audit log design | Proposed |
 
 Proposed means planned, not yet decided.
+
+Constraints from accepted ADRs on upcoming ones:
+
+- **ADR 0003 (from ADR 0002):** tokens and sessions are identity-only. Organization membership and role are looked up per request, never trusted as claims.
+- **ADR 0004 (from ADR 0002):** the role lives on the membership, and demoting the last owner is rejected.
+- **ADR 0010 scope:** append-only enforcement, what to record and never record, PII / email snapshot minimization, retention. It must be accepted before the audit foundation step at the start of the Teams phase.
 
 The index is append-only: ADRs created in later phases (for example active-org selection) get a new row, and existing rows are never renumbered.
 
@@ -133,6 +140,11 @@ Not covered by any ADR above yet, and where each will be decided:
 - Email provider: jobs-and-email phase
 - CI: scaffold phase
 - Hosting: final phase (polish and deploy)
+
+Explicit items assigned to phases:
+
+- **Auth phase:** sign-up, login and password-reset responses must not reveal whether an email already has an account (uniform responses, tested). ADR 0002 only covers the invite flow.
+- **Orgs phase:** the concurrency-safe mechanism for the last-owner rule (leave, removal and demotion).
 
 ## Risks and gaps
 

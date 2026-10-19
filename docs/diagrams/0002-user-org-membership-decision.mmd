@@ -1,0 +1,17 @@
+flowchart TD
+    Q{"How are users related<br/>to organizations?"}
+    Q --> A["A. Global users + memberships<br/>(many-to-many)"]
+    Q --> B["B. One organization per user"]
+    Q --> C["C. Per-organization user accounts"]
+
+    A ==>|"chosen (ADR 0002)"| M["users: global<br/>memberships: tenant-owned<br/>role lives on memberships<br/>email globally unique, case-insensitive"]
+    B -.->|"revisit if"| RB["Every login is for exactly one company<br/>and multi-org is never needed"]
+    C -.->|"revisit if"| RC["Strictly isolated workspaces<br/>with no shared identity"]
+
+    M --> L{"Member leaves<br/>or is removed"}
+    L ==>|"chosen"| H["Hard delete the membership row<br/>+ membership.removed audit event<br/>in the same transaction"]
+    L -.->|"alternative"| S["Soft delete<br/>status + removed_at"]
+    S -.->|"revisit if"| RS["Former-member lists, suspension / reactivation,<br/>retention requirements"]
+
+    classDef chosen stroke-width:3px
+    class A,H chosen
