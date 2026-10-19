@@ -1,0 +1,26 @@
+erDiagram
+    USERS ||--o{ MEMBERSHIPS : "has"
+    ORGANIZATIONS ||--o{ MEMBERSHIPS : "has"
+    ORGANIZATIONS ||--o{ PROJECTS : "owns"
+    USERS ||--o{ PROJECTS : "created"
+
+    USERS {
+        uuid id PK
+        text email "global (ADR 0002)"
+    }
+    ORGANIZATIONS {
+        uuid id PK
+        text name
+    }
+    MEMBERSHIPS {
+        uuid id PK
+        uuid organization_id FK "NOT NULL"
+        uuid user_id FK "UNIQUE (organization_id, user_id)"
+        text role "database-enforced: owner, admin, member or viewer"
+    }
+    PROJECTS {
+        uuid id PK
+        uuid organization_id FK "NOT NULL"
+        text name
+        uuid created_by_user_id FK "NOT NULL, never changes, drives the own scope"
+    }

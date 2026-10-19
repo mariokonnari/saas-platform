@@ -21,6 +21,7 @@ A multi-tenant B2B SaaS built as a portfolio project to prepare for interviews. 
 - **OAuth** login (core auth is email/password with server-side sessions, per ADR 0003; OAuth would end by creating a session)
 - **Custom roles** (core RBAC uses a fixed role set)
 - **Postgres RLS** as a second layer of tenant isolation (core isolation is org-scoped queries in application code)
+- **Transfer or reassign a removed member's projects** (closes the documented re-join gap from ADR 0004, where a re-joining member regains `own` rights on projects they created)
 - **Session list** (user-visible list of their sessions with per-session revoke; core only has "log out everywhere")
 - **API tokens** (personal access tokens or API keys with hashed storage, expiry and revocation, for non-browser clients; own ADR when started)
 - **Remember-me rotation** (long-lived, hashed, rotating token that mints new sessions, with reuse detection; own ADR when started)
@@ -29,7 +30,7 @@ Stretch items are not built by default. If we skip them, they are named in inter
 
 ## Demo domain: projects
 
-The tenant-owned resource is **projects**: `id`, `organization_id`, `name`, timestamps.
+The tenant-owned resource is **projects**: `id`, `organization_id`, `name`, `created_by_user_id` (never changes; drives the `own` scope from ADR 0004), timestamps.
 
 - The table lands in the schema during the **data and tenancy** step (Identity phase), so tenant-isolation tests have a real target from the start.
 - Its API and UI come later, in the **projects and audit log** step (Teams phase).
@@ -54,7 +55,7 @@ Four phases, each step is one reviewable unit of work.
 
 1. **Foundation:** decisions (ADRs), scaffold, design foundation (creates `docs/design-principles.md`)
 2. **Identity:** data and tenancy (incl. `projects` schema), auth, jobs and email
-3. **Teams:** audit foundation (table and in-transaction writer), orgs and invites, RBAC, projects (API/UI) and audit query endpoint/UI
+3. **Teams:** audit foundation (table and in-transaction writer), authorization foundation (roles on memberships, authorization function, permission matrix, route registry, deny-by-default CI test), orgs and invites (built behind the authorization foundation), projects (API/UI) and audit query endpoint/UI
 4. **Money and ship:** Stripe, usage limits, security hardening, polish and deploy
 
 ```mermaid
@@ -69,7 +70,7 @@ flowchart LR
     end
     subgraph P3["3. Teams"]
         direction TB
-        C0[Audit foundation<br/>table + in-transaction writer] --> C1[Orgs and invites] --> C2[RBAC] --> C3[Projects API/UI<br/>and audit query/UI]
+        C0[Audit foundation<br/>table + in-transaction writer] --> C1["Authorization foundation<br/>roles, authorize function, matrix,<br/>route registry, CI test"] --> C2[Orgs and invites] --> C3[Projects API/UI<br/>and audit query/UI]
     end
     subgraph P4["4. Money and ship"]
         direction TB
@@ -88,8 +89,8 @@ Source: [docs/diagrams/build-order.mmd](diagrams/build-order.mmd). Keep the two 
 | Feature | Phase | Skills exercised |
 |---|---|---|
 | Organizations | Teams | Multi-tenancy, migrations, Zod |
-| Invites | Teams | Auth, RBAC, background jobs (email), token security and expiry |
-| Roles and permissions | Teams | RBAC, tenancy tests |
+| Invites | Teams (after the authorization foundation) | Auth, RBAC, background jobs (email), token security and expiry |
+| Roles and permissions | Teams (authorization foundation, before invites) | RBAC, tenancy tests |
 | Projects | Identity (schema), Teams (API/UI) | Tenant-owned data, isolation tests |
 | Audit log | Teams (table and writer first, query/UI later) | Tenancy, RBAC (who can read it), append-only design |
 | Transactional emails | Identity | Background jobs, retries, templating |
@@ -119,7 +120,7 @@ The order is fixed. Options are always presented first and the owner chooses (se
 | 0001 | [Tenancy model](adr/0001-tenancy-model.md) | Accepted |
 | 0002 | [User, organization and membership data model](adr/0002-user-org-membership-model.md) | Accepted |
 | 0003 | [Auth: sessions vs JWT](adr/0003-auth-sessions-vs-jwt.md) | Accepted |
-| 0004 | RBAC model | Proposed |
+| 0004 | [RBAC model](adr/0004-rbac-model.md) | Accepted |
 | 0005 | Background jobs | Proposed |
 | 0006 | Stripe source of truth and webhook strategy | Proposed |
 | 0007 | Repo structure and frontend setup (incl. ORM / query layer) | Proposed |
@@ -135,7 +136,10 @@ Constraints from accepted ADRs on upcoming ones:
   - **ADR 0005:** background jobs must support recurring jobs (expired-session cleanup).
   - **ADR 0007:** the frontend and API must be **same-site** in development and production (see Hosting constraint below).
 - **README / public descriptions:** must not claim that refresh-token rotation (or JWT auth) is implemented. It is explained in ADR 0003 and not built.
-- **ADR 0004 (from ADR 0002):** the role lives on the membership, and demoting the last owner is rejected.
+- **ADR 0004 (accepted):** fixed roles (owner, admin, member, viewer) with a permission matrix in code, one authorization function, deny by default, and an `own` / `any` scope for projects. It places constraints on later work:
+  - **ADR 0007 / 0008:** the framework must let CI enumerate the route table (every route declares a policy), and a lint rule must ban role-name checks outside the authorization module.
+  - **Teams phase:** the authorization foundation ships right after the audit foundation and before orgs and invites. The owner approves the permission matrix at that step. Confirmed defaults to approve there: billing owner-only; admins manage only members and viewers; role changes are audit events. List and bulk endpoints use `:any` permissions only.
+  - **Projects schema:** `created_by_user_id` (see Demo domain).
 - **ADR 0010 scope:** append-only enforcement, what to record and never record, PII / email snapshot minimization, retention. It must be accepted before the audit foundation step at the start of the Teams phase.
 
 The index is append-only: ADRs created in later phases (for example active-org selection) get a new row, and existing rows are never renumbered.

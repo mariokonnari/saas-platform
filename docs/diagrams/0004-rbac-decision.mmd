@@ -1,0 +1,14 @@
+flowchart TD
+    Q{"How are permissions decided?"}
+    Q --> A["A. Fixed roles +<br/>permission matrix in code"]
+    Q --> B["B. Roles and permissions<br/>in database tables"]
+    Q --> C["C. ABAC / ReBAC<br/>policy engine"]
+
+    A ==>|"chosen (ADR 0004)"| D["Roles: owner, admin, member, viewer<br/>one authorize function, deny by default<br/>own vs any scope for projects<br/>UI shows, server decides"]
+    B -.->|"revisit if"| RB["Customers must define their own roles,<br/>or permissions change without a deploy"]
+    C -.->|"revisit if"| RC["Per-resource sharing, resource hierarchies,<br/>team-based or relationship-based access"]
+
+    D -.->|"bounded migration"| B
+
+    classDef chosen stroke-width:3px
+    class A chosen

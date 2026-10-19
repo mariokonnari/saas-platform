@@ -1,0 +1,32 @@
+sequenceDiagram
+    autonumber
+    actor User as Browser
+    participant API
+    participant Authz as Authorization function
+    participant DB as PostgreSQL
+
+    User->>API: Update a project in an org (cookie and CSRF defence)
+    API->>API: Route declares permission project:update (no declaration means rejected)
+    API->>DB: Resolve session to user (ADR 0003)
+    API->>DB: Select membership where organization_id and user_id (ADR 0002)
+    DB-->>API: Membership with role, or no row
+    alt No membership row
+        API-->>User: 403 Forbidden (fail closed)
+    else Member
+        API->>DB: Load the project through the scoped layer (organization_id)
+        DB-->>API: Project with created_by_user_id, or not found
+        API->>Authz: authorize(user, role, project:update, project)
+        alt Role has project:update:any
+            Authz-->>API: Allow
+        else Role has project:update:own and project creator is this user
+            Authz-->>API: Allow
+        else Neither, or the resource is missing for an own-scoped check
+            Authz-->>API: Deny (default)
+        end
+        alt Allowed
+            API->>DB: Update the project (scoped by organization_id)
+            API-->>User: 200 OK
+        else Denied
+            API-->>User: 403 Forbidden
+        end
+    end
