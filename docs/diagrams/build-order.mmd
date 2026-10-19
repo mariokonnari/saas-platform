@@ -1,0 +1,21 @@
+flowchart LR
+    subgraph P1["1. Foundation"]
+        direction TB
+        A1[Decisions / ADRs] --> A2[Scaffold] --> A3[Design foundation]
+    end
+    subgraph P2["2. Identity"]
+        direction TB
+        B1[Data and tenancy<br/>incl. projects schema] --> B2[Auth] --> B3[Jobs and email]
+    end
+    subgraph P3["3. Teams"]
+        direction TB
+        C1[Orgs and invites] --> C2[RBAC] --> C3[Projects API/UI<br/>and audit log]
+    end
+    subgraph P4["4. Money and ship"]
+        direction TB
+        D1[Stripe] --> D2[Usage limits] --> D3[Security hardening] --> D4[Polish and deploy]
+    end
+    P1 --> P2 --> P3 --> P4
+    S[/"Optional stretch:<br/>OAuth, custom roles, Postgres RLS"/]:::stretch -.-> P2
+    S -.-> P3
+    classDef stretch stroke-dasharray: 5 5
