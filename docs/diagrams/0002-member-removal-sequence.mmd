@@ -1,0 +1,33 @@
+sequenceDiagram
+    autonumber
+    actor Admin
+    participant API
+    participant Layer as Scoped data layer
+    participant DB as PostgreSQL
+    actor Member as Removed member
+
+    Admin->>API: Remove member (org, user)
+    API->>Layer: Verify admin membership and permission in org
+    Layer->>DB: Select admin membership where organization_id and user_id
+    DB-->>Layer: Membership with role
+    API->>Layer: removeMember(org, user)
+    Layer->>DB: BEGIN
+    Layer->>DB: Check last-owner rule (concurrency-safe, mechanism decided in orgs phase)
+    alt Target is the last owner
+        Layer->>DB: ROLLBACK
+        Layer-->>API: Error last owner
+        API-->>Admin: 409 Conflict
+    else Target can be removed
+        Layer->>DB: Select target membership (snapshot email and role)
+        Layer->>DB: Delete membership where organization_id and user_id
+        Layer->>DB: Insert audit event membership.removed with snapshot and actor
+        Layer->>DB: COMMIT
+        API-->>Admin: 204 No Content
+    end
+
+    Note over Member,DB: Later, the removed member sends a request with a still-valid session
+    Member->>API: Request for the org
+    API->>Layer: Resolve membership (org, user)
+    Layer->>DB: Select membership where organization_id and user_id
+    DB-->>Layer: No row
+    API-->>Member: 403 Forbidden (fail closed)
