@@ -1,0 +1,14 @@
+flowchart TD
+    Q{"How do tenants share<br/>infrastructure?"}
+    Q --> A["A. Shared database + shared schema<br/>organization_id on tenant tables"]
+    Q --> B["B. Schema per tenant"]
+    Q --> C["C. Database per tenant"]
+
+    A ==>|"chosen (ADR 0001)"| L["One scoped data layer<br/>per-org uniqueness<br/>composite FKs, table classification"]
+    L -.->|"optional stretch, not decided"| RLS["Postgres RLS<br/>as a second lock"]
+
+    B -.->|"revisit if"| RB["Namespace separation needed<br/>on shared infrastructure"]
+    C -.->|"revisit if"| RC["Contractual hard isolation, data residency,<br/>per-tenant restore, noisy neighbors,<br/>per-tenant encryption keys"]
+
+    classDef chosen stroke-width:3px
+    class A chosen

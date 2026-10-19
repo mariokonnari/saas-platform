@@ -1,0 +1,22 @@
+erDiagram
+    ORGANIZATIONS ||--o{ PROJECTS : owns
+    PROJECTS ||--o{ EXAMPLE_CHILD : "illustrative only"
+
+    ORGANIZATIONS {
+        uuid id PK
+        text name
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    PROJECTS {
+        uuid id PK "also UNIQUE (organization_id, id)"
+        uuid organization_id FK "NOT NULL"
+        text name "UNIQUE (organization_id, name)"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    EXAMPLE_CHILD {
+        uuid id PK
+        uuid organization_id FK "NOT NULL"
+        uuid project_id FK "composite FK (organization_id, project_id) to projects (organization_id, id)"
+    }

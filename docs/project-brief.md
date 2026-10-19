@@ -102,19 +102,37 @@ Source: [docs/diagrams/build-order.mmd](diagrams/build-order.mmd). Keep the two 
 - Every ADR and feature has a Mermaid diagram in `docs/diagrams/`.
 - No architecture decision is made without presenting options and getting the owner's choice.
 
-## Decisions deferred
+## Constraints
 
-Nothing below is decided. Each becomes an ADR (Foundation phase, or when the relevant step starts) with options presented first.
+- **PostgreSQL is the database.** It is a given, not an open decision, and has no ADR of its own.
 
-- Language, framework, runtime
-- Database and ORM / query layer
-- Tenancy model (shared schema with `organization_id`, schema-per-tenant, DB-per-tenant)
-- Session vs JWT strategy and refresh token handling
-- Background job system and queue
-- Rate limiting approach and storage
-- Email provider
-- Hosting and CI
-- Frontend stack (direction will live in `docs/design-principles.md`, created in the design foundation step)
+## ADR index
+
+The order is fixed. Options are always presented first and the owner chooses (see `CLAUDE.md`). Update the status here when an ADR is accepted.
+
+| # | Title | Status |
+|---|---|---|
+| 0001 | [Tenancy model](adr/0001-tenancy-model.md) | Accepted |
+| 0002 | User, organization and membership data model | Proposed |
+| 0003 | Auth: sessions vs JWT | Proposed |
+| 0004 | RBAC model | Proposed |
+| 0005 | Background jobs | Proposed |
+| 0006 | Stripe source of truth and webhook strategy | Proposed |
+| 0007 | Repo structure and frontend setup (incl. ORM / query layer) | Proposed |
+| 0008 | Testing strategy | Proposed |
+| 0009 | UI styling approach | Proposed |
+
+Proposed means planned, not yet decided.
+
+The index is append-only: ADRs created in later phases (for example active-org selection) get a new row, and existing rows are never renumbered.
+
+Not covered by any ADR above yet, and where each will be decided:
+
+- Language, framework, runtime: ADR 0007
+- Rate limiting approach and storage: auth phase (its own ADR if the tradeoffs are non-trivial)
+- Email provider: jobs-and-email phase
+- CI: scaffold phase
+- Hosting: final phase (polish and deploy)
 
 ## Risks and gaps
 
