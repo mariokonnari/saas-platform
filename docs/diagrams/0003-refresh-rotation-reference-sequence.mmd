@@ -1,0 +1,34 @@
+sequenceDiagram
+    autonumber
+    participant Tab1
+    participant Tab2
+    participant API
+    participant DB as PostgreSQL
+    actor Thief as Attacker with a stolen token
+
+    Note over Tab1,Thief: Reference only. Option B, explained in ADR 0003 and NOT implemented
+    Tab1->>API: Login
+    API->>DB: Create token family F, store hash of refresh token R1
+    API-->>Tab1: Access token A1 (short-lived) and refresh token R1
+    Note over Tab1,Tab2: Both tabs hold R1 and A1 expires
+
+    Tab1->>API: Refresh with R1
+    API->>DB: Mark R1 as used, store hash of R2 in family F
+    API-->>Tab1: Access token A2 and refresh token R2
+
+    Tab2->>API: Refresh with R1 (sent at nearly the same moment)
+    API->>DB: R1 was already used
+    alt Strict reuse detection
+        API->>DB: Revoke the whole family F
+        API-->>Tab2: 401, both tabs are logged out
+    else Short grace window (leeway of a few seconds)
+        API->>DB: Accept R1 once more, issue a fresh token in family F
+        API-->>Tab2: New access and refresh tokens
+    end
+
+    Note over Tab1,Thief: Much later
+    Thief->>API: Refresh with stolen R1
+    API->>DB: R1 already used, outside the grace window
+    API->>DB: Revoke the whole family F
+    API-->>Thief: 401
+    Note over Tab1,Thief: The real user is logged out too and must log in again

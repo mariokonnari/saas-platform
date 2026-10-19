@@ -1,0 +1,14 @@
+flowchart TD
+    Q{"How does the app know<br/>who is making a request?"}
+    Q --> A["A. Server-side sessions<br/>opaque cookie + hashed session row"]
+    Q --> B["B. JWT access token +<br/>rotating refresh token"]
+    Q --> C["C. Hosted auth provider"]
+
+    A ==>|"chosen (ADR 0003)"| D["Identity-only sessions<br/>membership and role looked up per request (ADR 0002)<br/>instant revocation, log out everywhere<br/>same-site frontend and API"]
+    B -.->|"revisit if"| RB["Mobile app, public API,<br/>or separate services verifying tokens without the DB"]
+    C -.->|"revisit if"| RC["No appetite to own credentials, MFA, SSO,<br/>or enterprise SAML needed soon"]
+
+    B -.->|"explained only, not built"| X["Optional stretch<br/>API tokens, remember-me rotation"]
+
+    classDef chosen stroke-width:3px
+    class A chosen

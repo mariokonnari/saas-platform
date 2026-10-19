@@ -1,0 +1,36 @@
+sequenceDiagram
+    autonumber
+    actor User as Browser
+    participant API
+    participant DB as PostgreSQL
+    participant Job as Cleanup job
+
+    User->>API: Login with email and password
+    API->>DB: Select user by email
+    DB-->>API: User with password hash
+    API->>API: Verify password (argon2id)
+    API->>DB: Insert session (hash of a NEW random id, expiries)
+    API-->>User: Set-Cookie (HttpOnly, Secure, SameSite=Lax)
+
+    Note over User,DB: Later, a state-changing request for an organization
+    User->>API: Create project in org (cookie and CSRF defence)
+    API->>API: Check CSRF defence
+    API->>DB: Select session by hash
+    DB-->>API: Session (identity only)
+    API->>API: Reject if idle or absolute expiry has passed
+    API->>DB: Select membership where organization_id and user_id
+    DB-->>API: Membership with role, or no row
+    alt No membership row
+        API-->>User: 403 Forbidden (fail closed)
+    else Member with permission
+        API->>DB: Extend idle expiry, at most once per N minutes (never past absolute expiry)
+        API-->>User: 201 Created
+    end
+
+    Note over User,DB: Log out everywhere
+    User->>API: Log out everywhere
+    API->>DB: Delete all session rows for this user
+    API-->>User: Clear cookie
+
+    Note over Job,DB: Hygiene only, correctness never depends on it
+    Job->>DB: Delete sessions past their expiry

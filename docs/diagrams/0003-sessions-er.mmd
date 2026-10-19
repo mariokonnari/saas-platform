@@ -1,0 +1,17 @@
+erDiagram
+    USERS ||--o{ SESSIONS : "has"
+
+    USERS {
+        uuid id PK
+        text email "globally unique, case-insensitive (ADR 0002)"
+        text password_hash "argon2id, column shape decided in the auth phase"
+    }
+    SESSIONS {
+        text id_hash PK "hash of the cookie value, never the raw id"
+        uuid user_id FK "NOT NULL, identity only"
+        timestamptz created_at
+        timestamptz last_seen_at
+        timestamptz idle_expires_at
+        timestamptz absolute_expires_at
+        text device_info "minimized, no organization_id and no role"
+    }
