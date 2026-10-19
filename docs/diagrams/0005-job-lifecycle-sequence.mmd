@@ -1,0 +1,39 @@
+sequenceDiagram
+    autonumber
+    actor Admin as Browser
+    participant API
+    participant DB as PostgreSQL
+    participant Worker
+    participant Mail as Email provider
+
+    Admin->>API: Invite an email address to the org
+    API->>API: Authorize the invite permission (ADR 0004)
+    API->>DB: BEGIN
+    API->>DB: Insert invitation (tenant-owned)
+    API->>DB: Enqueue send-invite-email with organizationId and invitationId
+    alt Commit succeeds
+        API->>DB: COMMIT
+        API-->>Admin: 201 Created
+    else Anything fails
+        API->>DB: ROLLBACK (no invitation and no job)
+        API-->>Admin: Error
+    end
+
+    Note over Worker,DB: Later, in the worker process
+    Worker->>DB: Claim the next job
+    Worker->>Worker: Validate the payload with Zod, build the scoped context from organizationId
+    Worker->>DB: Load the invitation through the scoped layer
+    alt Invitation missing, revoked or expired
+        Worker->>DB: Complete the job as a no-op
+    else Invitation still pending
+        Worker->>Mail: Send the email
+        alt Send fails
+            Worker->>DB: Fail the job, retry later with backoff
+        else Send succeeds
+            Worker->>DB: Record the email as sent, complete the job
+        end
+    end
+    Note over Worker,DB: After the maximum attempts the job moves to a dead-letter state that is visible and alertable
+
+    Note over Worker,DB: Recurring job, hygiene only (ADR 0003)
+    Worker->>DB: Scheduled once across all workers, delete expired sessions in the system context (global tables only)

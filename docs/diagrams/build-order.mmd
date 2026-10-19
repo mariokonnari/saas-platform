@@ -5,7 +5,7 @@ flowchart LR
     end
     subgraph P2["2. Identity"]
         direction TB
-        B1[Data and tenancy<br/>incl. projects schema] --> B2[Auth] --> B3[Jobs and email]
+        B1[Data and tenancy<br/>incl. projects schema] --> BS["Jobs spike<br/>rolled-back enqueue leaves no job"] --> B2[Auth] --> B3[Jobs and email]
     end
     subgraph P3["3. Teams"]
         direction TB

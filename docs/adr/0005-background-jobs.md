@@ -1,0 +1,273 @@
+# ADR 0005: Background jobs
+
+- **Status:** Accepted
+- **Date:** 2026-10-19
+
+## Context
+
+Some work must not happen inside a web request: sending email, processing Stripe webhooks, cleaning up expired sessions. This ADR decides where that work is queued, how it is run, and how it stays safe in a multi-tenant system.
+
+Jobs the project already needs:
+
+- **Transactional emails** (invites, password reset, billing notices).
+- **Stripe webhook processing** (ADR 0006).
+- **Recurring expired-session cleanup** (ADR 0003).
+- Possibly audit retention (ADR 0010).
+
+Constraints:
+
+- **PostgreSQL is the database** (brief).
+- **ADR 0001:** a job's path carries `organization_id`, runs through the scoped data layer, fails without organization context, and has a cross-tenant test. Every table, including library tables, is classified.
+- **ADR 0003:** recurring jobs are required.
+- **ADR 0002:** audit events for membership changes are written in the same transaction as the change. That is a database write, not a job.
+- Node/TypeScript is assumed (Zod, `.gitignore`); the formal runtime decision is ADR 0007. The model chosen here does not depend on it, but the library name does.
+
+Everyday analogy: a restaurant kitchen. The waiter (a web request) writes an order ticket and hangs it on the rail, and the cooks (workers) take tickets off it. A burnt dish is cooked again (a retry), and a daily 3am clean-up is on a schedule.
+- With a **Postgres queue**, the ticket is written in the same ledger entry as the sale. A sale never exists without its ticket.
+- With **Redis**, the rail is in another room: faster, but the sale and the ticket are written in two places and can disagree.
+- With a **hosted service**, a catering company runs the kitchen.
+
+## Options
+
+### Option A: Postgres-backed queue (pg-boss)
+- How it works: jobs are rows in the same PostgreSQL database. Workers claim them with row locking. A job can be enqueued on the same database connection and transaction as the business write.
+- Pros: atomic enqueue; no extra infrastructure; real-database tests; consistent with the audit-in-transaction approach.
+- Cons: queue polling and locking load on the primary database; queue-table bloat to manage; smaller ecosystem and no default dashboard.
+
+### Option B: Redis-backed queue (BullMQ)
+- How it works: jobs live in Redis. Workers pull them with a mature, fast protocol.
+- Pros: the common industry answer; high throughput; rich features (flows, rate limits, priorities); a ready-made dashboard.
+- Cons: Redis to run, secure and back up; **enqueue is not atomic with the database write**, so correctness needs an outbox table (explained below).
+
+### Option C: Hosted job service or cloud queue (Inngest, Trigger.dev, SQS)
+- How it works: a vendor or cloud service stores and dispatches jobs.
+- Pros: least to operate; good dashboards; durable workflows in some products.
+- Cons: vendor lock-in and cost; harder local testing; payloads leave your database; same dual-write problem as B.
+
+## Decision
+
+**Option A: a Postgres-backed queue, implemented with pg-boss.**
+
+- **Recommendation at the time:** A. Atomic enqueue gives no lost emails and no emails for rolled-back work, with one fewer system to run, and the workload is small enough for Postgres.
+- **Strongest argument against:** polling and locking put load on the same primary database that serves requests, so a runaway job loop can hurt the app. Redis and BullMQ are the common industry answer with a richer feature set, and interviewers often expect them. Rate limiting storage is undecided; if it ends up needing Redis, Redis is already in the stack and BullMQ becomes nearly free, which weakens "one fewer system".
+- **Why we accepted that risk:** transactional enqueue is a correctness feature, while Redis speed is a scaling feature this project does not need. The ADR names the thresholds at which we would move.
+
+### Rules
+
+1. **Enqueue in the same transaction as the business write.** If the transaction rolls back, there is no job; if it commits, the job exists.
+2. **Delivery is at-least-once, so every handler is idempotent.** Running a job twice has the same effect as running it once (guards such as "already sent" state, or natural keys).
+3. **Payloads carry ids, never data.** A tenant job's payload is `organizationId` plus the ids of the entities involved. No row contents, no secrets, no invite or reset tokens, no passwords, no raw email addresses. Payloads are validated with Zod at enqueue time and again when the handler starts.
+4. **Handlers run through the scoped data layer** (ADR 0001). The handler builds its tenant context from `organizationId`, loads entities by id within that organization, and treats a missing or out-of-organization entity as a no-op. Authorization happens when the user action is accepted, not when the job runs; a payload is never trusted as proof of permission.
+5. **The job library's own tables are infrastructure (confirmed).** pg-boss's tables are classified as **infrastructure**: a global table with that stated reason and an explicit allowlist entry in the ADR 0001 classification test. This refines how ADR 0001's "global" class is documented; ADR 0001 stays untouched. Any other unclassified table still fails CI.
+6. **Recurring jobs are supported** and cover expired-session cleanup (ADR 0003). The cleanup is hygiene only; correctness never depends on it.
+7. **Redis is not required by this ADR.** Whether Redis is needed for something else (for example rate limiting) is decided in the auth phase, and nothing here depends on that answer.
+8. **System jobs run in a narrow "system context".** A job with no organization (session cleanup) must be on an explicit allowlist of system jobs and runs in a distinct system context in the data layer. That context can reach only tables classified global; **tenant-owned tables are not reachable from it**, for reads or writes. A tenant job without `organizationId` is rejected at enqueue time.
+
+### Confirmed defaults
+
+- **Retries** with exponential backoff and a maximum number of attempts, then a visible, alertable dead-letter state.
+- **Recurring jobs run once** across all worker instances.
+- **The worker is a separate entrypoint in the same codebase**, with graceful shutdown. It may run in the same process in development.
+- Job payloads and results are not logged in full, because of rule 3.
+- The system-jobs allowlist from rule 8.
+
+### Verification spike (gate for this decision)
+
+The decision rests on one claim: a pg-boss job enqueued inside an ORM transaction disappears if that transaction rolls back. It is unproven until tested.
+
+- **When:** a time-boxed spike right after the data and tenancy step (the data foundation), once the database and ORM exist. The time-box is set when the spike is scheduled.
+- **What it proves:** a job enqueued inside an ORM transaction that **rolls back** does not exist afterwards, and a job enqueued in a transaction that **commits** exists exactly once.
+- **If it passes:** the spike's helper becomes the real enqueue module.
+- **If it fails:** work stops. We propose a **superseding ADR** that uses the outbox fallback (a small outbox table in the business transaction, relayed into pg-boss), and do not build on this ADR in the meantime.
+
+### How this would be done with BullMQ plus an outbox table (Option B, explained, not built)
+
+Redis cannot take part in a Postgres transaction, so writing to both is a **dual write**: the business row can commit and the Redis enqueue fail (a lost job), or the enqueue succeed and the transaction roll back (a phantom job). The fix is the **transactional outbox**:
+
+1. In one Postgres transaction, write the business row **and** an `outbox` row (`organization_id`, type, ids, `published_at` null).
+2. A separate **relay** process polls (or wakes on `LISTEN/NOTIFY`) for unpublished outbox rows, adds each to BullMQ with `jobId` equal to the outbox row id, then marks the row published.
+3. A crash between "add" and "mark" republishes the row. BullMQ dedupes by `jobId` while the job is retained, and handlers are idempotent anyway, so the duplicate is harmless.
+4. Workers pull from Redis, load data through the scoped layer, and acknowledge or fail with backoff.
+
+The cost is an extra table, a relay to run and monitor, publication lag, and two systems to keep healthy. In effect it rebuilds a small Postgres queue in front of Redis. That is the main reason A is simpler for this project.
+
+### When B or C would be the right call instead
+
+- **B (Redis and BullMQ):**
+  - Queue load starts to hurt the primary database (many thousands of jobs per minute, or contention showing up in request latency).
+  - Redis is already in the stack for rate limiting, caching or pub/sub.
+  - You need features such as job flows (parent and child), priorities, or per-queue rate limits at scale.
+  - You want the dashboard tooling.
+  Cost of switching: add the outbox and relay above, keep handlers unchanged because they are idempotent and take ids only.
+- **C (hosted service or cloud queue):**
+  - **Serverless hosting** where a long-lived polling worker cannot run.
+  - Durable multi-step workflows with sleeps and waits (Inngest or Temporal style).
+  - A team with no capacity to operate workers.
+  Cost of switching: payloads leave the database, so rule 3 (ids only) becomes the key safety property, and the same outbox idea applies.
+
+## Consequences
+
+**Easier**
+- Atomic, lossless enqueue for emails, webhook inboxes and similar work, aligned with ADR 0002's audit-in-transaction approach.
+- One system to run, back up and test, with real-database integration tests.
+- Idempotent, ids-only handlers move to B or C without being rewritten.
+
+**Harder**
+- Queue load shares the primary database. Monitor queue depth, job age and table size, and vacuum.
+- Worker processes are required, so hosting must offer a long-lived process or scheduled invocations. This feeds the final-phase hosting choice.
+- pg-boss manages its own schema and migrations. That migration **will not appear in the ORM's migration history**, so ADR 0007 must say who runs it and with what database permissions (for example whether the application role may create schemas, or a separate migration role does).
+
+**Known gaps (named, not hidden)**
+- **The whole decision rests on atomic enqueue, and it is unproven until the spike passes** (see the verification spike). pg-boss must be able to enqueue on the caller's database connection and transaction. If the ORM chosen in ADR 0007 hides its transaction connection from pg-boss, an adapter is needed. I have verified none of the library API from the sources yet and will check the current version when the spike runs.
+- **At-least-once means rare duplicates.** If a worker sends an email and crashes before recording it, the retry sends it again. This is accepted for notification emails.
+- **Secret-bearing emails (accepted approach).** Invite and password-reset emails contain a secret link, but rule 3 forbids secrets in payloads and only a hash is stored. The handler generates the token, stores only its hash, then sends. A crash-and-retry may send a second link and invalidates the first. The details are decided in the invites and auth steps.
+- **Dead-letter handling** (alerting, manual replay) beyond a visible state is out of scope.
+- The email provider and its idempotency features are chosen in the jobs-and-email phase.
+
+**Required tests** (`CLAUDE.md` rule 6)
+- **Atomic enqueue:** a transaction that enqueues and then rolls back leaves no job; a committed one leaves exactly one.
+- **Tenant context is mandatory:** a tenant job without `organizationId` is rejected at enqueue, and a system job not on the allowlist is rejected.
+- **Cross-tenant job (ADR 0001):** a job for org A that carries ids belonging to org B has no effect on org B and is a no-op or an error, never a read or write across the boundary.
+- **Scoped layer only:** handlers cannot use raw SQL (the ADR 0001 lint rule covers handler code).
+- **Idempotency:** running the same job twice produces one effect (for example one recorded email, one cleanup).
+- **Payload hygiene:** the payload schema accepts only ids; a payload containing a token, a password or a raw email address is rejected at enqueue.
+- **Classification:** the pg-boss schema is allowlisted as infrastructure in the ADR 0001 classification test, and a different unclassified table still fails.
+- **Recurring job:** session cleanup is scheduled and, with two workers running, executes once per schedule; it deletes only expired sessions.
+- **Redis not required:** the application and its test suite start and pass without Redis.
+- **System context:** a system job runs in the system context and **cannot read or write tenant-owned tables**; an attempt fails. A system job that is not on the allowlist is rejected.
+- **Spike:** the rollback test described under "Verification spike" (a rolled-back transaction leaves no job, a committed one leaves exactly one).
+- Failed jobs retry with backoff and land in the dead-letter state after the maximum attempts, and a graceful shutdown does not lose in-flight jobs.
+
+## Diagram
+
+Decision flow (source: [docs/diagrams/0005-jobs-decision.mmd](../diagrams/0005-jobs-decision.mmd)):
+
+```mermaid
+flowchart TD
+    Q{"Where do background<br/>jobs live?"}
+    Q --> A["A. Postgres-backed queue<br/>pg-boss"]
+    Q --> B["B. Redis-backed queue<br/>BullMQ + outbox table"]
+    Q --> C["C. Hosted job service<br/>or cloud queue"]
+
+    A ==>|"chosen (ADR 0005)"| D["Enqueue in the same transaction as the business write<br/>at-least-once, idempotent handlers<br/>payload = ids only, incl. organizationId<br/>handlers use the scoped data layer"]
+    B -.->|"revisit if"| RB["Primary DB struggles with queue load,<br/>Redis already in the stack,<br/>flows or high throughput needed"]
+    C -.->|"revisit if"| RC["Serverless hosting without long-lived workers,<br/>durable multi-step workflows,<br/>no capacity to operate workers"]
+
+    D --> E["Jobs today: emails, Stripe webhook processing,<br/>recurring session cleanup"]
+    D --> G{"Spike after data foundation:<br/>does a rolled-back enqueue leave no job?"}
+    G -->|"pass"| H["The helper becomes the real enqueue module"]
+    G -->|"fail"| I["Stop, propose a superseding ADR<br/>with the outbox fallback"]
+
+    classDef chosen stroke-width:3px
+    class A chosen
+```
+
+Job lifecycle: enqueue with a business write, run in a worker, retry, and the recurring cleanup (source: [docs/diagrams/0005-job-lifecycle-sequence.mmd](../diagrams/0005-job-lifecycle-sequence.mmd)). The invitation is illustrative; its design belongs to the invites phase.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Admin as Browser
+    participant API
+    participant DB as PostgreSQL
+    participant Worker
+    participant Mail as Email provider
+
+    Admin->>API: Invite an email address to the org
+    API->>API: Authorize the invite permission (ADR 0004)
+    API->>DB: BEGIN
+    API->>DB: Insert invitation (tenant-owned)
+    API->>DB: Enqueue send-invite-email with organizationId and invitationId
+    alt Commit succeeds
+        API->>DB: COMMIT
+        API-->>Admin: 201 Created
+    else Anything fails
+        API->>DB: ROLLBACK (no invitation and no job)
+        API-->>Admin: Error
+    end
+
+    Note over Worker,DB: Later, in the worker process
+    Worker->>DB: Claim the next job
+    Worker->>Worker: Validate the payload with Zod, build the scoped context from organizationId
+    Worker->>DB: Load the invitation through the scoped layer
+    alt Invitation missing, revoked or expired
+        Worker->>DB: Complete the job as a no-op
+    else Invitation still pending
+        Worker->>Mail: Send the email
+        alt Send fails
+            Worker->>DB: Fail the job, retry later with backoff
+        else Send succeeds
+            Worker->>DB: Record the email as sent, complete the job
+        end
+    end
+    Note over Worker,DB: After the maximum attempts the job moves to a dead-letter state that is visible and alertable
+
+    Note over Worker,DB: Recurring job, hygiene only (ADR 0003)
+    Worker->>DB: Scheduled once across all workers, delete expired sessions in the system context (global tables only)
+```
+
+Data shape (source: [docs/diagrams/0005-jobs-er.mmd](../diagrams/0005-jobs-er.mmd)). The job table belongs to pg-boss; the column list is a simplified sketch, not its real schema. There is deliberately no foreign key from a job to a tenant table.
+
+```mermaid
+erDiagram
+    ORGANIZATIONS ||--o{ INVITATIONS : "owns, illustrative"
+    INVITATIONS ||..o| JOB : "referenced by id in the payload only, no foreign key"
+
+    ORGANIZATIONS {
+        uuid id PK
+        text name
+    }
+    INVITATIONS {
+        uuid id PK
+        uuid organization_id FK "NOT NULL, tenant-owned, designed in the invites phase"
+    }
+    JOB {
+        uuid id PK "pg-boss table, infrastructure, allowlisted in the ADR 0001 test"
+        text name "job type, for example send-invite-email"
+        jsonb data "ids only: organizationId plus entity ids, never data"
+        text state "created, active, completed, retry or failed"
+        int retry_count
+        timestamptz start_after
+    }
+```
+
+## Reference: BullMQ with an outbox (Option B, explained, not built)
+
+This diagram supports the section above; **none of it is implemented** (source: [docs/diagrams/0005-bullmq-outbox-reference-sequence.mmd](../diagrams/0005-bullmq-outbox-reference-sequence.mmd)).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant API
+    participant DB as PostgreSQL
+    participant Relay as Outbox relay
+    participant Redis as Redis with BullMQ
+    participant Worker
+
+    Note over API,Worker: Reference only. Option B, explained in ADR 0005 and NOT implemented
+    API->>DB: BEGIN
+    API->>DB: Insert the business row
+    API->>DB: Insert an outbox row with organizationId, type and ids
+    API->>DB: COMMIT
+
+    loop Poll every second, or wake on NOTIFY
+        Relay->>DB: Select unpublished outbox rows
+        Relay->>Redis: Add job with jobId = outbox row id
+        Relay->>DB: Mark the outbox row as published
+    end
+    Note over Relay,Redis: A crash between add and mark republishes the row. The same jobId dedupes it, and handlers are idempotent anyway
+
+    Redis->>Worker: Deliver the job
+    Worker->>DB: Load data through the scoped layer and do the work
+    alt Work succeeds
+        Worker-->>Redis: Acknowledge
+    else Work fails
+        Worker-->>Redis: Fail, retry with backoff
+    end
+```
+
+## How I'd explain this in an interview
+
+"Background jobs live in Postgres, using pg-boss. The main reason is atomic enqueue: when I create an invitation, the job to email it is written in the same database transaction, so there's never a lost email or an email for something that rolled back. That's the same principle as writing the audit event in the same transaction as a membership change. Delivery is at-least-once, so every handler is idempotent. Payloads carry only ids, including the organization id, never data or secrets, and handlers rebuild a scoped tenant context and load everything through the same data layer as the rest of the app, so a job can't cross a tenant boundary. I know the standard answer is Redis and BullMQ. With Redis you can't enlist in a Postgres transaction, so you need an outbox table and a relay process, which is a small Postgres queue in front of Redis. I'd move to it if queue load hurt the primary database or Redis was already in the stack. I'd choose a hosted service if I were on serverless hosting without long-lived workers. The risk of my choice is load on the primary database, so I'd watch queue depth and job age."
+
+**Περίληψη:** Επιλέξαμε ουρά εργασιών στην Postgres (pg-boss), ώστε το job να γράφεται στο ίδιο transaction με την αλλαγή δεδομένων, χωρίς χαμένα ή φαντασματικά jobs. Η παράδοση είναι at-least-once, άρα οι handlers είναι idempotent, τα payloads έχουν μόνο ids (μαζί με το organization id) και οι handlers περνούν από το scoped data layer. Οι πίνακες του pg-boss ταξινομούνται ως infrastructure, και το Redis δεν απαιτείται από αυτό το ADR. Η εναλλακτική BullMQ με outbox table εξηγείται αλλά δεν υλοποιείται. Η απόφαση εξαρτάται από το αν το pg-boss μπορεί να κάνει enqueue μέσα στο transaction του ORM, κάτι που πρέπει να αποδειχθεί με test στην υλοποίηση.

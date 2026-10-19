@@ -1,0 +1,28 @@
+sequenceDiagram
+    autonumber
+    participant API
+    participant DB as PostgreSQL
+    participant Relay as Outbox relay
+    participant Redis as Redis with BullMQ
+    participant Worker
+
+    Note over API,Worker: Reference only. Option B, explained in ADR 0005 and NOT implemented
+    API->>DB: BEGIN
+    API->>DB: Insert the business row
+    API->>DB: Insert an outbox row with organizationId, type and ids
+    API->>DB: COMMIT
+
+    loop Poll every second, or wake on NOTIFY
+        Relay->>DB: Select unpublished outbox rows
+        Relay->>Redis: Add job with jobId = outbox row id
+        Relay->>DB: Mark the outbox row as published
+    end
+    Note over Relay,Redis: A crash between add and mark republishes the row. The same jobId dedupes it, and handlers are idempotent anyway
+
+    Redis->>Worker: Deliver the job
+    Worker->>DB: Load data through the scoped layer and do the work
+    alt Work succeeds
+        Worker-->>Redis: Acknowledge
+    else Work fails
+        Worker-->>Redis: Fail, retry with backoff
+    end

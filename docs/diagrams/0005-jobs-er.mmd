@@ -1,0 +1,20 @@
+erDiagram
+    ORGANIZATIONS ||--o{ INVITATIONS : "owns, illustrative"
+    INVITATIONS ||..o| JOB : "referenced by id in the payload only, no foreign key"
+
+    ORGANIZATIONS {
+        uuid id PK
+        text name
+    }
+    INVITATIONS {
+        uuid id PK
+        uuid organization_id FK "NOT NULL, tenant-owned, designed in the invites phase"
+    }
+    JOB {
+        uuid id PK "pg-boss table, infrastructure, allowlisted in the ADR 0001 test"
+        text name "job type, for example send-invite-email"
+        jsonb data "ids only: organizationId plus entity ids, never data"
+        text state "created, active, completed, retry or failed"
+        int retry_count
+        timestamptz start_after
+    }

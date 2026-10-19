@@ -54,7 +54,7 @@ The tenant-owned resource is **projects**: `id`, `organization_id`, `name`, `cre
 Four phases, each step is one reviewable unit of work.
 
 1. **Foundation:** decisions (ADRs), scaffold, design foundation (creates `docs/design-principles.md`)
-2. **Identity:** data and tenancy (incl. `projects` schema), auth, jobs and email
+2. **Identity:** data and tenancy (incl. `projects` schema), jobs spike (time-boxed gate for ADR 0005), auth, jobs and email
 3. **Teams:** audit foundation (table and in-transaction writer), authorization foundation (roles on memberships, authorization function, permission matrix, route registry, deny-by-default CI test), orgs and invites (built behind the authorization foundation), projects (API/UI) and audit query endpoint/UI
 4. **Money and ship:** Stripe, usage limits, security hardening, polish and deploy
 
@@ -66,7 +66,7 @@ flowchart LR
     end
     subgraph P2["2. Identity"]
         direction TB
-        B1[Data and tenancy<br/>incl. projects schema] --> B2[Auth] --> B3[Jobs and email]
+        B1[Data and tenancy<br/>incl. projects schema] --> BS["Jobs spike<br/>rolled-back enqueue leaves no job"] --> B2[Auth] --> B3[Jobs and email]
     end
     subgraph P3["3. Teams"]
         direction TB
@@ -109,7 +109,12 @@ Source: [docs/diagrams/build-order.mmd](diagrams/build-order.mmd). Keep the two 
 ## Constraints
 
 - **PostgreSQL is the database.** It is a given, not an open decision, and has no ADR of its own.
-- **Hosting: frontend and API must be same-site** (from ADR 0003). They need a shared registrable domain (for example `app.example.com` and `api.example.com` on a custom domain), or one origin behind a reverse proxy. Two different shared public-suffix hosts, such as a frontend on `*.vercel.app` and an API on `*.onrender.com`, will not work. A custom domain is therefore needed for deployment.
+
+### Hosting constraints so far
+
+- **Custom domain (ADR 0003).** The frontend and API must be same-site: a shared registrable domain (for example `app.example.com` and `api.example.com`), or one origin behind a reverse proxy. Two different shared public-suffix hosts, such as a frontend on `*.vercel.app` and an API on `*.onrender.com`, will not work.
+- **Long-lived worker (ADR 0005).** A worker process that stays running (or scheduled invocations) is required, so serverless-only hosting does not fit.
+- **PostgreSQL.** The database is PostgreSQL. How pg-boss's own schema is migrated, and with what database permissions, is settled in ADR 0007.
 
 ## ADR index
 
@@ -121,7 +126,7 @@ The order is fixed. Options are always presented first and the owner chooses (se
 | 0002 | [User, organization and membership data model](adr/0002-user-org-membership-model.md) | Accepted |
 | 0003 | [Auth: sessions vs JWT](adr/0003-auth-sessions-vs-jwt.md) | Accepted |
 | 0004 | [RBAC model](adr/0004-rbac-model.md) | Accepted |
-| 0005 | Background jobs | Proposed |
+| 0005 | [Background jobs](adr/0005-background-jobs.md) | Accepted |
 | 0006 | Stripe source of truth and webhook strategy | Proposed |
 | 0007 | Repo structure and frontend setup (incl. ORM / query layer) | Proposed |
 | 0008 | Testing strategy | Proposed |
@@ -134,7 +139,13 @@ Constraints from accepted ADRs on upcoming ones:
 
 - **ADR 0003 (accepted):** server-side sessions, identity-only (from ADR 0002): membership and role are looked up per request, never trusted as claims. It places two constraints on later work:
   - **ADR 0005:** background jobs must support recurring jobs (expired-session cleanup).
-  - **ADR 0007:** the frontend and API must be **same-site** in development and production (see Hosting constraint below).
+  - **ADR 0007:** the frontend and API must be **same-site** in development and production (see Hosting constraints so far).
+- **ADR 0005 (accepted):** Postgres-backed jobs (pg-boss), enqueued in the same transaction as the business write, at-least-once with idempotent handlers, ids-only payloads, handlers through the scoped data layer, system jobs in a narrow system context. It places constraints on later work:
+  - **Jobs spike (gate):** right after the data and tenancy step, a time-boxed spike proves that a pg-boss job enqueued inside an ORM transaction that rolls back does not exist afterwards. If it passes, the helper becomes the real enqueue module. If it fails, work stops and a superseding ADR with the outbox fallback is proposed.
+  - **ADR 0007 (and the scaffold):** the ORM's transaction connection must be usable by pg-boss for enqueue. pg-boss's own schema migration will not appear in the ORM migration history, so ADR 0007 must say who runs it and with what database permissions. The ADR 0001 classification test allowlists the pg-boss schema as infrastructure (a global table with a stated reason).
+  - **Hosting:** see Hosting constraints so far.
+  - **Auth phase:** whether Redis is needed (for example for rate limiting) is decided there; ADR 0005 does not require it.
+  - **Invites and auth steps:** secret-bearing emails (invite, password reset) use the accepted approach: the handler generates the token, stores only its hash, then sends. A retry may send a second link and invalidates the first. Details are decided in those steps.
 - **README / public descriptions:** must not claim that refresh-token rotation (or JWT auth) is implemented. It is explained in ADR 0003 and not built.
 - **ADR 0004 (accepted):** fixed roles (owner, admin, member, viewer) with a permission matrix in code, one authorization function, deny by default, and an `own` / `any` scope for projects. It places constraints on later work:
   - **ADR 0007 / 0008:** the framework must let CI enumerate the route table (every route declares a policy), and a lint rule must ban role-name checks outside the authorization module.
