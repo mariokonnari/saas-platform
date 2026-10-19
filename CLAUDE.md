@@ -41,3 +41,4 @@ Read `docs/project-brief.md` for scope.
 - ADRs live in `docs/adr/`, numbered sequentially, based on `docs/adr/0000-template.md`.
 - Diagrams live in `docs/diagrams/` as `.mmd` files and are embedded in the relevant doc as Mermaid code blocks.
 - Commit only when the owner asks.
+- Never push to a remote unless I ask.
