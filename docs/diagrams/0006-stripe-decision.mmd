@@ -1,0 +1,12 @@
+flowchart TD
+    Q{"Where does subscription<br/>state live?"}
+    Q --> A["A. Stripe is the authority, local mirror,<br/>re-fetch on each event"]
+    Q --> B["B. Stripe is the authority, local mirror,<br/>apply the event payload"]
+    Q --> C["C. No mirror,<br/>read live from Stripe"]
+
+    A ==>|"chosen (ADR 0006)"| D["Signature checked on the raw body<br/>event inbox with a unique id, enqueue in the same transaction (ADR 0005)<br/>serialized upsert per subscription<br/>entitlements read only from the local mirror<br/>reconciliation job in core, test mode only"]
+    B -.->|"revisit if"| RB["Event volume or latency makes re-fetching too costly,<br/>or every transition must be recorded<br/>(use payloads for ledger-like objects)"]
+    C -.->|"revisit if"| RC["Tiny prototype with rare entitlement checks,<br/>or no worker available"]
+
+    classDef chosen stroke-width:3px
+    class A chosen
