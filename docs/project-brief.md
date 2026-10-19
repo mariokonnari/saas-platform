@@ -18,9 +18,12 @@ A multi-tenant B2B SaaS built as a portfolio project to prepare for interviews. 
 
 ### Optional stretch (only if core is done, tested and documented)
 
-- **OAuth** login (core auth is email/password with sessions or tokens, per ADR)
+- **OAuth** login (core auth is email/password with server-side sessions, per ADR 0003; OAuth would end by creating a session)
 - **Custom roles** (core RBAC uses a fixed role set)
 - **Postgres RLS** as a second layer of tenant isolation (core isolation is org-scoped queries in application code)
+- **Session list** (user-visible list of their sessions with per-session revoke; core only has "log out everywhere")
+- **API tokens** (personal access tokens or API keys with hashed storage, expiry and revocation, for non-browser clients; own ADR when started)
+- **Remember-me rotation** (long-lived, hashed, rotating token that mints new sessions, with reuse detection; own ADR when started)
 
 Stretch items are not built by default. If we skip them, they are named in interviews as known extensions, with an explanation of how we would add them.
 
@@ -38,7 +41,7 @@ The tenant-owned resource is **projects**: `id`, `organization_id`, `name`, time
 |---|---|
 | Multi-tenancy | Tenant isolation, org-scoped queries, cross-tenant access tests |
 | RBAC | Roles, permissions, enforcement points, permission tests |
-| Auth | Sessions vs JWT, refresh tokens, password reset (OAuth is stretch) |
+| Auth | Server-side sessions, CSRF, password reset (OAuth is stretch). JWT and rotating refresh tokens are **explained in ADR 0003, not built** |
 | Stripe | Subscriptions, webhooks, idempotency, out-of-order and duplicate events |
 | Background jobs | Emails, webhook processing, retries |
 | Rate limiting | Auth endpoints, API, per-tenant limits |
@@ -105,6 +108,7 @@ Source: [docs/diagrams/build-order.mmd](diagrams/build-order.mmd). Keep the two 
 ## Constraints
 
 - **PostgreSQL is the database.** It is a given, not an open decision, and has no ADR of its own.
+- **Hosting: frontend and API must be same-site** (from ADR 0003). They need a shared registrable domain (for example `app.example.com` and `api.example.com` on a custom domain), or one origin behind a reverse proxy. Two different shared public-suffix hosts, such as a frontend on `*.vercel.app` and an API on `*.onrender.com`, will not work. A custom domain is therefore needed for deployment.
 
 ## ADR index
 
@@ -114,7 +118,7 @@ The order is fixed. Options are always presented first and the owner chooses (se
 |---|---|---|
 | 0001 | [Tenancy model](adr/0001-tenancy-model.md) | Accepted |
 | 0002 | [User, organization and membership data model](adr/0002-user-org-membership-model.md) | Accepted |
-| 0003 | Auth: sessions vs JWT | Proposed |
+| 0003 | [Auth: sessions vs JWT](adr/0003-auth-sessions-vs-jwt.md) | Accepted |
 | 0004 | RBAC model | Proposed |
 | 0005 | Background jobs | Proposed |
 | 0006 | Stripe source of truth and webhook strategy | Proposed |
@@ -127,7 +131,10 @@ Proposed means planned, not yet decided.
 
 Constraints from accepted ADRs on upcoming ones:
 
-- **ADR 0003 (from ADR 0002):** tokens and sessions are identity-only. Organization membership and role are looked up per request, never trusted as claims.
+- **ADR 0003 (accepted):** server-side sessions, identity-only (from ADR 0002): membership and role are looked up per request, never trusted as claims. It places two constraints on later work:
+  - **ADR 0005:** background jobs must support recurring jobs (expired-session cleanup).
+  - **ADR 0007:** the frontend and API must be **same-site** in development and production (see Hosting constraint below).
+- **README / public descriptions:** must not claim that refresh-token rotation (or JWT auth) is implemented. It is explained in ADR 0003 and not built.
 - **ADR 0004 (from ADR 0002):** the role lives on the membership, and demoting the last owner is rejected.
 - **ADR 0010 scope:** append-only enforcement, what to record and never record, PII / email snapshot minimization, retention. It must be accepted before the audit foundation step at the start of the Teams phase.
 
@@ -144,6 +151,7 @@ Not covered by any ADR above yet, and where each will be decided:
 Explicit items assigned to phases:
 
 - **Auth phase:** sign-up, login and password-reset responses must not reveal whether an email already has an account (uniform responses, tested). ADR 0002 only covers the invite flow.
+- **Auth phase:** decide the CSRF defence mechanism with options presented then (ADR 0003 requires it, `SameSite=Lax` alone is not enough; candidates: a token stored on the session row, `Origin` / `Sec-Fetch-Site` checks, double-submit cookie), test it, and classify any new table (for example password-reset tokens) as tenant-owned or global.
 - **Orgs phase:** the concurrency-safe mechanism for the last-owner rule (leave, removal and demotion).
 
 ## Risks and gaps
