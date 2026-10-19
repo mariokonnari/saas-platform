@@ -1,0 +1,30 @@
+sequenceDiagram
+    autonumber
+    actor Owner as Owner in browser
+    participant API
+    participant DB as PostgreSQL
+    participant Stripe
+
+    Owner->>API: Start an upgrade for the organization
+    API->>API: Authorize the billing permission (ADR 0004)
+    API->>DB: Find the stripe_customers row for this organization
+    alt No customer yet
+        API->>Stripe: Create the customer (idempotency key derived from the organization id)
+        API->>DB: Insert the mapping (one customer per organization)
+    end
+    API->>Stripe: Create a Checkout Session for that customer and the chosen price
+    API-->>Owner: Redirect to Stripe Checkout (test mode)
+
+    Owner->>Stripe: Pay
+    Stripe-->>Owner: Redirect back with a session id
+    Owner->>API: Open the return page with the session id
+    API->>API: Authorize the billing permission again
+    API->>Stripe: Fetch the Checkout Session by id (the redirect is never trusted)
+    API->>DB: Confirm the session's customer maps to THIS organization
+    alt Customer does not map to this organization
+        API-->>Owner: 403 Forbidden
+    else Customer maps to this organization
+        API->>DB: Same locked upsert as the webhook path
+        API-->>Owner: Pending state until the mirror shows the subscription
+    end
+    Note over Stripe,DB: The webhook arrives later and repeats the same upsert harmlessly

@@ -1,0 +1,38 @@
+sequenceDiagram
+    autonumber
+    participant Stripe
+    participant API as Webhook endpoint
+    participant DB as PostgreSQL
+    participant Sys as System job in system context
+    participant Ten as Tenant job in organization context
+
+    Stripe->>API: POST event (raw body and signature header)
+    API->>API: Verify the signature on the raw body
+    alt Signature invalid
+        API-->>Stripe: 400, nothing stored
+    else Signature valid
+        API->>DB: BEGIN
+        API->>DB: Insert the event id (unique constraint, a duplicate inserts nothing)
+        API->>DB: Enqueue resolve-event for a new event only
+        API->>DB: COMMIT
+        API-->>Stripe: 200
+    end
+
+    Sys->>DB: Load the event, look up stripe_customers (global tables only)
+    alt Customer unknown
+        Sys->>DB: Mark the event unresolvable (visible and alertable)
+    else Customer known
+        Sys->>DB: Record the organization, enqueue process-event with organizationId and event row id
+    end
+
+    Ten->>DB: Take the per-subscription advisory lock
+    Ten->>Stripe: Fetch the current subscription object
+    Stripe-->>Ten: Current state (the latest, whatever the event order)
+    Ten->>DB: Upsert the local mirror, scoped by organization_id
+    Ten->>DB: One transaction, enqueue side effects once per event id and mark the event processed
+    Ten->>DB: Release the lock
+
+    Note over Sys,Ten: Reconciliation, a recurring job in core
+    Sys->>DB: Read all stripe_customers (global) and enqueue one reconcile job per organization
+    Ten->>Stripe: Fetch the customer's subscriptions
+    Ten->>DB: Same locked upsert, log any drift found

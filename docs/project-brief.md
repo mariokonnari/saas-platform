@@ -114,6 +114,7 @@ Source: [docs/diagrams/build-order.mmd](diagrams/build-order.mmd). Keep the two 
 
 - **Custom domain (ADR 0003).** The frontend and API must be same-site: a shared registrable domain (for example `app.example.com` and `api.example.com`), or one origin behind a reverse proxy. Two different shared public-suffix hosts, such as a frontend on `*.vercel.app` and an API on `*.onrender.com`, will not work.
 - **Long-lived worker (ADR 0005).** A worker process that stays running (or scheduled invocations) is required, so serverless-only hosting does not fit.
+- **Public HTTPS webhook endpoint (ADR 0006).** Stripe must be able to reach the deployed API over HTTPS. In development, deliveries are forwarded locally (tool chosen at implementation).
 - **PostgreSQL.** The database is PostgreSQL. How pg-boss's own schema is migrated, and with what database permissions, is settled in ADR 0007.
 
 ## ADR index
@@ -127,7 +128,7 @@ The order is fixed. Options are always presented first and the owner chooses (se
 | 0003 | [Auth: sessions vs JWT](adr/0003-auth-sessions-vs-jwt.md) | Accepted |
 | 0004 | [RBAC model](adr/0004-rbac-model.md) | Accepted |
 | 0005 | [Background jobs](adr/0005-background-jobs.md) | Accepted |
-| 0006 | Stripe source of truth and webhook strategy | Proposed |
+| 0006 | [Stripe source of truth and webhook strategy](adr/0006-stripe-source-of-truth-and-webhooks.md) | Accepted |
 | 0007 | Repo structure and frontend setup (incl. ORM / query layer) | Proposed |
 | 0008 | Testing strategy | Proposed |
 | 0009 | UI styling approach | Proposed |
@@ -146,7 +147,12 @@ Constraints from accepted ADRs on upcoming ones:
   - **Hosting:** see Hosting constraints so far.
   - **Auth phase:** whether Redis is needed (for example for rate limiting) is decided there; ADR 0005 does not require it.
   - **Invites and auth steps:** secret-bearing emails (invite, password reset) use the accepted approach: the handler generates the token, stores only its hash, then sends. A retry may send a second link and invalidates the first. Details are decided in those steps.
-- **README / public descriptions:** must not claim that refresh-token rotation (or JWT auth) is implemented. It is explained in ADR 0003 and not built.
+- **ADR 0006 (accepted):** Stripe is the authority; the app keeps a local mirror refreshed by webhook-triggered jobs that re-fetch the current object; entitlements are read only from the mirror; reconciliation is core; test mode only. It places constraints on later work:
+  - **ADR 0007 / 0008:** the webhook route needs the **raw request body** for signature verification; tests need a Stripe API fake or fixtures and CI must never call the real Stripe API; a dependency rule keeps the global customer mapping inside the Stripe module.
+  - **ADR 0001 classification test:** `stripe_events` and `stripe_customers` are global with stated reasons; `subscriptions` is tenant-owned.
+  - **ADR 0010:** how a change with no human actor (a webhook-driven plan change) is audited.
+  - **Money and ship phase:** processing is split into a system job and a tenant job (accepted in ADR 0006; the single-job alternative with an audited context switch was rejected because it widens the system-context loophole). The advisory lock uses a short timeout, and lock type is settled at implementation. The skipped-transition rule (check the mirror before sending an event-driven email) is decided at the billing-email step, and dunning and grace policy in the usage-limits step.
+- **README / public descriptions:** must not claim that refresh-token rotation (or JWT auth) is implemented. It is explained in ADR 0003 and not built. They must also say that Stripe runs in **test mode only** and no real payments are processed.
 - **ADR 0004 (accepted):** fixed roles (owner, admin, member, viewer) with a permission matrix in code, one authorization function, deny by default, and an `own` / `any` scope for projects. It places constraints on later work:
   - **ADR 0007 / 0008:** the framework must let CI enumerate the route table (every route declares a policy), and a lint rule must ban role-name checks outside the authorization module.
   - **Teams phase:** the authorization foundation ships right after the audit foundation and before orgs and invites. The owner approves the permission matrix at that step. Confirmed defaults to approve there: billing owner-only; admins manage only members and viewers; role changes are audit events. List and bulk endpoints use `:any` permissions only.
@@ -168,6 +174,28 @@ Explicit items assigned to phases:
 - **Auth phase:** sign-up, login and password-reset responses must not reveal whether an email already has an account (uniform responses, tested). ADR 0002 only covers the invite flow.
 - **Auth phase:** decide the CSRF defence mechanism with options presented then (ADR 0003 requires it, `SameSite=Lax` alone is not enough; candidates: a token stored on the session row, `Origin` / `Sec-Fetch-Site` checks, double-submit cookie), test it, and classify any new table (for example password-reset tokens) as tenant-owned or global.
 - **Orgs phase:** the concurrency-safe mechanism for the last-owner rule (leave, removal and demotion).
+
+## Assumptions to verify at implementation
+
+Claims below come from general knowledge, not from checking current documentation or running code. Each one is verified in the step shown, before anything is built on it. If one turns out false, the owning ADR is revisited (or superseded) first.
+
+| # | Assumption | Source | Verify in |
+|---|---|---|---|
+| 1 | pg-boss can enqueue on the caller's database connection and transaction, so a rolled-back ORM transaction leaves no job. **The whole of ADR 0005 depends on this.** | ADR 0005 | Jobs spike (right after data and tenancy) |
+| 2 | pg-boss provides retries with exponential backoff, a dead-letter state, recurring (cron) jobs that run once across workers, and de-duplication keys, in its current version. | ADR 0005 | Jobs spike, then the jobs-and-email step |
+| 3 | pg-boss manages its own schema and migrations, and needs particular database permissions (for example creating a schema). It will not appear in the ORM migration history. | ADR 0005 | ADR 0007 (who runs it, with what permissions) |
+| 4 | BullMQ de-duplicates by `jobId` while a job is retained, and the outbox-and-relay pattern behaves as described. Reference material only, not built. | ADR 0005 | Only if Option B is ever revisited |
+| 5 | Stripe delivers events at least once, possibly out of order and with retries on non-2xx responses; re-fetching the current object gives the latest state. | ADR 0006 | Stripe step |
+| 6 | The Stripe SDK verifies webhook signatures from the **raw** request body (with a time tolerance), and the chosen framework can expose that raw body on the webhook route. | ADR 0006 | ADR 0007, then the Stripe step |
+| 7 | Stripe idempotency keys make concurrent customer creation safe for one organization (semantics and window as assumed). | ADR 0006 | Stripe step |
+| 8 | The Stripe API version can be pinned consistently for the SDK and the webhook endpoint. | ADR 0006 | Stripe step |
+| 9 | Customer Portal plan changes produce subscription events handled by the same path, and a fetched Checkout Session exposes the customer and subscription ids needed. | ADR 0006 | Stripe step |
+| 10 | Stripe's dashboard keeps events long enough to debug without storing raw payloads, and local webhook forwarding (for example the Stripe CLI) is available. | ADR 0006 | Stripe step |
+| 11 | `*.vercel.app` and `*.onrender.com` are public-suffix domains, so subdomains of them are separate sites for cookie purposes; `localhost` on different ports counts as same-site; `SameSite=Lax` behaves as assumed. | ADR 0003 | Hosting step, and the auth phase |
+| 12 | PostgreSQL advisory locks (transaction-level or session-level) behave as assumed with the chosen connection pooling, and case-insensitive unique email is achievable (for example `citext` or a unique index on `lower(email)`). | ADR 0006, ADR 0002 | ADR 0007, the data and tenancy step |
+| 13 | argon2id parameters and the chosen library are acceptable defaults. | ADR 0003 | Auth phase |
+
+Also unverified: none of the Mermaid diagrams has been reviewed visually. They are checked only to parse and render without errors.
 
 ## Risks and gaps
 

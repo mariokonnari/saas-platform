@@ -1,0 +1,33 @@
+erDiagram
+    ORGANIZATIONS ||--o| STRIPE_CUSTOMERS : "mapped by"
+    ORGANIZATIONS ||--o{ SUBSCRIPTIONS : "owns"
+    STRIPE_CUSTOMERS ||..o{ STRIPE_EVENTS : "events resolve through"
+
+    ORGANIZATIONS {
+        uuid id PK
+        text name
+    }
+    STRIPE_CUSTOMERS {
+        text stripe_customer_id PK "global, identifiers only"
+        uuid organization_id FK "UNIQUE, one customer per organization"
+        timestamptz created_at
+    }
+    STRIPE_EVENTS {
+        text stripe_event_id PK "global inbox, uniqueness makes duplicates harmless"
+        text type
+        text stripe_customer_id "used to resolve the organization, no payload stored"
+        uuid resolved_organization_id "null until resolved"
+        text status "received, resolved, unresolvable, processed or failed"
+        timestamptz received_at
+        timestamptz processed_at
+    }
+    SUBSCRIPTIONS {
+        uuid id PK "also UNIQUE (organization_id, id)"
+        uuid organization_id FK "NOT NULL, tenant-owned"
+        text stripe_subscription_id "unique, an external globally unique id"
+        text status
+        text plan_key "mapped from the Stripe price id in code"
+        timestamptz current_period_end
+        boolean cancel_at_period_end
+        timestamptz synced_at
+    }
