@@ -1,0 +1,17 @@
+flowchart TD
+    Q{"Where do background<br/>jobs live?"}
+    Q --> A["A. Postgres-backed queue<br/>pg-boss"]
+    Q --> B["B. Redis-backed queue<br/>BullMQ + outbox table"]
+    Q --> C["C. Hosted job service<br/>or cloud queue"]
+
+    A ==>|"chosen (ADR 0005)"| D["Enqueue in the same transaction as the business write<br/>at-least-once, idempotent handlers<br/>payload = ids only, incl. organizationId<br/>handlers use the scoped data layer"]
+    B -.->|"revisit if"| RB["Primary DB struggles with queue load,<br/>Redis already in the stack,<br/>flows or high throughput needed"]
+    C -.->|"revisit if"| RC["Serverless hosting without long-lived workers,<br/>durable multi-step workflows,<br/>no capacity to operate workers"]
+
+    D --> E["Jobs today: emails, Stripe webhook processing,<br/>recurring session cleanup"]
+    D --> G{"Spike after data foundation:<br/>does a rolled-back enqueue leave no job?"}
+    G -->|"pass"| H["The helper becomes the real enqueue module"]
+    G -->|"fail"| I["Stop, propose a superseding ADR<br/>with the outbox fallback"]
+
+    classDef chosen stroke-width:3px
+    class A chosen
