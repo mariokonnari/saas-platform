@@ -1,0 +1,15 @@
+flowchart LR
+    push["Push or pull request"] --> static["Static checks<br/>typecheck, lint boundaries,<br/>raw-SQL and role-name bans,<br/>lint-fixture meta-tests"]
+    static --> unit["Unit tests<br/>pure logic only"]
+    static --> integ["Integration tests<br/>API in-process,<br/>real Postgres service"]
+    integ --> always["Always-run suites<br/>cross-tenant leak, route-policy check,<br/>table classification<br/>CI fails on skipped or focused tests"]
+    push --> e2e["Playwright smoke<br/>a few core flows, separate job"]
+    unit --> gate{"All required<br/>jobs green?"}
+    integ --> gate
+    always --> gate
+    e2e --> gate
+    gate -->|"yes"| ok["Merge allowed"]
+    gate -->|"no"| stop["Merge blocked"]
+
+    contract["Stripe contract check<br/>on demand only, never in CI"]
+    contract -.-> push

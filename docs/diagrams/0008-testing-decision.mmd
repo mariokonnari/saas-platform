@@ -1,0 +1,23 @@
+flowchart TD
+    Q{"How do we prove the<br/>security rules work?"}
+    Q --> S["Test shape"]
+    Q --> D["Database in tests"]
+    Q --> X["Stripe and email in tests"]
+
+    S --> SA["A. Integration-first, few E2E"]
+    S --> SO["B. Classic pyramid<br/>C. E2E-heavy"]
+    D --> DA["A. Template database per file,<br/>real Postgres"]
+    D --> DO["B. Shared DB, rollback per test<br/>C. In-process PGlite"]
+    X --> XA["A. Own interface, in-memory fake,<br/>opt-in contract check"]
+    X --> XO["B. stripe-mock<br/>C. Recorded fixtures"]
+
+    SA ==>|"chosen (ADR 0008)"| RS["Unit tests for pure logic only<br/>API tests in-process on a real database<br/>deterministic concurrency, small Playwright suite"]
+    DA ==>|"chosen"| RD["Template built by the real migration command<br/>tests run as the runtime role"]
+    XA ==>|"chosen"| RX["Scriptable fake, real signing helper,<br/>contract check never required in CI"]
+
+    SO -.->|"revisit if"| TS["B: stable interfaces and much pure logic<br/>C: complex client-side behavior"]
+    DO -.->|"revisit if"| TD["B: tiny suites, no concurrency or roles<br/>C: no Docker possible, SQL-light tests only"]
+    XO -.->|"revisit if"| TX["B: large Stripe surface, shape fidelity<br/>C: golden payload regression samples"]
+
+    classDef chosen stroke-width:3px
+    class SA,DA,XA chosen
