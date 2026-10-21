@@ -1,0 +1,18 @@
+sequenceDiagram
+    autonumber
+    participant Run as Test run
+    participant Mig as Migration role
+    participant PG as PostgreSQL server
+    participant File as Test file worker
+    participant Rt as Runtime role
+
+    Run->>PG: Remove leftover test databases from earlier runs
+    Run->>Mig: Run the real migration command on a template database
+    Mig->>PG: Apply the reviewed SQL migrations and the pg-boss schema
+    loop For each test file, parallelism capped to respect max_connections
+        File->>PG: Create a database from the template (setup uses the migration role)
+        File->>Rt: Connect as the runtime role
+        Rt->>PG: Run the tests (no schema changes allowed)
+        File->>PG: Drop the database when the file finishes
+    end
+    Run->>PG: Final cleanup of any test databases left behind

@@ -22,6 +22,7 @@ A multi-tenant B2B SaaS built as a portfolio project to prepare for interviews. 
 - **Custom roles** (core RBAC uses a fixed role set)
 - **Postgres RLS** as a second layer of tenant isolation (core isolation is org-scoped queries in application code)
 - **Transfer or reassign a removed member's projects** (closes the documented re-join gap from ADR 0004, where a re-joining member regains `own` rights on projects they created)
+- **Automated traceability script** (maps each ADR's required-tests list to test names and reports missing ones; core relies on a manual traceability review in the security-hardening phase)
 - **Session list** (user-visible list of their sessions with per-session revoke; core only has "log out everywhere")
 - **API tokens** (personal access tokens or API keys with hashed storage, expiry and revocation, for non-browser clients; own ADR when started)
 - **Remember-me rotation** (long-lived, hashed, rotating token that mints new sessions, with reuse detection; own ADR when started)
@@ -131,7 +132,7 @@ The order is fixed. Options are always presented first and the owner chooses (se
 | 0005 | [Background jobs](adr/0005-background-jobs.md) | Accepted |
 | 0006 | [Stripe source of truth and webhook strategy](adr/0006-stripe-source-of-truth-and-webhooks.md) | Accepted |
 | 0007 | [Repo structure, stack and data access](adr/0007-repo-structure-and-stack.md) | Accepted |
-| 0008 | Testing strategy | Proposed |
+| 0008 | [Testing strategy](adr/0008-testing-strategy.md) | Accepted |
 | 0009 | UI styling approach | Proposed |
 | 0010 | Audit log design | Proposed |
 
@@ -166,6 +167,14 @@ Constraints from accepted ADRs on upcoming ones:
   - **ADR 0009 (styling):** the frontend baseline is React + Vite + TypeScript (TanStack Query proposed, router chosen in the design-foundation step).
   - **Final phase:** choose between a shared registrable domain (`app.` and `api.`) and one origin behind a reverse proxy. The code must work under both.
   - **Shared server-side logic (rule 10):** when the first step needs domain logic shared by the API and the worker (for example the Stripe mirror upsert), it goes in a new package (name decided then, for example `packages/core`) that may import `packages/db` and `packages/shared`. Apps may import it, `apps/web` may not, and `packages/db` stays persistence-only. The package is not created yet.
+- **ADR 0008 (accepted):** integration-first tests (API in-process on a real PostgreSQL), unit tests only for pure logic, a template database per test file built by the real migration command and used through the runtime role, a scriptable in-memory Stripe fake behind a thin interface, and an opt-in Stripe contract check that is never required in CI. It places constraints on later work:
+  - **Scaffold phase (CI):** a Postgres service of a pinned major version, the test harness (template build, cleanup, parallelism cap), the always-run suites with a check that fails on skipped or focused tests, and the lint-fixture meta-tests. Setup instructions for Windows (Docker Desktop or a native Postgres) belong here.
+  - **Stripe module (ADR 0006):** the Stripe SDK sits behind a thin interface, and the real adapter stays as thin as possible because only the contract check covers it.
+  - **Hosting step:** CI pins a current Postgres major version as a placeholder; this step confirms that the provider offers it (otherwise CI is aligned to what it offers).
+  - **Rule 17:** test seams are injected dependencies that default to no-ops in production, with no `NODE_ENV === "test"` branches in application code.
+  - **Security-hardening phase:** a traceability review maps each ADR's required-tests list to test names.
+  - **Development environment:** a local mail catcher for emails.
+  - **UI steps:** a small Playwright smoke suite (a few core flows, a separate CI job) once the UI exists.
 - **ADR 0010 scope:** append-only enforcement, what to record and never record, PII / email snapshot minimization, retention. It must be accepted before the audit foundation step at the start of the Teams phase.
 
 The index is append-only: ADRs created in later phases (for example active-org selection) get a new row, and existing rows are never renumbered.
@@ -209,6 +218,12 @@ Claims below come from general knowledge, not from checking current documentatio
 | 18 | pnpm's strict dependency resolution stops an app from importing a dependency it does not declare (the driver), as a second guard behind lint. | ADR 0007 | Scaffold | Not yet | Rely on the lint rule alone. |
 | 19 | **Blocks the enforcement approach in ADR 0001 (rule 7) and ADR 0007 (rule 1).** ESLint (flat config) can express the boundary, raw-SQL and role-name rules, and CI fails on deliberately violating fixtures. | ADR 0007 | Scaffold | Not yet | A dependency-boundary tool (for example dependency-cruiser) or a custom CI script that scans imports, with the same violating fixtures. |
 | 20 | A Vite dev proxy makes the API same-origin in development, and the current Node LTS works with the chosen tools. | ADR 0007 | Scaffold | Not yet | A small local reverse proxy; pin a different supported Node version. |
+| 21 | **Blocks the always-run-suites rule (rule 5) of ADR 0008.** CI can detect skipped or focused tests inside the protected suites (a lint rule against `.only` and `.skip` plus a CI check on the runner's report) and fail on them. | ADR 0008 | Scaffold | Scaffold step (planned, not yet done) | A custom CI script that scans the protected suites for `.skip` and `.only`, plus the runner's own focus guard. Either way, a fixture with a deliberately skipped test must fail CI. |
+| 22 | Fastify can handle requests in-process (without a network port) with a real database and pg-boss alongside, so API tests run fast and deterministically. | ADR 0008 | Scaffold | Not yet | Run the app on an ephemeral port in tests. |
+| 23 | The Stripe SDK exposes a signing helper usable to generate valid test signatures for the real verification path. | ADR 0008 | Stripe step | Not yet | Compute test signatures with the documented signing scheme in a small test helper, covered by its own test. |
+| 24 | Creating a database from a template works with our migrated template (no active connections on the template) and with the migration and runtime role privileges as assumed, within `max_connections`. | ADR 0008 | Scaffold | Not yet | Migrate each test database directly (slower), or reduce parallelism. |
+| 25 | A Postgres is available on the Windows development machine (Docker Desktop with WSL2, or a native install) and a Postgres service of the same major version is available in CI. | ADR 0008 | Scaffold | Not yet | Native Postgres install instead of Docker; align the CI image to the production target. |
+| 26 | A local mail catcher suitable for development exists and can be run locally. | ADR 0008 | Jobs-and-email step | Not yet | A simple local SMTP sink script, or log emails to the console in development. |
 
 Also unverified: none of the Mermaid diagrams has been reviewed visually. They are checked only to parse and render without errors.
 

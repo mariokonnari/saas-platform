@@ -1,0 +1,23 @@
+sequenceDiagram
+    autonumber
+    participant Test
+    participant Sign as Real SDK signing helper
+    participant API as API in process
+    participant DB as Real PostgreSQL
+    participant Fake as In-memory Stripe fake
+    participant Mail as In-memory mailer
+
+    Test->>Fake: Script a scenario (reverse order, stale read, outage or duplicates)
+    Test->>Sign: Sign a test event with the real helper
+    Test->>API: Inject the signed raw body into the webhook route
+    API->>DB: Verify the signature, store the event and enqueue in one real transaction
+    API-->>Test: 200
+    Test->>API: Run the queued jobs
+    API->>Fake: Fetch the current object through the thin Stripe interface
+    Fake-->>API: Scripted state
+    API->>DB: Upsert the mirror and enqueue side effects
+    API->>Mail: Send the email, captured in memory
+    Test->>DB: Assert the mirror state and a single processed effect
+    Test->>Mail: Assert exactly one captured email
+
+    Note over Test,Fake: The opt-in contract check runs the real adapter against Stripe test mode on demand, never in CI
