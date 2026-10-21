@@ -6,8 +6,5 @@
     "types": ["node"]
   },
   "include": ["src"],
-  "references": [
-    { "path": "../../packages/shared" },
-    { "path": "../../packages/db" }
-  ]
+  "references": [{ "path": "../../packages/shared" }, { "path": "../../packages/db" }]
 }

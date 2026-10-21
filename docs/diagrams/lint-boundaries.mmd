@@ -1,0 +1,32 @@
+flowchart LR
+    %% What catches each way of reaching a forbidden module (b3). Green = caught by lint and proven by a
+    %% fixture. Amber = caught only by a second guard. Red = not guarded yet.
+    start(["An import of the driver, @saas/db from web,<br/>apps/ops or tools/"])
+
+    start --> A["static import, import type,<br/>import { type X }, export ... from,<br/>import x = require()"]
+    start --> B["import(), import(`...`), require(),<br/>import('x').Type"]
+    start --> C["relative path in a typical shape<br/>../../packages/db/..., .../node_modules/pg/..."]
+    start --> D["relative path in a sibling shape<br/>../ops/src/..."]
+    start --> E["computed specifier, createRequire,<br/>an alias of require, vi.importActual,<br/>path aliases"]
+    start --> F["relative path into a workspace<br/>the project references<br/>(api to packages/shared or db source)"]
+    start --> G["an eslint-disable comment"]
+
+    A --> R1["no-restricted-imports"]
+    B --> R2["no-restricted-syntax selectors"]
+    C --> R3["regex patterns in both rules"]
+    D --> T["tsc -b: TS6059 and TS6307<br/>when the workspace is not referenced"]
+    E --> P["pnpm strict resolution:<br/>the driver is not a dependency of apps<br/>(proven in the spike, step c)"]
+    F --> X["no guard yet<br/>a general ban is built first in the data foundation,<br/>before any data-layer code"]
+    G --> N["noInlineConfig: the comment is inert<br/>and ESLint warns, --max-warnings 0 fails"]
+
+    R1 --> M["tools/test/lint-boundaries.test.ts<br/>lints fixtures through the ESLint Node API<br/>and expects the rule IDs and tags"]
+    R2 --> M
+    R3 --> M
+    N --> M
+
+    classDef caught fill:#d1fae5,stroke:#047857,color:#1f2937
+    classDef second fill:#fde68a,stroke:#b45309,color:#1f2937
+    classDef gap fill:#fecaca,stroke:#b91c1c,color:#1f2937
+    class R1,R2,R3,N,M caught
+    class T,P second
+    class X gap

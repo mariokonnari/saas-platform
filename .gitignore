@@ -40,3 +40,7 @@ Desktop.ini
 *.swp
 *.swo
 *~
+
+# Test output
+reports/
+tools/.tmp-guard/

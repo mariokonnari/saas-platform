@@ -1,6 +1,7 @@
 packages:
   - apps/*
   - packages/*
+  - tools
 
 # Dependency policy: exact versions, recorded in the lockfile.
 saveExact: true
