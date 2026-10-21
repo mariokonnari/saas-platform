@@ -1,0 +1,52 @@
+flowchart LR
+    %% Left: sub-claims still unclear. Middle: assumptions. Right: decisions that rest on them.
+    %% Amber = unclear (a spike must settle it). Grey = documented, not yet proven. Blue = ADR decision.
+    %% No assumption is contradicted by the documentation (checked 2026-10-21). Nothing is proven at runtime yet.
+
+    a1["1 pg-boss enqueues on the caller's transaction<br/>BLOCKING · documented"]
+    a1 --> d5["ADR 0005 Atomic enqueue with pg-boss"]
+    a1 --> d7o
+
+    u16d["16d citext custom type"] -.-> a16
+    u16g["16g Drift check"] -.-> a16
+    a16["16 Drizzle capabilities<br/>BLOCKING · 2 sub-claims unclear"]
+    a16 --> d7o["ADR 0007 Drizzle choice (O1)"]
+    a16 -.->|"hand-written SQL"| d10p["ADR 0010 Partitioned tables outside generated migrations"]
+
+    u17c["17c Queue creation without DDL rights"] -.-> a17
+    a17["17 pg-boss starts without migrating<br/>recorded, not blocking · 1 sub-claim unclear"]
+    a17 -.-> d5m["ADR 0005 and 0007 Separate pg-boss migration command"]
+
+    a5["5 Stripe delivery: duplicates, no order, retries, re-fetch<br/>BLOCKING · documented"]
+    a5 --> d6a["ADR 0006 Webhook inbox and re-fetch design"]
+
+    a6["6 Raw body for Stripe signatures<br/>BLOCKING · documented"]
+    a6 --> d6s["ADR 0006 Signature rule (rule 1)"]
+
+    u14d["14d Reject a route that has no policy"] -.-> a14
+    a14["14 Fastify route enumeration and policy check<br/>BLOCKING · 1 sub-claim unclear"]
+    a14 --> d4["ADR 0004 Route policy rule"]
+    a14 --> d7s["ADR 0007 Fastify rationale (S1)"]
+
+    a37["37 One pre-handler per organization route group<br/>BLOCKING · documented"]
+    a37 --> d11["ADR 0011 Structural CI check (rules 1 to 5)"]
+
+    u27h["27h Active maintenance"] -.-> a27
+    a27["27 React Aria Components<br/>BLOCKING · 1 sub-claim unclear"]
+    a27 --> d9["ADR 0009 Primitives choice (React Aria)"]
+
+    u33c["33c FK between two partitioned tables"] -.-> a33
+    u33g["33g Drop a referenced partition"] -.-> a33
+    a33["33 PostgreSQL partitioning for the audit log<br/>BLOCKING · 2 sub-claims unclear"]
+    a33 --> d10["ADR 0010 Retention by dropping partitions"]
+
+    a34["34 TRUNCATE guard on partitions<br/>recorded, not blocking · documented"]
+    a34 -.-> d10t["ADR 0010 TRUNCATE guard"]
+
+    classDef unclear fill:#fde68a,stroke:#b45309,stroke-width:2px,color:#1f2937
+    classDef documented fill:#e5e7eb,stroke:#4b5563,color:#1f2937
+    classDef decision fill:#dbeafe,stroke:#1d4ed8,color:#1f2937
+
+    class a14,a16,a27,a33,a17,u14d,u16d,u16g,u17c,u27h,u33c,u33g unclear
+    class a1,a5,a6,a37,a34 documented
+    class d5,d5m,d7o,d7s,d6a,d6s,d4,d9,d10,d10p,d10t,d11 decision
