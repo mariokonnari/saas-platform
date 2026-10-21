@@ -156,11 +156,34 @@ Run from the repository root. The services do not need to be running yet (no tes
 | `pnpm typecheck` | `tsc -b` over every workspace. |
 | `pnpm test` | Builds, deletes old reports, then runs Vitest in every workspace. Writes `reports/vitest/<workspace>.json`. |
 | `pnpm guard` | The skipped-test guard. **Run it after `pnpm test`:** it reads those reports and fails closed if they are missing. |
-| `pnpm build` | `tsc -b`, then any workspace build script. |
+| `pnpm build` | `tsc -b`, then any workspace build script (the web production build). |
+| `pnpm signals` | Starts the compiled api and worker, sends a real SIGTERM and SIGINT, and expects a clean exit. **Needs Linux:** on Windows it exits 2 with a message, on purpose. See "Continuous integration" below. |
 
 Packages are compiled (`tsc -b`), so an app sees `packages/shared` only after it is built. `pnpm dev` and `pnpm test` both build first.
 
-The lint rules and the guard are proven by fixtures in `tools/` (see `docs/project-brief.md`, decision notes N16 to N27 (b3) and N28 to N38 (b4)). Do not add an `eslint-disable` comment: it has no effect and fails the lint run. A real exception is a scoped override in `eslint.config.js` with its exceptions-register row (decision note N26).
+The lint rules and the guard are proven by fixtures in `tools/` (see `docs/project-brief.md`, decision notes N16 to N27 (b3), N28 to N38 (b4) and N39 to N46 (b5)). Do not add an `eslint-disable` comment: it has no effect and fails the lint run. A real exception is a scoped override in `eslint.config.js` with its exceptions-register row (decision note N26).
+
+## Continuous integration
+
+The workflow is [.github/workflows/ci.yml](../.github/workflows/ci.yml); the decisions are in the brief (notes N39 to N46) and the diagram is [docs/diagrams/ci-pipeline.mmd](diagrams/ci-pipeline.mmd). It runs on a push to `main` and on pull requests, with three jobs:
+
+| Job | What it runs |
+|---|---|
+| `check` | A `postgres:18.6-trixie` service (the tag of `compose.yaml`; the log must show 18.x), then frozen install, `pnpm lint`, `pnpm typecheck`, `pnpm build`, `pnpm test`. |
+| `guard` | Frozen install, `pnpm test` (writes the JSON reports), then `pnpm guard`. Its own job, so a skipped protected test is a red job. |
+| `signals` | Frozen install, then `pnpm signals`: a real SIGTERM and SIGINT to the compiled api and worker, and a bad configuration that must exit 78. |
+
+Playwright has no job yet, deliberately: a placeholder job would look like a pass (note N43).
+
+**Run the signals check on Windows, in a Linux container.** The command below mounts the repository read-only and works on a **copy** inside the container, so nothing can write to your `node_modules` (a Linux container must never share it: the native binaries are platform-specific). Docker Desktop must be running.
+
+```powershell
+docker run --rm -e CI=true -v "${PWD}:/src:ro" node:24.22.0-trixie-slim sh -c 'mkdir /work && cd /src && tar --exclude=node_modules --exclude=dist --exclude=build --exclude=reports --exclude=.git --exclude=.env -cf - . | tar -C /work -xf - && cd /work && npm install -g pnpm@12.14.0 > /dev/null 2>&1 && pnpm install --frozen-lockfile > /dev/null && pnpm signals'
+```
+
+Replace `pnpm signals` with `pnpm lint && pnpm typecheck && pnpm build && pnpm test && pnpm guard && pnpm signals` to run everything the three jobs run. PowerShell prints the container's output in red; that is only how it shows standard error. Run the command from the repository root in PowerShell: in Git Bash the `${PWD}` would be read by the shell.
+
+**Repository settings are not changed by this repository.** For a red job to block a merge, the three checks (`check`, `guard`, `signals`) must be made required in the GitHub settings, which is the owner's to do. There is no Dependabot, so the action pins in the workflow are updated by hand (the procedure is in the brief, under the table of pinned actions in the b5 section).
 
 ## Ports
 

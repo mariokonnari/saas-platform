@@ -1,0 +1,108 @@
+import { describe, expect, it } from "vitest";
+import {
+  EXIT_CONFIG,
+  EXIT_NEEDS_LINUX,
+  EXIT_OK,
+  judgeConfigRun,
+  judgeSignalRun,
+  platformProblem,
+  type Outcome,
+} from "../src/signals/check.js";
+
+// The signals check itself needs Linux and runs in CI (the "signals" job). What can be tested on every
+// platform, with no skip, is its verdict logic and its platform gate.
+
+const SHUT_DOWN_LOGS = '{"msg":"shutting down","signal":"SIGTERM"}\n{"msg":"shutdown complete"}\n';
+const clean: Outcome = { code: 0, signal: null, output: SHUT_DOWN_LOGS };
+
+describe("ADR 0007: the signals check, platform gate", () => {
+  it("runs on Linux", () => {
+    expect(platformProblem("linux")).toBeUndefined();
+  });
+
+  it.each(["win32", "darwin", "freebsd"] as const)(
+    "refuses %s with a clear message that names Linux, instead of skipping",
+    (platform) => {
+      const message = platformProblem(platform);
+      expect(message).toContain("needs Linux");
+      expect(message).toContain(platform);
+      expect(message).toContain("docs/local-development.md");
+    },
+  );
+
+  it("uses a non-zero exit code for the refusal, so it can never look like a pass", () => {
+    expect(EXIT_NEEDS_LINUX).not.toBe(EXIT_OK);
+  });
+});
+
+describe("ADR 0007: the signals check, verdict on a signalled process", () => {
+  it("accepts a process that exited 0 by itself after logging its shutdown", () => {
+    expect(judgeSignalRun(clean, "SIGTERM")).toEqual([]);
+  });
+
+  it("rejects a process that the signal killed, because its handler never ran", () => {
+    const problems = judgeSignalRun({ ...clean, code: null, signal: "SIGTERM" }, "SIGTERM");
+    expect(problems.join()).toContain(
+      "ended by SIGTERM instead of exiting through its signal handler",
+    );
+  });
+
+  it("rejects a non-zero exit code", () => {
+    expect(judgeSignalRun({ ...clean, code: 1 }, "SIGINT").join()).toContain("exited with code 1");
+  });
+
+  it.each([
+    ["shutting down", '{"msg":"shutdown complete"}\n'],
+    ["shutdown complete", '{"msg":"shutting down"}\n'],
+  ])("rejects a process that never logged %s", (missing, output) => {
+    expect(judgeSignalRun({ code: 0, signal: null, output }, "SIGTERM").join()).toContain(missing);
+  });
+
+  it("rejects a process that was not ready or did not exit in time", () => {
+    expect(judgeSignalRun({ ...clean, timedOut: "ready" }, "SIGTERM").join()).toContain(
+      "not become ready",
+    );
+    expect(judgeSignalRun({ ...clean, timedOut: "exit" }, "SIGTERM").join()).toContain(
+      "did not exit in time",
+    );
+  });
+});
+
+describe("ADR 0007: the signals check, verdict on an invalid configuration", () => {
+  const output =
+    "Invalid environment configuration:\n  - RUNTIME_DATABASE_URL: must be a postgres:// URL\n";
+
+  it("accepts exit 78 that names the variable and not the value", () => {
+    expect(
+      judgeConfigRun(
+        { code: EXIT_CONFIG, signal: null, output },
+        "RUNTIME_DATABASE_URL",
+        "hunter2",
+      ),
+    ).toEqual([]);
+  });
+
+  it("rejects another exit code", () => {
+    const problems = judgeConfigRun(
+      { code: 1, signal: null, output },
+      "RUNTIME_DATABASE_URL",
+      "hunter2",
+    );
+    expect(problems.join()).toContain("expected 78");
+  });
+
+  it("rejects output that prints the invalid value, or does not name the variable", () => {
+    const leaked = judgeConfigRun(
+      { code: EXIT_CONFIG, signal: null, output: `${output}value was hunter2\n` },
+      "RUNTIME_DATABASE_URL",
+      "hunter2",
+    );
+    expect(leaked.join()).toContain("printed the invalid value");
+    const unnamed = judgeConfigRun(
+      { code: EXIT_CONFIG, signal: null, output: "bad\n" },
+      "RUNTIME_DATABASE_URL",
+      "hunter2",
+    );
+    expect(unnamed.join()).toContain("did not name RUNTIME_DATABASE_URL");
+  });
+});

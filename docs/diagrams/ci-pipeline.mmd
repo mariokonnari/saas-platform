@@ -1,0 +1,36 @@
+flowchart LR
+    %% The pipeline of .github/workflows/ci.yml (b5). Dashed = not built yet or not configured yet.
+    trigger(["push to main, or a pull request<br/>read-only contents, no secrets<br/>a newer run cancels the older one"])
+
+    subgraph check["job: check (ubuntu-24.04, 15 min)"]
+        direction TB
+        pg["postgres:18.6-trixie service<br/>health check, must report 18.x"] --> c1["pnpm install --frozen-lockfile"] --> c2["pnpm lint<br/>ESLint + Prettier check"] --> c3["pnpm typecheck"] --> c4["pnpm build"] --> c5["pnpm test<br/>includes the lint-fixture meta-tests"]
+    end
+
+    subgraph guard["job: guard (its own job)"]
+        direction TB
+        g1["pnpm install --frozen-lockfile"] --> g2["pnpm test<br/>writes the JSON reports"] --> g3["pnpm guard<br/>no protected test skipped"]
+    end
+
+    subgraph signals["job: signals (Linux only, no skip)"]
+        direction TB
+        s1["pnpm install --frozen-lockfile"] --> s2["pnpm signals<br/>real SIGTERM and SIGINT to the compiled<br/>api and worker: exit 0; bad config: exit 78"]
+    end
+
+    trigger --> check
+    trigger --> guard
+    trigger --> signals
+
+    gate{"all jobs green?"}
+    check --> gate
+    guard --> gate
+    signals --> gate
+    gate -->|"yes"| ok["checks pass"]
+    gate -->|"no"| stop["checks fail"]
+
+    required["required status checks<br/>NOT configured: repository settings<br/>are the owner's, nothing here changes them"]:::todo
+    ok -.-> required
+    e2e["e2e job (Playwright)<br/>not implemented, and no placeholder job:<br/>a skipped job looks like a pass"]:::todo
+    e2e -.-> gate
+
+    classDef todo stroke-dasharray: 5 5

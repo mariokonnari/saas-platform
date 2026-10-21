@@ -145,7 +145,7 @@ Each application table is created in exactly one step. Every table is classified
 ## Constraints
 
 - **PostgreSQL is the database.** It is a given, not an open decision, and has no ADR of its own.
-- **Dependency policy.** The stack uses exact versions, recorded in the lockfile. Upgrades are deliberate, one package per change, with the test suite as the gate.
+- **Dependency policy.** The stack uses exact versions, recorded in the lockfile. Upgrades are deliberate, one package per change, with the test suite as the gate. **Never bypass pnpm's release-age safeguard** (the check that refuses a package version published only hours ago): if a package version is too new, pick an older one or wait. pnpm can add an exclusion to `pnpm-workspace.yaml` on its own during `pnpm add`, so that file is checked after every add (note N37). CI applies the safeguard as configured and never changes it.
 
 ### Hosting constraints so far
 
@@ -154,6 +154,7 @@ Each application table is created in exactly one step. Every table is classified
 - **Public HTTPS webhook endpoint (ADR 0006).** Stripe must be able to reach the deployed API over HTTPS. In development, deliveries are forwarded locally (tool chosen at implementation).
 - **PostgreSQL.** The database is PostgreSQL, with three roles (see Database roles below). pg-boss's own schema is migrated by a separate pipeline command under the migration role (confirmed in ADR 0007).
 - **Same-site deployment approach (ADR 0007, final phase).** Either a shared registrable domain with subdomains (`app.` and `api.`) or one origin behind a reverse proxy. The code works under both.
+- **A production reverse proxy must strip `/api` (note N34).** The browser asks for `/api/...` and the API serves `/...`: the API has no `/api` prefix, because ADR 0011's paths start at `/organizations/`. In development the Vite proxy removes the prefix; the production proxy must do the same, whichever of the two same-site approaches is chosen.
 
 ## Database roles
 
@@ -735,6 +736,9 @@ Each guardrail the scaffold cannot build yet, because what it checks does not ex
 | Role-name lint ban (ADR 0004) and the route-policy test | There is no authorization module and no route table | Authorization foundation (Teams) | The authorization module, the route registry, and a violating fixture for each |
 | Hard-coded color ban and Tailwind arbitrary-value ban (ADR 0009) | There is no CSS and no Tailwind | Design foundation (d) | Tailwind configured and the semantic tokens, with a violating fixture for each |
 | **Replace the stand-in protected suite** (note N21) | The real always-run suites do not exist | Data foundation: the **first real always-run suite, the cross-tenant leak suite** | The leak suite in `tools/protected-suites.json` with its real files and `minTests`, and the stand-in entry and file deleted in the same change. The route-policy test and the classification test join the manifest as they arrive |
+| **A real-signal shutdown test** (SIGTERM to the compiled api and worker) | Windows cannot deliver SIGTERM to Node's handlers (note N31), so it cannot run on the development machine | **Built in b5**, as the `signals` job and the script `pnpm signals`, on Linux CI as its own script, **not behind a platform condition**: on any other platform it fails with a message that it needs Linux (note N41) | Proven in a pinned Linux container on a copy of the repository, and on the CI runner at the first run |
+| **The shared server package** (logging and shutdown are duplicated between `api` and `worker`, notes N31 and N32) | A package for server-side code shared by the API and the worker needs an ADR 0007 amendment (rule 10), and the logging library is undecided | **Decided at the jobs step**, together with the `pino` decision | The ADR 0007 amendment, one redacting logger and one shutdown helper, and the duplicated copies and their tests deleted in the same change |
+| **Redaction patterns are extended** (note N29: redaction is by key name) | Sessions, CSRF tokens and Stripe do not exist yet | **When sessions, CSRF and Stripe arrive** (the auth step, then the Stripe step) | Session, csrf, signature and API-key names, and the `stripe-signature` header, each with a test through the real logger that fails if the pattern is removed |
 
 ### b4: api, worker, ops and web shells (2026-10-21)
 
@@ -780,6 +784,71 @@ sequenceDiagram
 | N36 | **Ports and environment.** API `127.0.0.1:3100`, web `127.0.0.1:5180`, defined once in `packages/shared` and used by the API and by the web dev proxy. They avoid 3000 and 8080. `packages/shared` also exports the port, host and shutdown-timeout fragments and the health schema. A `.env` made before these variables still works. The web dev server reads three variables and never a database URL (tested). | Non-conflicting defaults that cannot drift apart. | A port clashes on a real machine. |
 | N37 | **pnpm's release-age safeguard.** `pnpm add vite@8.3.5` **silently edited `pnpm-workspace.yaml`**, adding `vite@8.3.5` to `minimumReleaseAgeExclude`, because that version was five hours old. I reverted the file and pinned 8.3.4, which is 13 days old. Every other new dependency is older than a week. | A new release is the riskiest to install. A tool that exempts one on its own should be noticed, and `pnpm-workspace.yaml` is checked after every `pnpm add`. | A newer version is needed. |
 | N38 | **Assumption status after b4** (the table cells are updated in the b6 rewrite). **20** (a Vite dev proxy makes the API same-origin; the Node LTS works with the chosen tools): observed locally with `curl` through the dev server and the API's own log, **not with a browser, and cookies are untested** (no cookies exist yet). **22** (Fastify in-process): the first half is proven, a request with no listening port; "with a real database and pg-boss alongside" is not. **15** (Zod with Fastify): not tested, no type provider was added. **6** (raw body for Stripe): not tested, it belongs to the spike. | Honest scope: what was run, and what was not. | b5 (CI), the spike. |
+
+
+### b5: continuous integration (2026-10-21)
+
+Workflow: [.github/workflows/ci.yml](../.github/workflows/ci.yml). Diagram (source: [docs/diagrams/ci-pipeline.mmd](diagrams/ci-pipeline.mmd)):
+
+```mermaid
+flowchart LR
+    %% The pipeline of .github/workflows/ci.yml (b5). Dashed = not built yet or not configured yet.
+    trigger(["push to main, or a pull request<br/>read-only contents, no secrets<br/>a newer run cancels the older one"])
+
+    subgraph check["job: check (ubuntu-24.04, 15 min)"]
+        direction TB
+        pg["postgres:18.6-trixie service<br/>health check, must report 18.x"] --> c1["pnpm install --frozen-lockfile"] --> c2["pnpm lint<br/>ESLint + Prettier check"] --> c3["pnpm typecheck"] --> c4["pnpm build"] --> c5["pnpm test<br/>includes the lint-fixture meta-tests"]
+    end
+
+    subgraph guard["job: guard (its own job)"]
+        direction TB
+        g1["pnpm install --frozen-lockfile"] --> g2["pnpm test<br/>writes the JSON reports"] --> g3["pnpm guard<br/>no protected test skipped"]
+    end
+
+    subgraph signals["job: signals (Linux only, no skip)"]
+        direction TB
+        s1["pnpm install --frozen-lockfile"] --> s2["pnpm signals<br/>real SIGTERM and SIGINT to the compiled<br/>api and worker: exit 0; bad config: exit 78"]
+    end
+
+    trigger --> check
+    trigger --> guard
+    trigger --> signals
+
+    gate{"all jobs green?"}
+    check --> gate
+    guard --> gate
+    signals --> gate
+    gate -->|"yes"| ok["checks pass"]
+    gate -->|"no"| stop["checks fail"]
+
+    required["required status checks<br/>NOT configured: repository settings<br/>are the owner's, nothing here changes them"]:::todo
+    ok -.-> required
+    e2e["e2e job (Playwright)<br/>not implemented, and no placeholder job:<br/>a skipped job looks like a pass"]:::todo
+    e2e -.-> gate
+
+    classDef todo stroke-dasharray: 5 5
+```
+
+| Note | Decision | Reason | Revisit when |
+|---|---|---|---|
+| N39 | **GitHub Actions is the CI platform.** A decision note, not an ADR: it is reversible and has no architecture impact (the owner's rule: decision notes for small reversible choices, ADRs for architecture). The coupling is one workflow file; the same commands (`pnpm lint`, `typecheck`, `build`, `test`, `guard`, `signals`) run anywhere. | The repository is on GitHub. **Strongest argument against:** a third-party action is code that runs with the job's permissions, and the workflow syntax is vendor-specific. Both are limited below: first-party actions only, pinned by commit, read-only contents, no secrets. | The code moves off GitHub, or CI time becomes a cost. |
+| N40 | **Workflow policy.** Triggers: push to `main` and pull requests (never `pull_request_target`). Read-only contents at the top level, no secrets, no token use, no `continue-on-error`, **no `if:` on any job** (a skipped job looks like a pass). A concurrency group cancels a superseded run. Every job has `timeout-minutes` and a pinned runner image (`ubuntu-24.04`, not `latest`). Checkout uses `persist-credentials: false`. Node comes from `.node-version` and pnpm from the `packageManager` field. Installs use `--frozen-lockfile`. **No dependency cache** (`setup-node` caching is off explicitly): it adds a poisoning surface for a saving that is not needed yet. pnpm's release-age safeguard is untouched. | The owner's decisions for b5. | CI time hurts (then add a cache deliberately). |
+| N41 | **The `signals` job and script.** `pnpm signals` (`tools/src/signals`) starts the **compiled** api and worker as real processes, waits until each is up (the API also answers `/health`), sends a real **SIGTERM** and then a real **SIGINT**, and expects each to exit by itself with code 0 within 10 s after logging that it shut down through its handler. It then starts each with an invalid `RUNTIME_DATABASE_URL` and expects **exit 78**, the variable named and the value never printed. **It needs Linux:** on any other platform it exits 2 with a clear message and is not behind a skip condition (a unit-tested function decides, so it can never look like a pass). Run on this Windows machine it exits 2 (shown). | Only a real signal proves the compiled processes exit through the shutdown function that the unit tests cover (note N31). | A Linux-only constraint becomes a problem for the owner's setup. |
+| N42 | **PostgreSQL service in the `check` job.** The exact tag of `compose.yaml` (`postgres:18.6-trixie`), a health check and fake credentials. The log shows the version without a new dependency, with the runner's own `docker`: `docker exec` runs `SELECT version()` and `SHOW server_version_num` in the service container, and the step **fails unless the server reports 18.x**. No test uses the database yet. A test compares every `postgres:` tag in the workflow with `compose.yaml`. `guard` and `signals` have no service; `guard` gets one when tests start using the database, because it runs the same tests. | Assumption 25 needs the same major in CI as on the development machine, and a pinned tag is not proof that the server is that version. | The tests start using the database (step c2), or the hosting step changes the major. |
+| N43 | **Playwright is a comment, not a job.** The workflow describes where an `e2e` job will go (a fourth job, after `signals`, its own job as ADR 0008 says). No placeholder job exists, and a test fails if one appears: a job with a skip condition looks like a pass. | ADR 0008: a small Playwright suite in a separate job, required for merge, once the UI has real flows. | The design foundation and the auth step. |
+| N44 | **The workflow has its own tests.** `tools/test/ci-workflow.test.ts` (22 tests) reads the file as text and fails if a policy above is weakened: pinned first-party actions at one SHA each, permissions, no secrets, no skip conditions, `persist-credentials`, frozen installs, no release-age bypass, the Postgres tag against `compose.yaml`, the job commands in order, no Playwright job. **Twenty deliberate weakenings** of the workflow were each caught (1 to 7 failing tests), and the file was restored byte for byte. | A CI file that nobody tests is a guardrail that can be removed in a pull request without anything failing. Text matching is weaker than a YAML parser, which would be a new dependency. | A YAML parser becomes acceptable. |
+| N45 | **What was proven before the first push, and what was not.** *Proven:* in a pinned Linux container (`node:24.22.0-trixie-slim`, digest `sha256:a6155384446670e9719bdc4fd0ebe4d4b29fb32a8d6aa523da3547a6cfbcf22c`, `CI=true`), on a **copy** of the repository (the repository mounted read-only, `node_modules`, `dist`, `.git` and `.env` excluded), the whole flow passes: frozen install, `lint`, `typecheck`, `build`, `test` (106 tools tests, 69 api, 19 worker, 18 web, 14 ops), the same totals as on the Windows machine, `guard` and `signals` (SIGTERM and SIGINT exit 0 in 4 to 14 ms across two runs; exit 78 on bad configuration). The host's `node_modules` was fingerprinted before the container runs: it was identical right after the first run, and after the second the only differences are pnpm's task-run state and the vitest cache written by host-side runs, with nothing modified under `node_modules/.pnpm` (the packages) and no Linux binary in it. The PostgreSQL step's script was extracted from the workflow and run against local containers: it prints `PostgreSQL 18.6` and fails for two containers, none, or a non-18 number. *Not proven:* that GitHub runs the workflow. The first run will show whether `pnpm/action-setup` installs pnpm 12.14.0 from `packageManager`, `setup-node` reads `.node-version`, and the service container is found. **No workflow linter was run** (it would download a tool): options are listed in the b5 summary. **Repository settings are the owner's and unchanged: required status checks are not configured, so a red job does not block a merge, and no Dependabot exists, so the action pins are updated by hand** (procedure below). | Honest scope: what was run, and what only GitHub can show. | The first CI run. |
+| N46 | **Assumption status after b5** (the table cells are updated in the b6 rewrite). **19** (a violating fixture fails CI): the `check` job runs lint and the meta-tests, and the CI half is proven by the first run. **21** (skipped-test detection in CI): the `guard` job exists; same. **25** (a PostgreSQL of the same major on the development machine and in CI): the CI half is the service container and its version step; proven by the first run. **18, 20, 22:** unchanged (note N38). | A runtime claim is closed only when proven where it matters. | The first CI run. |
+
+**The pinned actions.** Each SHA is the **commit** of the release tag, read from the official repository with `git ls-remote https://github.com/<repo>.git refs/tags/<tag> refs/tags/<tag>^{}` and confirmed with `https://api.github.com/repos/<repo>/commits/<tag>`. Each action's `action.yml` was read at that commit (`https://raw.githubusercontent.com/<repo>/<sha>/action.yml`). All three run on Node 24, and none is younger than a week.
+
+| Action | Version | Released | Commit SHA | Note |
+|---|---|---|---|---|
+| `actions/checkout` | v7.0.1 | 2026-07-20 | `3d3c42e5aac5ba805825da76410c181273ba90b1` | `persist-credentials` defaults to `true`, so the workflow sets `false` |
+| `actions/setup-node` | v7.1.0 | 2026-10-08 | `949feb2413d6458794dcd2491c4babbbce0c15c1` | automatic caching applies only when `packageManager` is npm; switched off explicitly anyway |
+| `pnpm/action-setup` | v6.1.0 | 2026-09-05 | `ea17c68df8912ef543352723c149a84f56e3d413` | **an annotated tag**: the tag object is `d9184bf…`, the commit is `ea17c68…`; the commit is what must be pinned. Its commit message: "support pnpm v12" |
+
+**To update a pin:** read the new release on the official repository, resolve its tag to a **commit** (dereference an annotated tag with `^{}`), check the `action.yml` at that commit, change the SHA and the version comment in **every job** (`ci-workflow.test.ts` fails if the three jobs disagree), and run `pnpm test`.
 
 ## Risks and gaps
 

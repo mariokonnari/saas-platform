@@ -1,0 +1,156 @@
+# Continuous integration (b5). GitHub Actions is the CI platform: a decision note in the brief, not an
+# ADR, because it is reversible and has no architecture impact (note N39).
+#
+# Policy, each point checked by tools/test/ci-workflow.test.ts:
+# - Every action is pinned to a full commit SHA, with the version in a trailing comment. Only
+#   first-party actions are used, and a new one needs the owner's approval.
+# - Read-only repository contents, no secrets, no pull_request_target.
+# - No job has a skip condition: a skipped job looks like a pass.
+# - Node comes from .node-version and pnpm from the "packageManager" field of package.json.
+# - Installs use --frozen-lockfile. pnpm's release-age safeguard is left as configured, never bypassed.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer run on the same branch or pull request cancels the one before it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Lint, format check, typecheck, build and the whole test suite.
+  check:
+    name: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # The same image tag as compose.yaml (a test compares them). No test uses the database yet, so
+    # this only proves that the pinned major version starts. Fake credentials.
+    services:
+      postgres:
+        image: postgres:18.6-trixie
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci-only-not-a-secret
+          POSTGRES_DB: ci
+        options: >-
+          --health-cmd "pg_isready -U ci -d ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show the PostgreSQL server version
+        run: |
+          container="$(docker ps --filter 'ancestor=postgres:18.6-trixie' --format '{{.ID}}')"
+          if [ "$(printf '%s\n' "$container" | grep -c .)" != 1 ]; then
+            echo "expected exactly one postgres:18.6-trixie service container, found: '$container'"
+            exit 1
+          fi
+          docker exec "$container" psql -U ci -d ci -tAc 'SELECT version();'
+          version_num="$(docker exec "$container" psql -U ci -d ci -tAc 'SHOW server_version_num;')"
+          echo "server_version_num=$version_num"
+          case "$version_num" in
+            18????) ;;
+            *) echo "expected a PostgreSQL 18.x server"; exit 1 ;;
+          esac
+
+      - name: Set up pnpm (the version in package.json "packageManager")
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up Node (the version in .node-version)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint and format check
+        run: pnpm lint
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Build
+        run: pnpm build
+
+      - name: Test
+        run: pnpm test
+
+  # The skipped-test guard (ADR 0008 rule 5) as its own job, so a skipped protected test is a red job
+  # of its own. It runs the tests, which write one JSON report per workspace, then reads the reports.
+  # When tests start using the database, this job gets the same postgres service as "check".
+  guard:
+    name: guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm (the version in package.json "packageManager")
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up Node (the version in .node-version)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run the tests (writes the JSON reports)
+        run: pnpm test
+
+      - name: Check that no protected test was skipped
+        run: pnpm guard
+
+  # Real signals. The shutdown function is unit-tested directly, but only a real SIGTERM proves the
+  # compiled api and worker exit cleanly through it. It needs Linux: on Windows Node ends a process on
+  # SIGTERM without running its handlers. The script fails on any other platform and is not behind a
+  # skip condition (tools/src/signals, note N41).
+  signals:
+    name: signals
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm (the version in package.json "packageManager")
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up Node (the version in .node-version)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Send real SIGTERM and SIGINT to the compiled api and worker
+        run: pnpm signals
+
+  # PLAYWRIGHT: not implemented, deliberately not a job. ADR 0008 puts a small Playwright smoke suite
+  # in its own job, required for merge but isolated from the security suites, once the UI has real
+  # flows (after the design foundation and the auth step). It will go here, as a fourth job named
+  # "e2e", after "signals". It must never carry an `if:` or any other skip condition, because a
+  # skipped job looks like a pass: until it exists, nothing stands in for it (note N43).
