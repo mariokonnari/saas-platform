@@ -22,6 +22,8 @@ A multi-tenant B2B SaaS built as a portfolio project to prepare for interviews. 
 - **Custom roles** (core RBAC uses a fixed role set)
 - **Postgres RLS** as a second layer of tenant isolation (core isolation is org-scoped queries in application code)
 - **Transfer or reassign a removed member's projects** (closes the documented re-join gap from ADR 0004, where a re-joining member regains `own` rights on projects they created)
+- **Full account deletion and personal-data erasure** (deleting the `users` row with its sessions and memberships, finding invitee-only audit snapshots that have no user id, covering session device information, and a retention policy; core has only the `audit_subjects` erasure path from ADR 0010, which is a design for discussing erasure and not full erasure)
+- **Database-level system role** (a distinct database role with grants on global tables only, used by the unscoped context, so the database enforces what code enforces today; core relies on code-level enforcement plus tests, which is weaker than the audit log's database enforcement)
 - **Audit hash-chain checkpoints** (tamper-evidence against a database owner or hosting provider: periodic hashes over closed ranges and a verification job; core is database-enforced append-only only)
 - **Separate security log** (authentication events such as failed logins, which have no organization and so are outside the audit log; IP address and user agent would go here or in the audit side table with a retention rule)
 - **Dark mode** (a second value set for the semantic tokens, contrast re-checks for every pair, hairline retuning, shadow and image review, a toggle and persistence if manual, and axe and Playwright runs in both themes)
@@ -37,7 +39,7 @@ Stretch items are not built by default. If we skip them, they are named in inter
 The tenant-owned resource is **projects**: `id`, `organization_id`, `name`, `created_by_user_id` (never changes; drives the `own` scope from ADR 0004), timestamps.
 
 - The table lands in the schema during the **data and tenancy** step (Identity phase), so tenant-isolation tests have a real target from the start.
-- Its API and UI come later, in the **projects and audit log** step (Teams phase).
+- Its API and UI come later, in the **projects and audit query/UI** step (Teams phase).
 - It also gives usage limits something concrete to count (e.g. projects per plan).
 
 ## Skills to demonstrate
@@ -55,38 +57,68 @@ The tenant-owned resource is **projects**: `id`, `organization_id`, `name`, `cre
 
 ## Build order
 
-Four phases, each step is one reviewable unit of work.
+Four phases, each step is one reviewable unit of work. The decisions (ADRs 0001 to 0010) are done. This order resolves the consistency review's findings C-02 and C-03; decisions that must come before a step are named under that step.
 
-1. **Foundation:** decisions (ADRs), scaffold, design foundation (creates `docs/design-principles.md`)
-2. **Identity:** data and tenancy (incl. `projects` schema), jobs spike (time-boxed gate for ADR 0005), auth, jobs and email
-3. **Teams:** audit foundation (table and in-transaction writer), authorization foundation (roles on memberships, authorization function, permission matrix, route registry, deny-by-default CI test), orgs and invites (built behind the authorization foundation), projects (API/UI) and audit query endpoint/UI
-4. **Money and ship:** Stripe, usage limits, security hardening, polish and deploy
+1. **Foundation**
+   - **(a) Documentation verification pass:** before anything is built, read the current official documentation for blocking assumptions 1, 5, 6, 16, 27, 33 and 37 and record the result (see "Documentation verification pass" below).
+   - **(b) Scaffold**, split into three small sub-steps, each reviewed on its own:
+     - **(b1) Monorepo and tooling:** pnpm workspaces, Node and pnpm pins, the TypeScript and ESLint base, and the Fastify and Vite skeletons.
+     - **(b2) CI and guardrails:** the CI platform, a Postgres service of a pinned major version, the lint boundary rules and bans (driver, raw SQL, role names, hard-coded colors, Tailwind arbitrary values) with violating fixtures, the route-policy and classification tests proven with fixtures, skipped-test detection, and a small route-group spike (one pre-handler on a group under `/organizations/:organizationId`, with the registry recording whether each route is organization-scoped, assumption 37).
+     - **(b3) Test harness and roles:** the migration and runtime roles, the template database built by the migration command, per-file databases, cleanup, the parallelism cap, and Windows setup instructions.
+   - **(c) Runnable spike:** Drizzle and pg-boss sharing one transaction on a real PostgreSQL (a rolled-back transaction leaves no job and a committed one leaves exactly one), plus Drizzle capability checks for composite foreign keys, CHECK constraints and advisory locks. This is the gate for ADR 0005 and for the Drizzle choice in ADR 0007.
+   - **(d) Design foundation:** starts with the React Aria and Tailwind spike, then creates `docs/design-principles.md`, the semantic tokens, the base components and the dev-only `/design` page.
+2. **Identity**
+   - **Data and tenancy:** creates the `users`, `organizations`, `memberships` and `projects` tables, the scoped data layer and the leak suite. Organization selection is already decided (ADR 0011): the organization id is in the URL path and a single pre-handler verifies membership.
+   - **Jobs and email:** the email provider decision, the in-memory mailer and a local mail catcher, production use of pg-boss, retries and dead-letter handling, and the recurring session cleanup.
+   - **Auth:** sessions, password reset (sent through jobs), verification, and rate limiting, with the rate-limit storage decided in this step. "Verification" is read here as email-address verification, which is new in this order; its design is decided in the auth step.
+3. **Teams:** audit foundation (verifying the partitioning behavior first), authorization foundation, orgs and invites (built behind the authorization foundation), projects (API/UI) and audit query endpoint/UI.
+4. **Money and ship:** Stripe, usage limits, security hardening, polish and deploy.
 
 ```mermaid
 flowchart LR
     subgraph P1["1. Foundation"]
         direction TB
-        A1[Decisions / ADRs] --> A2[Scaffold] --> A3[Design foundation]
+        A1["(a) Documentation<br/>verification pass"] --> A2["(b) Scaffold<br/>b1 tooling, b2 CI and guardrails,<br/>b3 test harness and roles"] --> A3["(c) Runnable spike<br/>Drizzle + pg-boss in one transaction,<br/>composite FK, CHECK, advisory lock"] --> A4["(d) Design foundation<br/>React Aria spike first"]
     end
     subgraph P2["2. Identity"]
         direction TB
-        B1[Data and tenancy<br/>incl. projects schema] --> BS["Jobs spike<br/>rolled-back enqueue leaves no job"] --> B2[Auth] --> B3[Jobs and email]
+        B1["Data and tenancy<br/>users, organizations, memberships,<br/>projects, scoped layer, leak suite"] --> B2["Jobs and email"] --> B3["Auth<br/>sessions, password reset via jobs,<br/>verification, rate limiting"]
     end
     subgraph P3["3. Teams"]
         direction TB
-        C0[Audit foundation<br/>table + in-transaction writer] --> C1["Authorization foundation<br/>roles, authorize function, matrix,<br/>route registry, CI test"] --> C2[Orgs and invites] --> C3[Projects API/UI<br/>and audit query/UI]
+        C0["Audit foundation<br/>verify partitioning first,<br/>then tables and writer"] --> C1["Authorization foundation<br/>matrix, authorize function,<br/>route registry, CI test"] --> C2["Orgs and invites"] --> C3["Projects and<br/>audit query/UI"]
     end
     subgraph P4["4. Money and ship"]
         direction TB
-        D1[Stripe] --> D2[Usage limits] --> D3[Security hardening] --> D4[Polish and deploy]
+        D1["Stripe"] --> D2["Usage limits"] --> D3["Security hardening"] --> D4["Polish and deploy"]
     end
     P1 --> P2 --> P3 --> P4
-    S[/"Optional stretch:<br/>OAuth, custom roles, Postgres RLS"/]:::stretch -.-> P2
+    S[/"Optional stretch items<br/>(see the stretch list)"/]:::stretch -.-> P2
     S -.-> P3
     classDef stretch stroke-dasharray: 5 5
 ```
 
 Source: [docs/diagrams/build-order.mmd](diagrams/build-order.mmd). Keep the two in sync.
+
+### Tables by step
+
+Each application table is created in exactly one step. Every table is classified (tenant-owned or global, with a reason) in the step that creates it, and the classification test knows it.
+
+| Step | Tables created | Notes |
+|---|---|---|
+| Foundation (b) scaffold | none | The template database is built by the real migration command from an empty baseline. The pg-boss schema step is added to the migration command once the runnable spike passes. |
+| Foundation (c) runnable spike | none that last | Throwaway scratch tables, and the pg-boss schema, in throwaway databases only. |
+| Foundation (d) design foundation | none | Frontend only. |
+| Identity: data and tenancy | `users` (global), `organizations` (tenant root), `memberships` (tenant-owned), `projects` (tenant-owned) | `memberships` includes its `role` column with the four-value database constraint (ADR 0004 rule 7; see the Amendments on ADR 0004). `users` has no credential columns yet. `projects` includes `created_by_user_id`. |
+| Identity: jobs and email | none beyond the pg-boss schema (infrastructure) | Any email send-tracking table is decided in this step and classified when created. |
+| Identity: auth | `sessions` (global); credential storage for `users` (columns or a table); password-reset and email-verification token tables (global) | Each is classified when created. A rate-limit table exists only if this step chooses Postgres for rate-limit storage. |
+| Teams: audit foundation | `audit_logs`, `audit_subjects` (both tenant-owned, partitioned) | |
+| Teams: authorization foundation | none | The matrix lives in code. |
+| Teams: orgs and invites | `invitations` (tenant-owned) | |
+| Teams: projects and audit query/UI | none | The API and UI for tables that already exist. |
+| Money and ship: Stripe | `stripe_events` and `stripe_customers` (global), `subscriptions` (tenant-owned) | |
+| Money and ship: usage limits | plan-limit counters | Shape decided in this step and classified when created. |
+| Security hardening, polish and deploy | none | |
 
 ## Feature-to-skill map
 
@@ -128,22 +160,66 @@ Three roles, each with its own credentials. The application never holds the migr
 
 | Role | Privileges | Used by |
 |---|---|---|
-| **Migration** (table owner) | Schema changes (DDL), including creating partitions and dropping expired ones, and the pg-boss schema migration. No row writes through the application. | The deploy pipeline's migration command; the audit partition maintenance command; test setup (ADR 0008). |
+| **Migration** (table owner) | Schema changes (DDL), including creating partitions and dropping expired ones, and the pg-boss schema migration. No row writes through the application. | The `apps/ops` migrate and partition-maintenance commands, the deploy pipeline that runs them, and test setup (ADR 0008). |
 | **Runtime** | Data access only (no DDL). On the audit tables `INSERT` and `SELECT` only, and never `UPDATE`, `DELETE` or `TRUNCATE` on `audit_logs` or `UPDATE` on `audit_subjects`. | The API, the worker, and the connections made by tests (ADR 0008). |
-| **Erasure** | `SELECT` and `DELETE` on `audit_subjects` only, and no privilege on any other table. | Only the erasure maintenance command run by an operator. Never an API route, never an application job. |
+| **Erasure** | `SELECT` and `DELETE` on `audit_subjects` only, and no privilege on any other table. | Only the erasure command of `apps/ops`, run by an operator. Never an API route, never an application job. |
 
 If pg-boss cannot be told not to migrate itself (assumption 17), a fourth role confined to the pg-boss schema is added here and recorded in ADR 0007.
 
+## Unscoped context
+
+Routes and jobs that act with **no organization** run in the **unscoped context**: an explicit data-layer context, distinct from the organization context (ADR 0011) and distinct from "no context at all", which the scoped layer still rejects (ADR 0001). ADR 0005's "system context" for jobs is this same context. This section is its single definition, and ADR 0011 refers to it.
+
+### What it can reach
+
+1. **Global tables on an allowlist.** Initially `users`, `sessions`, `stripe_events`, `stripe_customers`, the pg-boss infrastructure tables (queue operations only), and the password-reset and email-verification token tables once the auth step creates them. The allowlist equals the set of tables the classification test records as global or infrastructure (ADR 0001 rule 6, ADR 0005 rule 5), and adding a table to it is a deliberate change with a stated reason. Routes using it: login, sign-up, email verification, password reset, logout, the current-user route, the Stripe webhook route, and the system jobs on ADR 0005's allowlist.
+2. **A short list of named user-scoped functions, for API routes only and never for jobs:** `listMyOrganizations(userId)`, `createOrganization(userId, ...)` and `acceptInvitation(userId, token)`. ADR 0011 lists those routes as having no organization, yet they touch tenant-owned rows (memberships, organizations, invitations), scoped by the authenticated user or the invitation token instead of an organization. Each is an entry in the exceptions register. **Proposed, not yet confirmed:** this part was added by the resolution pass to make ADR 0011's explicit list workable; confirm it or change it.
+
+### Enforcement for core: in code, plus tests
+
+- The data layer exposes the unscoped context as a **distinct type** whose only members are repositories for the allowlisted tables and the named functions. No repository for any other table is reachable from it, which the type system and a lint rule enforce.
+- Handlers of routes marked "no organization" can import only the unscoped context, not the organization-scoped repositories (a boundary lint rule).
+- Jobs on the system-jobs allowlist get the global allowlist only, not the named user-scoped functions.
+
+Required tests:
+- The unscoped context cannot read or write any tenant-owned table: a fixture that tries fails the type check or lint, and a runtime check rejects the attempt.
+- A snapshot test: the allowlist equals the classification test's global and infrastructure tables, so any change is deliberate.
+- A handler of a no-organization route that imports an organization-scoped repository fails lint.
+- Each named user-scoped function returns or changes only the authenticated user's own rows (user A cannot list, create into or accept for user B).
+- Calling the scoped layer with no context at all still fails (ADR 0001).
+
+### Why this is weaker than the audit log, and why it is accepted for now
+
+The audit log's append-only rule is enforced by the database (a role with `INSERT` and `SELECT` only, plus a trigger), so it holds even if the application is compromised. The unscoped context is enforced in application code. Both it and the organization context run as the same runtime database role, which has privileges on every table. A bug that bypasses the data layer, or a SQL injection, could therefore reach tenant tables from a route with no organization, and nothing in the database would stop it.
+
+It is accepted for the core scope because it guards against the realistic failure, a developer's mistake, and because the database-level alternative needs a second connection pool, a role with per-table grants and its own tests, which is a lot for a solo project of this size. A **database-level system role** is a listed stretch item, and Postgres RLS (also a stretch item) would address the same weakness for tenant tables.
+
+### The Stripe tenant stage: a narrow function (required)
+
+The tenant stage of Stripe webhook processing (`process-event`, ADR 0006) updates only its own `stripe_events` row, through **one narrow data-layer function**. It takes the organization context and the event row id, updates the row only where the id matches and its `resolved_organization_id` equals the context organization, and requires exactly one affected row. No other write to `stripe_events` is reachable from the organization context. Tests: marking another organization's event changes nothing and fails; the narrow function is the only exported writer of `stripe_events` from the organization context. See the Amendments on ADR 0006.
+
 ## Exceptions register
 
-Every exception to ADR 0001 (every tenant query is scoped; no raw SQL outside the data layer) and to ADR 0005's system-context rule (a job with no organization can reach only global tables) is listed here. An exception is recorded in an ADR, never by editing an accepted ADR, and is added here **before** it is built. The ADR index marks the amended ADR.
+Every exception to ADR 0001 (every tenant query is scoped; no raw SQL outside the data layer) and to ADR 0005's system-context rule (a job with no organization can reach only global tables) is listed here. `CLAUDE.md` rule 5 reads "No exceptions except those listed in the exceptions register in the brief". An exception is recorded in an ADR, never by editing an accepted ADR's original text, and is added here **before** it is built. The ADR index marks the amended ADR.
 
-| # | Rule excepted | Exception | ADR | Reason | Guard |
-|---|---|---|---|---|---|
-| 1 | ADR 0001, rule 5 | The erasure lookup finds which organizations hold a person's `audit_subjects` rows, with a read-only query not scoped to one organization. | ADR 0010 | Erasure of one person needs to find every organization that holds their subject rows. | A maintenance command, never an API route or job; runs under the erasure role, so database privileges limit it to `SELECT` and `DELETE` on `audit_subjects`; reviewed SQL; the deleting statements stay scoped to one organization; tested. |
-| 2 | ADR 0001, rule 5 (transparency) | Partition maintenance performs table-level DDL on tenant-owned audit tables, with no row access through the application. | ADR 0010 | Retention works by dropping time partitions, never by `DELETE`. | Runs under the migration role from the pipeline or a scheduler; no application code path; the maintenance command never issues `DELETE`; tested. |
+Status values: **Accepted** (decided in an ADR), **Registered** (listed by the resolution pass with its guard defined), **Proposed** (not yet confirmed), **Pending** (the decision is still to be made, and nothing may be built until it is registered), **None** (no such thing exists).
 
-ADR 0005's system-context rule: **no exceptions so far.** Cross-organization maintenance beyond erasure (for example expired-invitation cleanup) will be decided in the orgs-and-invites phase with a new ADR (candidate 0011), and listed here before it is built.
+| # | Rule excepted | Exception | ADR | Reason | Guard | Status |
+|---|---|---|---|---|---|---|
+| 1 | ADR 0001, rule 5 | The erasure lookup finds which organizations hold a person's `audit_subjects` rows, with a read-only query not scoped to one organization. | 0010 | Erasure of one person needs to find every organization that holds their subject rows. | A maintenance command, never an API route or job; runs under the erasure role, so database privileges limit it to `SELECT` and `DELETE` on `audit_subjects`; reviewed SQL; the deleting statements stay scoped to one organization; tested. | Accepted |
+| 2 | ADR 0001, rule 5 (transparency) | Partition maintenance performs table-level DDL on tenant-owned audit tables, with no row access through the application. | 0010 | Retention works by dropping time partitions, never by `DELETE`. | Runs under the migration role from `apps/ops`; no application code path; never issues `DELETE`; tested. | Accepted |
+| 3 | ADR 0001, rule 5 | **The data-migration role.** The migration role owns every table, can read and write all tenant data, and can disable triggers. | 0007 | Schema changes and migrations must reach every table. | Used only by the `apps/ops` migrate and partition-maintenance commands, the deploy pipeline and test setup; its credentials are never given to `apps/api`, `apps/worker` or `apps/web`; reviewed SQL; a test shows the runtime role cannot run DDL. The append-only trigger on the audit log does not stop the owner (stated limit in ADR 0010; hash-chain checkpoints are a stretch item). | Registered |
+| 4 | ADR 0001, rule 5 | **Data migrations and backfills.** A migration's data step may update tenant-owned rows across all organizations without an organization scope. | 0007 | Backfills and corrections apply to the existing data of every tenant. | Reviewed SQL; run only by the migrate command under the migration role, never by an application; each backfill is idempotent and states its scope in the migration; tested on a database with two tenants to show it changes only what it should. | Registered |
+| 5 | ADR 0001, rule 6 (classification) | pg-boss tables are classified "infrastructure" (a global table with a stated reason) and allowlisted in the classification test. This amends the classification scheme and is not an exception to scoping. | 0005 | The library's tables hold payloads for every tenant and cannot carry `organization_id`. | An explicit allowlist entry; payloads carry ids only; the index marks ADR 0001 as amended by 0005. | Registered |
+| 6 | ADR 0005 (context boundary) | **The Stripe tenant stage writing a global table.** `process-event` marks the event processed in the global `stripe_events` table. | 0006 | The event row is global because events arrive before the organization is known. | One narrow function updates only the row whose resolved organization equals the context organization, requiring exactly one affected row; no other writer of `stripe_events` is reachable from the organization context; tested. | Registered |
+| 7 | ADR 0001 (a call with no organization is rejected), ADR 0005 (system context) | **API requests with no organization context.** Routes with no organization (login, password reset, webhooks and the rest of ADR 0011's explicit list) run in the unscoped context. | 0011 | These routes act before or without an organization. | The unscoped context reaches only the global-table allowlist; code-level enforcement plus tests (see "Unscoped context"); a database-level role is a stretch item. | Registered |
+| 8 | ADR 0001, rule 5; ADR 0005 | **Cross-organization maintenance beyond erasure**, for example expired-invitation cleanup. | candidate 0012 | Sweeps have no organization, and the system context cannot read tenant-owned tables. | Decided in the orgs-and-invites phase with a new ADR. **Nothing of this kind may be built until it is registered here.** | Pending |
+| 9 | ADR 0001, rule 5 | **Operator or support access to tenant data.** | none | None exists and none is planned. | Any such access needs an ADR and a register entry before it is built. | None |
+| 10 | ADR 0001, rule 5 | `listMyOrganizations(userId)` reads the user's own memberships and organizations, scoped by user id rather than by organization. | 0011, brief | ADR 0011 lists "list my organizations" as a route with no organization. | A named function in the unscoped context, for API routes only and never jobs; takes the authenticated user id and returns only that user's rows; cross-user test. | Proposed |
+| 11 | ADR 0001, rule 5 | `createOrganization(userId, ...)` creates an organization, the creator's owner membership and the audit event in one transaction. | 0011, brief | A new organization has no organization context yet. | A named function in the unscoped context, for API routes only; the creator becomes owner; the audit event is written in the same transaction; tested. Designed in the orgs-and-invites step. | Proposed |
+| 12 | ADR 0001, rule 5 | `acceptInvitation(userId, token)` reads and consumes an invitation by its token and creates the membership. | 0011, brief | The invitee has no membership yet, so there is no organization context. | A named function in the unscoped context, for API routes only; the token is stored only as a hash, single use, with expiry; tested. Designed in the orgs-and-invites step. | Proposed |
+
+ADR 0005's system-context rule: **no exceptions for jobs.** Rows 10 to 12 apply to API routes only, and jobs never get them.
 
 ## ADR index
 
@@ -151,18 +227,19 @@ The order is fixed. Options are always presented first and the owner chooses (se
 
 | # | Title | Status |
 |---|---|---|
-| 0001 | [Tenancy model](adr/0001-tenancy-model.md) | Accepted, amended by 0010 (erasure lookup) |
-| 0002 | [User, organization and membership data model](adr/0002-user-org-membership-model.md) | Accepted |
-| 0003 | [Auth: sessions vs JWT](adr/0003-auth-sessions-vs-jwt.md) | Accepted |
-| 0004 | [RBAC model](adr/0004-rbac-model.md) | Accepted |
-| 0005 | [Background jobs](adr/0005-background-jobs.md) | Accepted |
-| 0006 | [Stripe source of truth and webhook strategy](adr/0006-stripe-source-of-truth-and-webhooks.md) | Accepted |
-| 0007 | [Repo structure, stack and data access](adr/0007-repo-structure-and-stack.md) | Accepted |
+| 0001 | [Tenancy model](adr/0001-tenancy-model.md) | Accepted, amended by 0005 (classification) and 0010 (erasure lookup); also 0011 (organization selection timing) and the unscoped context |
+| 0002 | [User, organization and membership data model](adr/0002-user-org-membership-model.md) | Accepted, amended 2026-10-21 (non-member gets 404; email snapshot lives in `audit_subjects`) |
+| 0003 | [Auth: sessions vs JWT](adr/0003-auth-sessions-vs-jwt.md) | Accepted, amended 2026-10-21 (non-member gets 404) |
+| 0004 | [RBAC model](adr/0004-rbac-model.md) | Accepted, amended 2026-10-21 (role column timing; non-member gets 404) |
+| 0005 | [Background jobs](adr/0005-background-jobs.md) | Accepted, amended 2026-10-21 (spike timing; the system context is the unscoped context) |
+| 0006 | [Stripe source of truth and webhook strategy](adr/0006-stripe-source-of-truth-and-webhooks.md) | Accepted, amended 2026-10-21 (narrow function for `stripe_events`) |
+| 0007 | [Repo structure, stack and data access](adr/0007-repo-structure-and-stack.md) | Accepted, amended 2026-10-21 (capability checks move to the runnable spike; `apps/ops` added) |
 | 0008 | [Testing strategy](adr/0008-testing-strategy.md) | Accepted |
 | 0009 | [UI styling approach](adr/0009-ui-styling-approach.md) | Accepted |
-| 0010 | [Audit log design](adr/0010-audit-log-design.md) | Accepted |
+| 0010 | [Audit log design](adr/0010-audit-log-design.md) | Accepted, amended 2026-10-21 (candidate ADR renumbered to 0012; erasure limits stated) |
+| 0011 | [Active organization selection](adr/0011-active-organization-selection.md) | Accepted |
 
-Proposed means planned, not yet decided.
+Status values: **Accepted**; **Accepted, amended** (the ADR has an Amendments section, and its original text is unchanged); and **Proposed** (a planned ADR that is not yet decided). No ADR is Proposed at the moment.
 
 Constraints from accepted ADRs on upcoming ones:
 
@@ -170,7 +247,7 @@ Constraints from accepted ADRs on upcoming ones:
   - **ADR 0005:** background jobs must support recurring jobs (expired-session cleanup).
   - **ADR 0007:** the frontend and API must be **same-site** in development and production (see Hosting constraints so far).
 - **ADR 0005 (accepted):** Postgres-backed jobs (pg-boss), enqueued in the same transaction as the business write, at-least-once with idempotent handlers, ids-only payloads, handlers through the scoped data layer, system jobs in a narrow system context. It places constraints on later work:
-  - **Jobs spike (gate):** right after the data and tenancy step, a time-boxed spike proves that a pg-boss job enqueued inside an ORM transaction that rolls back does not exist afterwards. If it passes, the helper becomes the real enqueue module. If it fails, work stops and a superseding ADR with the outbox fallback is proposed.
+  - **Jobs spike (gate):** the runnable spike in the Foundation phase (step c, after the scaffold and before data and tenancy) proves that a pg-boss job enqueued inside an ORM transaction that rolls back does not exist afterwards. If it passes, the helper becomes the real enqueue module. If it fails, work stops and a superseding ADR with the outbox fallback is proposed. The timing changed from ADR 0005's original text; see the Amendments on ADR 0005.
   - **ADR 0007 (and the scaffold):** the ORM's transaction connection must be usable by pg-boss for enqueue. pg-boss's own schema migration will not appear in the ORM migration history, so ADR 0007 must say who runs it and with what database permissions. The ADR 0001 classification test allowlists the pg-boss schema as infrastructure (a global table with a stated reason).
   - **Hosting:** see Hosting constraints so far.
   - **Auth phase:** whether Redis is needed (for example for rate limiting) is decided there; ADR 0005 does not require it.
@@ -185,12 +262,13 @@ Constraints from accepted ADRs on upcoming ones:
   - **ADR 0007 / 0008:** the framework must let CI enumerate the route table (every route declares a policy), and a lint rule must ban role-name checks outside the authorization module.
   - **Teams phase:** the authorization foundation ships right after the audit foundation and before orgs and invites. The owner approves the permission matrix at that step. Confirmed defaults to approve there: billing owner-only; admins manage only members and viewers; role changes are audit events. List and bulk endpoints use `:any` permissions only.
   - **Projects schema:** `created_by_user_id` (see Demo domain).
-- **ADR 0007 (accepted):** TypeScript on Node with pnpm workspaces (no Turborepo yet); `apps/web` (React + Vite), `apps/api` (Fastify), `apps/worker`, `packages/shared` (Zod schemas and types), `packages/db` (scoped data layer, the only driver and ORM import); Drizzle with reviewed SQL migrations. It places constraints on later work:
-  - **Jobs spike (gate for Drizzle):** if pg-boss cannot share the ORM's transaction, work stops and a superseding ADR picks the fallback.
+  - **Role column:** `memberships.role` and its four-value constraint are created with the table in the data-and-tenancy step; the authorization foundation adds the matrix, the authorization function, the route registry and the CI test (see the Amendments on ADR 0004).
+- **ADR 0007 (accepted):** TypeScript on Node with pnpm workspaces (no Turborepo yet); `apps/web` (React + Vite), `apps/api` (Fastify), `apps/worker`, `apps/ops` (maintenance commands: migrate, partition maintenance, erasure; it may import `packages/db` and `packages/shared` and is imported by nothing, see the Amendments on ADR 0007), `packages/shared` (Zod schemas and types), `packages/db` (scoped data layer, the only driver and ORM import); Drizzle with reviewed SQL migrations. It places constraints on later work:
+  - **Runnable spike (gate for Drizzle):** if pg-boss cannot share the ORM's transaction, or Drizzle fails the composite foreign key, CHECK or advisory-lock checks, work stops and a superseding ADR picks the fallback. See the Amendments on ADR 0007.
   - **Scaffold phase (CI):** lint boundary rules (only `packages/db` imports the driver; `apps/web` may not import `packages/db`), a raw-SQL ban, a role-name ban, a route-policy enumeration test, the classification test, a from-scratch migration check, and least-privilege roles (a migration role and a runtime role without DDL). Violating fixtures prove each rule fails CI.
   - **pg-boss schema migration (confirmed in ADR 0007):** a separate pipeline command under the migration role, before the new version starts, outside the ORM history. The runtime role has data access only, and pg-boss is configured not to migrate itself (assumption 17, with a fallback).
   - **ADR 0008 (testing):** tests run against a real PostgreSQL.
-  - **ADR 0009 (styling):** the frontend baseline is React + Vite + TypeScript (TanStack Query proposed, router chosen in the design-foundation step).
+  - **ADR 0009 (styling):** the frontend baseline is React + Vite + TypeScript (TanStack Query is a confirmed default in ADR 0007; the router is chosen in the design-foundation step).
   - **Final phase:** choose between a shared registrable domain (`app.` and `api.`) and one origin behind a reverse proxy. The code must work under both.
   - **Shared server-side logic (rule 10):** when the first step needs domain logic shared by the API and the worker (for example the Stripe mirror upsert), it goes in a new package (name decided then, for example `packages/core`) that may import `packages/db` and `packages/shared`. Apps may import it, `apps/web` may not, and `packages/db` stays persistence-only. The package is not created yet.
 - **ADR 0008 (accepted):** integration-first tests (API in-process on a real PostgreSQL), unit tests only for pure logic, a template database per test file built by the real migration command and used through the runtime role, a scriptable in-memory Stripe fake behind a thin interface, and an opt-in Stripe contract check that is never required in CI. It places constraints on later work:
@@ -219,7 +297,14 @@ Constraints from accepted ADRs on upcoming ones:
   - **Stripe step (ADR 0006):** webhook-driven plan changes are recorded with the system actor type and the label `stripe-webhook`.
   - **Not core:** IP address and user agent, authentication events (a possible separate security log) and hash-chain checkpoints.
 
-The index is append-only: ADRs created in later phases (for example active-org selection) get a new row, and existing rows are never renumbered.
+- **ADR 0011 (accepted):** organization-scoped routes live under `/organizations/:organizationId/...`, one pre-handler verifies membership on every request and sets the organization context, the scoped data layer uses only that context, a non-member gets the same 404 as an unknown organization and a member without permission gets 403, ids are UUIDs only. It places constraints on later work:
+  - **Data-and-tenancy step:** the scoped layer accepts only the verified context type (never the raw path parameter), and nested resources are looked up by both ids with composite keys.
+  - **Scaffold (b2):** the route registry marks each route as public, authenticated with no organization, or organization-scoped, and CI fails when an organization-scoped route lacks the pre-handler (assumption 37).
+  - **Authorization foundation:** a member without a permission gets 403; the route-by-role matrix covers the 404 for non-members.
+  - **Frontend (design foundation and later):** routes mirror the path; a remembered last organization is a hint, never authority.
+  - **Unscoped context (brief):** routes with no organization (login, password reset, webhooks, "list my organizations") use the unscoped context defined in this brief.
+
+The index is append-only: ADRs created in later phases (for example cross-organization maintenance) get a new row, and existing rows are never renumbered.
 
 Not covered by any ADR above yet, and where each will be decided:
 
@@ -233,17 +318,17 @@ Explicit items assigned to phases:
 - **Auth phase:** sign-up, login and password-reset responses must not reveal whether an email already has an account (uniform responses, tested). ADR 0002 only covers the invite flow.
 - **Auth phase:** decide the CSRF defence mechanism with options presented then (ADR 0003 requires it, `SameSite=Lax` alone is not enough; candidates: a token stored on the session row, `Origin` / `Sec-Fetch-Site` checks, double-submit cookie), test it, and classify any new table (for example password-reset tokens) as tenant-owned or global.
 - **Orgs phase:** the concurrency-safe mechanism for the last-owner rule (leave, removal and demotion).
-- **Orgs and invites phase:** decide how cross-organization maintenance runs (for example expired-invitation cleanup), because ADR 0005's system context cannot read tenant-owned tables and ADR 0001 scopes every tenant query. A new ADR (candidate number 0011) is created when the first such job is needed, and gets its own row in the index.
+- **Orgs and invites phase:** decide how cross-organization maintenance runs (for example expired-invitation cleanup), because ADR 0005's system context cannot read tenant-owned tables and ADR 0001 scopes every tenant query. A new ADR (candidate number 0012) is created when the first such job is needed, and gets its own row in the index.
 
 ## Assumptions to verify at implementation
 
-Claims below come from general knowledge, not from checking current documentation or running code. Each one is verified in the step shown in **Verify in**, before anything is built on it, and **Verified at step** is filled in when that happens (all are "Not yet" today). An assumption marked **Blocks ...** stops the named decision if it turns out false: work on that decision stops and the owning ADR is revisited or superseded first. The others only weaken a rule, and their fallback applies.
+Claims below come from general knowledge, not from checking current documentation or running code. Each one can be checked in two separate ways, and the two are never mixed: **documented** (the current official documentation says so) and **proven at runtime** (a spike or test in this repository demonstrates it). **Verify in** names the step that proves the claim at runtime, and **Verified at step** is filled in only when it is proven at runtime, never from documentation alone (all are "Not yet" today). Blocking assumptions 1, 5, 6, 16, 27, 33 and 37 also get a documentation pass first (see below). An assumption marked **Blocks ...** stops the named decision if it turns out false: work on that decision stops and the owning ADR is revisited or superseded first. The others only weaken a rule, and their fallback applies.
 
 | # | Assumption | Source | Verify in | Verified at step | If false, fallback |
 |---|---|---|---|---|---|
-| 1 | **Blocks ADR 0005 and the Drizzle choice in ADR 0007.** pg-boss can enqueue on the caller's database connection and transaction, so a rolled-back ORM transaction leaves no job. | ADR 0005 | Jobs spike (right after data and tenancy) | Not yet | Superseding ADR using the outbox fallback (an outbox table written in the business transaction and relayed into pg-boss), or a different ORM (for example Kysely), or both. |
-| 2 | pg-boss provides retries with exponential backoff, a dead-letter state, recurring (cron) jobs that run once across workers, and de-duplication keys, in its current version. | ADR 0005 | Jobs spike, then the jobs-and-email step | Not yet | Build the missing piece ourselves (for example a single scheduler job guarded by an advisory lock, or a unique-key table for de-duplication), or use Graphile Worker, the other Postgres queue considered. |
-| 3 | pg-boss manages its own schema and migrations, and needs particular database permissions (for example creating a schema). It will not appear in the ORM migration history. | ADR 0005, ADR 0007 | Scaffold and jobs spike | Not yet | Adjust the migration role's rights; see assumption 17 for the confined-role fallback. |
+| 1 | **Blocks ADR 0005 and the Drizzle choice in ADR 0007.** pg-boss can enqueue on the caller's database connection and transaction, so a rolled-back ORM transaction leaves no job. | ADR 0005 | Runnable spike (Foundation step c), before data and tenancy | Not yet | Superseding ADR using the outbox fallback (an outbox table written in the business transaction and relayed into pg-boss), or a different ORM (for example Kysely), or both. |
+| 2 | pg-boss provides retries with exponential backoff, a dead-letter state, recurring (cron) jobs that run once across workers, and de-duplication keys, in its current version. | ADR 0005 | Runnable spike (Foundation step c), then the jobs-and-email step | Not yet | Build the missing piece ourselves (for example a single scheduler job guarded by an advisory lock, or a unique-key table for de-duplication), or use Graphile Worker, the other Postgres queue considered. |
+| 3 | pg-boss manages its own schema and migrations, and needs particular database permissions (for example creating a schema). It will not appear in the ORM migration history. | ADR 0005, ADR 0007 | Scaffold (b3) and the runnable spike (c) | Not yet | Adjust the migration role's rights; see assumption 17 for the confined-role fallback. |
 | 4 | BullMQ de-duplicates by `jobId` while a job is retained, and the outbox-and-relay pattern behaves as described. Reference material only, not built. | ADR 0005 | Only if Option B is ever revisited | Not yet | Correct the ADR text; nothing is built on it. |
 | 5 | **Blocks ADR 0006.** Stripe delivers events at least once, possibly out of order and with retries on non-2xx responses; re-fetching the current object gives the latest state. | ADR 0006 | Stripe step | Not yet | Revisit ADR 0006: add ordering guards (the Option B hybrid for affected objects); the reconciliation job already covers lost events. |
 | 6 | **Blocks the signature rule (rule 1) of ADR 0006.** The Stripe SDK verifies webhook signatures from the **raw** request body (with a time tolerance), and Fastify can expose that raw body on the webhook route. | ADR 0006 | Scaffold (Fastify raw body), then the Stripe step | Not yet | Isolate the webhook route in its own Fastify plugin scope with a raw-body content-type parser; if still impossible, a minimal separate webhook receiver in the same repo, with the same inbox. |
@@ -252,12 +337,12 @@ Claims below come from general knowledge, not from checking current documentatio
 | 9 | Customer Portal plan changes produce subscription events handled by the same path, and a fetched Checkout Session exposes the customer and subscription ids needed. | ADR 0006 | Stripe step | Not yet | Adjust the fetch (expanded fields) or handle the extra event types; the re-fetch design is unchanged. |
 | 10 | Stripe's dashboard keeps events long enough to debug without storing raw payloads, and local webhook forwarding (for example the Stripe CLI) is available. | ADR 0006 | Stripe step | Not yet | Revisit the "no raw payload stored" default with a retention limit; use another forwarding tool. |
 | 11 | `*.vercel.app` and `*.onrender.com` are public-suffix domains, so subdomains of them are separate sites for cookie purposes; `localhost` on different ports counts as same-site; `SameSite=Lax` behaves as assumed. | ADR 0003 | Hosting step, and the auth phase | Not yet | Re-evaluate which hosting setups are allowed; the one-origin reverse proxy remains available. |
-| 12 | PostgreSQL advisory locks (transaction-level or session-level) behave as assumed with the chosen connection pooling, and case-insensitive unique email is achievable (for example `citext` or a unique index on `lower(email)`). | ADR 0006, ADR 0002 | The data and tenancy step | Not yet | Serialize with a row lock (`SELECT ... FOR UPDATE`) or a pg-boss singleton key per subscription; for email, a unique index on `lower(email)`. |
+| 12 | PostgreSQL advisory locks (transaction-level or session-level) behave as assumed with the chosen connection pooling, and case-insensitive unique email is achievable (for example `citext` or a unique index on `lower(email)`). | ADR 0006, ADR 0002 | Advisory locks: the runnable spike (Foundation step c). Case-insensitive email: the data and tenancy step | Not yet | Serialize with a row lock (`SELECT ... FOR UPDATE`) or a pg-boss singleton key per subscription; for email, a unique index on `lower(email)`. |
 | 13 | argon2id parameters and the chosen library are acceptable defaults. | ADR 0003 | Auth phase | Not yet | Node's built-in scrypt, or bcrypt with a suitable cost. |
 | 14 | **Blocks ADR 0004's route-policy rule and the S1 rationale in ADR 0007.** Fastify's route-registration hook and per-route configuration let CI enumerate every route and its declared policy, and a route without one can be rejected. | ADR 0007, ADR 0004 | Scaffold | Not yet | The Express-style mandatory `defineRoute` helper recorded as the alternative in ADR 0007, with a lint ban on direct route registration. |
 | 15 | Zod integrates with Fastify (a type provider or equivalent) for request and response validation and typed handlers. | ADR 0007 | Scaffold | Not yet | Validate with Zod inside the mandatory route helper, or generate Fastify JSON schemas from Zod. |
-| 16 | **Blocks the Drizzle choice (O1) in ADR 0007.** Drizzle supports composite foreign keys, CHECK constraints, partial indexes, a custom `citext` type, advisory locks via SQL inside the data layer, and hand-editable SQL migrations, and schema and migrations can be checked for drift. | ADR 0007 | The data and tenancy step | Not yet | Write the unsupported parts as hand-written SQL migrations; if the tool cannot support reviewed SQL migrations or drift checks, revisit with Kysely (O3). |
-| 17 | pg-boss can start without applying its own migrations and only verify the schema version, and can be migrated by a separate command. | ADR 0007 | Scaffold and jobs spike | Not yet | Give pg-boss its own database role with schema-changing rights confined to the pg-boss schema, separate from the runtime role for tenant tables, and record the change in ADR 0007. |
+| 16 | **Blocks the Drizzle choice (O1) in ADR 0007.** Drizzle supports composite foreign keys, CHECK constraints, partial indexes, a custom `citext` type, advisory locks via SQL inside the data layer, and hand-editable SQL migrations, and schema and migrations can be checked for drift. | ADR 0007 | Runnable spike (Foundation step c), before data and tenancy | Not yet | Write the unsupported parts as hand-written SQL migrations; if the tool cannot support reviewed SQL migrations or drift checks, revisit with Kysely (O3). |
+| 17 | pg-boss can start without applying its own migrations and only verify the schema version, and can be migrated by a separate command. | ADR 0007 | Runnable spike (Foundation step c) | Not yet | Give pg-boss its own database role with schema-changing rights confined to the pg-boss schema, separate from the runtime role for tenant tables, and record the change in ADR 0007. |
 | 18 | pnpm's strict dependency resolution stops an app from importing a dependency it does not declare (the driver), as a second guard behind lint. | ADR 0007 | Scaffold | Not yet | Rely on the lint rule alone. |
 | 19 | **Blocks the enforcement approach in ADR 0001 (rule 7) and ADR 0007 (rule 1).** ESLint (flat config) can express the boundary, raw-SQL and role-name rules, and CI fails on deliberately violating fixtures. | ADR 0007 | Scaffold | Not yet | A dependency-boundary tool (for example dependency-cruiser) or a custom CI script that scans imports, with the same violating fixtures. |
 | 20 | A Vite dev proxy makes the API same-origin in development, and the current Node LTS works with the chosen tools. | ADR 0007 | Scaffold | Not yet | A small local reverse proxy; pin a different supported Node version. |
@@ -277,6 +362,30 @@ Claims below come from general knowledge, not from checking current documentatio
 | 34 | A TRUNCATE guard works on partitions (statement-level triggers are not inherited by partitions) in the chosen PostgreSQL version. | ADR 0010 | Audit foundation step | Not yet | Rely on privileges as the primary guard, and have the maintenance command create the TRUNCATE-blocking trigger on each new partition. |
 | 35 | Partition drop and creation work under the migration (owner) role through a maintenance command, and a missing future partition can be detected before it causes failed writes (a headroom check that alerts, and a DEFAULT partition as the safety net; rows landing there are an alarm). | ADR 0010 | Audit foundation step | Not yet | Detach partitions and archive them instead of dropping; create partitions further ahead. |
 | 36 | A strict Zod schema (rejecting unknown keys) can express each audit event's metadata, and the required audit-event argument on data-layer mutations works with the ORM's transaction types so that omitting it is a compile error. | ADR 0010 | Audit foundation step | Not yet | Enforce with a lint rule or a runtime check plus the table-driven test over every auditable operation. |
+| 37 | **Blocks the structural CI check of ADR 0011 (rules 1 to 5), with a fallback.** Fastify can apply one pre-handler to every route in a group under `/organizations/:organizationId`, and the route registry can record whether each route is organization-scoped, so CI can fail when an organization-scoped route lacks the pre-handler. | ADR 0011, ADR 0007 | Documentation pass (Foundation a), then a route-group spike in scaffold (b2) | Not yet | The mandatory `defineRoute` helper from ADR 0007, which registers the pre-handler for organization-scoped routes, with a lint ban on direct route registration. |
+
+### Documentation verification pass (Foundation step a)
+
+This pass happens before the scaffold, writes no code, and covers the blocking assumptions 1, 5, 6, 16, 27, 33 and 37 (the ones that stop a decision if they are false). For each one:
+
+1. Read the **current official documentation**: the project's or vendor's own documentation and release notes, not blog posts and not memory.
+2. **Cite the URL and the version** the page covers (or the page's date if it has no version), and **record the date it was read** in the log below.
+3. Record the finding as one of three documentation states:
+   - **Documented, not yet proven:** the documentation supports the claim, and nothing has been run.
+   - **Contradicted by documentation:** the documentation says otherwise. The owning ADR is revisited, and its fallback considered, before the scaffold continues.
+   - **Unclear:** the documentation is silent or ambiguous. The runtime spike must settle it, and the open question is written down for that spike.
+4. A separate **runtime status** column says **Not proven** or **Proven at runtime**, naming the step that proved it. **Documentation never changes the runtime status.** A blocking assumption is closed only when it is proven at runtime.
+5. If the pass finds a different version or API than an ADR assumed, the finding is recorded in the log, and the ADR changes only through an Amendments entry.
+
+| # | Claim in short | Documentation status | Date read | Sources (URL, version) | Runtime status | Runtime proof planned in |
+|---|---|---|---|---|---|---|
+| 1 | pg-boss can enqueue on the caller's database transaction | Not yet read | none | none | Not proven | Runnable spike (Foundation step c) |
+| 5 | Stripe delivers events at least once, possibly out of order, and re-fetching gives the latest state | Not yet read | none | none | Not proven | Stripe step |
+| 6 | Stripe signature verification needs the raw body, and Fastify can expose it on one route | Not yet read | none | none | Not proven | Scaffold (b2), then the Stripe step |
+| 16 | Drizzle supports composite foreign keys, CHECK constraints, advisory locks and editable SQL migrations | Not yet read | none | none | Not proven | Runnable spike (Foundation step c) |
+| 27 | React Aria Components provides the needed components, works with Tailwind and is maintained | Not yet read | none | none | Not proven | Design-foundation spike |
+| 33 | PostgreSQL partitioning supports a composite foreign key including the partition key, row triggers on partitions, a DEFAULT partition and dropping a partition without a row `DELETE` | Not yet read | none | none | Not proven | Audit foundation, first sub-step |
+| 37 | Fastify can apply one pre-handler to a route group, and the registry can record whether each route is organization-scoped | Not yet read | none | none | Not proven | Route-group spike in scaffold (b2) |
 
 Also unverified: none of the Mermaid diagrams has been reviewed visually. They are checked only to parse and render without errors.
 

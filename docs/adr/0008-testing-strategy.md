@@ -5,7 +5,7 @@
 
 ## Context
 
-Every earlier ADR ends with a list of required tests, and `CLAUDE.md` rule 6 says every security-relevant behavior gets one. Together they add up to well over a hundred: cross-tenant negatives, role-by-route matrices, concurrency (the last-owner rule, the advisory lock, the webhook race), time (session and invite expiry), least-privilege roles (the migration role versus the runtime role), catalog introspection (the table-classification test), and lint-fixture meta-tests that prove our guardrails really fail CI. This ADR decides what kind of tests carry that load and how they run.
+Every earlier ADR ends with a list of required tests, and `CLAUDE.md` rule 6 says every security-relevant behavior gets one. Together they cover cross-tenant negatives, role-by-route matrices, concurrency (the last-owner rule, the advisory lock, the webhook race), time (session and invite expiry), least-privilege roles (the migration role versus the runtime role), catalog introspection (the table-classification test), and lint-fixture meta-tests that prove our guardrails really fail CI. This ADR decides what kind of tests carry that load and how they run.
 
 Constraints from earlier ADRs:
 

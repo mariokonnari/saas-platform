@@ -200,3 +200,17 @@ erDiagram
 "Each membership has one of four fixed roles, and a single permission matrix in code maps roles to permissions. Every check goes through one authorization function, and handlers ask for permissions like `project:update`, never role names, so I could swap the matrix for database tables later without touching handlers. It's deny by default: every route must declare its policy, and CI fails if one doesn't. For the one resource-dependent rule I support an `own` scope: a member can update projects they created, an admin can update any. Role assignment is part of the model: nobody can assign a role above their own, and the last owner can never be demoted. The UI only uses permissions to show or hide controls; the server re-checks everything. I chose a matrix over roles tables because it's the smallest design I can test exhaustively, and I know when I'd move to tables: customer-defined roles or permissions that change without a deploy. If the product needed sharing or hierarchies, that's a policy engine."
 
 **Περίληψη:** Επιλέξαμε σταθερούς ρόλους (owner, admin, member, viewer) με μήτρα δικαιωμάτων σε κώδικα και μία συνάρτηση authorization που χρησιμοποιούν όλοι οι handlers, χωρίς έλεγχο ονομάτων ρόλων. Ισχύει deny by default, με υποχρεωτική δήλωση πολιτικής ανά route (αλλιώς αποτυγχάνει το CI), scope `own` και `any` για τα projects, κανόνες ανάθεσης ρόλων (κανείς δεν δίνει ρόλο ανώτερο από τον δικό του) και server ως πηγή αλήθειας, ενώ το UI δείχνει μόνο τα δικαιώματα. Οι πίνακες ρόλων (B) ή policy engine (C) ταιριάζουν αν χρειαστούν custom ρόλοι ή κοινή χρήση ανά resource.
+
+## Amendments
+
+### 2026-10-21: the role column is created with `memberships` in the data-and-tenancy step
+
+- **What changed:** this ADR's "Build order (resolved)" lists "roles on memberships" as part of the authorization foundation. In the revised build order, the `memberships` table is created in the data-and-tenancy step and includes its `role` column with the four-value database constraint (rule 7). The authorization foundation still adds the permission matrix, the authorization function, the route registry and the deny-by-default CI test, and still ships after the audit foundation and before orgs and invites.
+- **Caused by:** the consistency review (`docs/adr-consistency-review.md`, section 7) and the build-order resolution in the project brief.
+- **The original text above is unchanged.**
+
+### 2026-10-21: no membership row gives 404, a missing permission gives 403
+
+- **What changed:** the authorization sequence diagram shows "403 Forbidden (fail closed)" for "No membership row", and the "Scoping stays separate" test accepts "404 or 403". ADR 0011 decides that a user with no membership (a non-member, or an unknown organization) gets the same **404**, and a member who lacks the permission gets **403**. So the "Scoping stays separate" test now expects 404 for another organization's resources. Deny by default and the rest of the model are unchanged.
+- **Caused by:** ADR 0011 (active organization selection).
+- **The original text and the diagram above are unchanged.**

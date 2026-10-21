@@ -16,7 +16,7 @@ Read `docs/project-brief.md` for scope.
 
 ## Multi-tenancy and security rules
 
-5. **Every query on tenant-owned data must be scoped to an organization.** No exceptions. A query that can return another tenant's rows is a bug, even if it "works".
+5. **Every query on tenant-owned data must be scoped to an organization.** No exceptions except those listed in the exceptions register in the brief. A query that can return another tenant's rows is a bug, even if it "works".
 6. **Every security-relevant behavior gets a test.** Auth, permissions, and tenancy isolation are never untested. This includes negative tests (user from org A cannot read/modify org B's data; a role without permission is rejected).
 
 ## Communication style
