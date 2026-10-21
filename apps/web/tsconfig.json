@@ -2,8 +2,20 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "rootDir": "src",
-    "outDir": "dist"
+    "outDir": "build/tsc",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "types": [],
+    "emitDeclarationOnly": true,
+    "sourceMap": false,
+    "tsBuildInfoFile": "build/tsc/.tsbuildinfo"
   },
-  "files": [],
-  "references": [{ "path": "../../packages/shared" }]
+  "include": ["src"],
+  "references": [
+    {
+      "path": "../../packages/shared"
+    }
+  ]
 }

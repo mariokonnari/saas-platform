@@ -10,13 +10,15 @@ Source: [docs/diagrams/local-services.mmd](diagrams/local-services.mmd). Keep th
 
 ```mermaid
 flowchart LR
-    %% Solid arrows: wired in b2. Dotted arrows: planned, not wired yet.
+    %% Solid arrows: wired. Dotted arrows: planned, not wired yet.
+    browser["Browser<br/>opens http://127.0.0.1:5180"]
     envfile[(".env<br/>copied from .env.example,<br/>git-ignored")]
 
-    subgraph apps["Apps: each src/env.ts validates only its own variables"]
-        api["apps/api<br/>RUNTIME_DATABASE_URL, LOG_LEVEL"]
-        worker["apps/worker<br/>RUNTIME_DATABASE_URL, LOG_LEVEL"]
-        ops["apps/ops<br/>migrate: MIGRATION_DATABASE_URL<br/>erasure: ERASURE_DATABASE_URL"]
+    subgraph apps["Apps: each env.ts validates only its own variables"]
+        web["apps/web, Vite dev server<br/>127.0.0.1:5180<br/>WEB_PORT, API_HOST, API_PORT"]
+        api["apps/api, Fastify<br/>127.0.0.1:3100, GET /health<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>API_HOST, API_PORT, SHUTDOWN_TIMEOUT_MS"]
+        worker["apps/worker, waits for jobs<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>SHUTDOWN_TIMEOUT_MS"]
+        ops["apps/ops, command line<br/>migrate: MIGRATION_DATABASE_URL<br/>erasure: ERASURE_DATABASE_URL"]
     end
 
     subgraph compose["Docker Desktop, compose.yaml (ports bound to 127.0.0.1 only)"]
@@ -24,8 +26,12 @@ flowchart LR
         mp["axllent/mailpit:v1.31.6<br/>SMTP 1025, web UI 8025"]
     end
 
+    browser -->|"one origin: the page and /api/*"| web
+    web -->|"/api/x is forwarded as /x"| api
+
     envfile -->|"POSTGRES_*"| pg
     envfile -->|"MAILPIT_*"| mp
+    envfile --> web
     envfile --> api
     envfile --> worker
     envfile --> ops
@@ -78,6 +84,67 @@ docker compose down        # stops and removes the containers; the database volu
 docker compose down -v     # also deletes the database volume: a fresh, empty database next time
 ```
 
+## Running the apps
+
+```powershell
+docker compose up -d --wait   # optional for now: nothing uses the database yet
+pnpm dev
+```
+
+`pnpm dev` builds everything once (`tsc -b`), then runs these in parallel:
+
+- one `tsc -b --watch` for the whole repository (it lives in `tools/`: with one watcher, several do not write the same `dist/` folders at once);
+- the API and the worker, each as `node --watch` on its compiled output, reading `.env` if it exists (`--env-file-if-exists=../../.env`);
+- the Vite dev server for the web app.
+
+Open **http://127.0.0.1:5180**. The page says `API status: ok` when the API answers. The same check from a terminal, through the dev server and not directly:
+
+```powershell
+curl http://127.0.0.1:5180/api/health      # {"status":"ok"}
+```
+
+The browser only ever talks to one origin (ADR 0003). Vite forwards `/api/...` to the API **with the `/api` prefix removed**, because the API's own paths have no prefix. Source: [docs/diagrams/dev-request-path.mmd](diagrams/dev-request-path.mmd). Keep the two in sync.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Browser
+    participant V as Vite dev server<br/>127.0.0.1:5180
+    participant A as API<br/>127.0.0.1:3100
+    participant S as @saas/shared<br/>healthResponseSchema
+
+    B->>V: GET / (the placeholder page, one origin)
+    B->>V: GET /api/health (relative URL, same origin, so cookies stay same-site)
+    V->>V: proxy rule for /api: remove the prefix, changeOrigin off
+    V->>A: GET /health (Host 127.0.0.1:5180 is kept)
+    A->>A: log the request without its query string
+    A->>S: build the body with the schema
+    A-->>V: 200 {"status":"ok"}, cache-control no-store
+    V-->>B: 200 {"status":"ok"}
+    B->>S: fetchHealth parses the body with the same schema
+    B->>B: the page shows "API status: ok"
+
+    alt the API is down or answers non-2xx
+        V-->>B: an error status
+        B->>B: fetchHealth rejects, the page shows "API status: unreachable"
+    end
+
+    Note over V,A: Production must do the same: a reverse proxy removes /api, because the API has no /api prefix (ADR 0011 paths start at /organizations/...).
+```
+
+**While you edit:** save a file, the watcher recompiles it, and `node --watch` restarts the API or the worker. If the edit has a type error, **nothing is emitted** (`noEmitOnError`) and the old process keeps running the old code. The error appears in the `tools dev:` lines. Stop everything with Ctrl+C.
+
+**Shutdown and exit codes.** On SIGTERM or SIGINT the API and the worker stop accepting work, close, and exit, waiting at most `SHUTDOWN_TIMEOUT_MS` (default 10000). A second signal while shutting down is ignored.
+
+| Process | 0 | 1 | other |
+|---|---|---|---|
+| `apps/api`, `apps/worker` | clean shutdown | runtime failure, failed or timed-out shutdown | **78**: invalid configuration, the message names the variables and never their values |
+| `apps/ops` | done (and `help`) | the command failed, **or is not implemented yet** (a pipeline must stop) | **64**: no command or an unknown command |
+
+Windows: Ctrl+C reaches the handlers, but `taskkill` and `process.kill("SIGTERM")` end a Node process at once without running them, so the real-signal path cannot be shown on this machine. The shutdown function is tested directly instead, with a fake clock (`apps/api/src/shutdown.test.ts`).
+
+**A clean build:** delete the `dist/` folders (and `apps/web/build/`). Each project keeps its incremental build state inside its own output folder, so that is a complete reset. (When the state sat beside the output, deleting only `dist/` made `tsc -b` think the project was up to date and skip the rebuild.)
+
 ## Checks
 
 Run from the repository root. The services do not need to be running yet (no test uses the database until step c).
@@ -91,19 +158,21 @@ Run from the repository root. The services do not need to be running yet (no tes
 | `pnpm guard` | The skipped-test guard. **Run it after `pnpm test`:** it reads those reports and fails closed if they are missing. |
 | `pnpm build` | `tsc -b`, then any workspace build script. |
 
-Dev loop: packages are compiled (`tsc -b`), so run `pnpm exec tsc -b --watch` while you work, or an app will see stale types from `packages/shared`.
+Packages are compiled (`tsc -b`), so an app sees `packages/shared` only after it is built. `pnpm dev` and `pnpm test` both build first.
 
-The lint rules and the guard are proven by fixtures in `tools/` (see `docs/project-brief.md`, decision notes N16 to N27). Do not add an `eslint-disable` comment: it has no effect and fails the lint run. A real exception is a scoped override in `eslint.config.js` with its exceptions-register row (decision note N26).
+The lint rules and the guard are proven by fixtures in `tools/` (see `docs/project-brief.md`, decision notes N16 to N27 (b3) and N28 to N38 (b4)). Do not add an `eslint-disable` comment: it has no effect and fails the lint run. A real exception is a scoped override in `eslint.config.js` with its exceptions-register row (decision note N26).
 
 ## Ports
 
-All ports are bound to `127.0.0.1`, so nothing is reachable from your network.
+All ports are bound to `127.0.0.1`, so nothing is reachable from your network. The API and web defaults avoid 3000 and 8080, which other tools commonly take, and both are defined once in `packages/shared`. The Vite dev server uses `strictPort`: if 5180 is taken it fails instead of quietly moving to another port. If you change `API_HOST` or `API_PORT`, the dev proxy follows.
 
 | Service | Host port | Setting in `.env` |
 |---|---|---|
 | PostgreSQL | **54320** (not 5432, so it does not clash with a local PostgreSQL install) | `POSTGRES_PORT` |
 | Mailpit SMTP | 1025 | `MAILPIT_SMTP_PORT` |
 | Mailpit web UI | 8025 | `MAILPIT_UI_PORT` |
+| API | **3100** | `API_PORT` (and `API_HOST`, default `127.0.0.1`) |
+| Web dev server | **5180** | `WEB_PORT` |
 
 If you change `POSTGRES_PORT`, also change the port inside the three `*_DATABASE_URL` values. A test in `apps/ops` fails if the URLs in `.env.example` disagree with the compose settings.
 
@@ -111,15 +180,17 @@ If you change `POSTGRES_PORT`, also change the port inside the three `*_DATABASE
 
 - `.env` is ignored by git. `.env.example` is committed and contains only obviously fake development values.
 - **Each app validates only the variables it needs**, in its own `src/env.ts`, and fails fast at startup with a message that names the variable and the rule, never the value.
-- `packages/shared` holds only pure Zod fragments (`databaseUrlSchema`, `logLevelSchema`). It never reads `process.env` and has no Node typings, so `apps/web` can import it safely.
+- `packages/shared` holds only pure Zod fragments (database URL, port, host, shutdown timeout, log level), the port defaults, and the health-response schema. It never reads `process.env` and has no Node typings, so `apps/web` can import it safely, and a `process.env` access there does not compile.
+- A `.env` made before the port variables existed still works: they all have defaults.
 - No code reads a generic `DATABASE_URL`.
 
 | App or command | Variables it reads |
 |---|---|
-| `apps/api` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL` |
-| `apps/worker` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL` |
-| `apps/ops` migrate and partition maintenance | `MIGRATION_DATABASE_URL`, `LOG_LEVEL` |
-| `apps/ops` erasure | `ERASURE_DATABASE_URL`, `LOG_LEVEL` |
+| `apps/api` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL`, `API_HOST`, `API_PORT`, `SHUTDOWN_TIMEOUT_MS` |
+| `apps/worker` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL`, `SHUTDOWN_TIMEOUT_MS` |
+| `apps/web` (the Vite dev server, in `vite.config.ts`) | `WEB_PORT`, `API_HOST`, `API_PORT`. Never a database URL. |
+| `apps/ops` migrate and partition maintenance | `MIGRATION_DATABASE_URL`, `LOG_LEVEL` (not read yet: the commands are not implemented) |
+| `apps/ops` erasure | `ERASURE_DATABASE_URL`, `LOG_LEVEL` (not read yet) |
 
 **Known gap:** the runtime, migration and erasure roles do not exist yet (step c2). Until then all three URLs in `.env.example` point at the same development user, which owns everything. The separation of variables is real, the separation of privileges is not, and nothing here proves least privilege.
 
@@ -138,5 +209,10 @@ If you change `POSTGRES_PORT`, also change the port inside the three `*_DATABASE
 | `failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine` | Docker Desktop is not running. Start it and wait for the engine. |
 | `required variable POSTGRES_PASSWORD is missing a value: copy .env.example to .env` | There is no `.env`. Copy `.env.example`. |
 | `port is already allocated` or `address already in use` | Another program uses the host port. Change it in `.env` (and in the URLs, for PostgreSQL). |
+| `Port 5180 is already in use` (Vite) | Another program uses `WEB_PORT`. Change it in `.env`. |
+| The API exits with code 78 and `Invalid environment configuration` | A variable in `.env` is missing or invalid. The message names it. Fix it there. |
+| The API logs `could not start listening` | `API_PORT` is taken. Change it in `.env`. |
+| `Cannot find module '@saas/shared'` | `packages/shared` is not built. Run `pnpm exec tsc -b` (`pnpm dev` and `pnpm test` do it for you). |
+| The page says `API status: unreachable` | The API is not running or crashed. Look at the `apps/api dev:` lines. |
 | The app cannot connect with `localhost` | Use `127.0.0.1`. The container port is bound to IPv4 only, and `localhost` can resolve to `::1` on Windows. |
 | `pnpm install` fails with `ERR_PNPM_UNSUPPORTED_ENGINE` | Your Node is older than 24.22.0. Install the pinned version. |

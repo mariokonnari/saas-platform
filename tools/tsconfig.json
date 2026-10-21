@@ -3,7 +3,8 @@
   "compilerOptions": {
     "rootDir": ".",
     "outDir": "dist",
-    "types": ["node"]
+    "types": ["node"],
+    "tsBuildInfoFile": "dist/.tsbuildinfo"
   },
   "include": ["src", "test"],
   "exclude": ["dist", "lint-fixtures", "guard-fixtures", ".tmp-guard"]

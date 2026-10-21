@@ -1,0 +1,57 @@
+import type { FastifyError, FastifyReply, FastifyRequest } from "fastify";
+
+export interface ErrorBody {
+  error: { code: string; message: string };
+  /** Ties the response to the server log line that holds the full error. */
+  requestId: string;
+}
+
+// What a client is told. These are static strings: an error's own message is never sent, because it
+// can name a file, a table or a value.
+const CLIENT_ERRORS: Readonly<Record<number, { code: string; message: string }>> = {
+  400: { code: "bad_request", message: "Bad request" },
+  401: { code: "unauthorized", message: "Authentication required" },
+  403: { code: "forbidden", message: "Forbidden" },
+  404: { code: "not_found", message: "Not found" },
+  405: { code: "method_not_allowed", message: "Method not allowed" },
+  408: { code: "request_timeout", message: "Request timeout" },
+  413: { code: "payload_too_large", message: "Payload too large" },
+  415: { code: "unsupported_media_type", message: "Unsupported media type" },
+  429: { code: "too_many_requests", message: "Too many requests" },
+};
+const OTHER_CLIENT_ERROR = { code: "request_error", message: "The request could not be processed" };
+const INTERNAL_ERROR = { code: "internal_error", message: "Internal server error" };
+
+export function errorBody(status: number, requestId: string): ErrorBody {
+  const entry = status >= 500 ? INTERNAL_ERROR : (CLIENT_ERRORS[status] ?? OTHER_CLIENT_ERROR);
+  return { error: { ...entry }, requestId };
+}
+
+function clientStatus(error: FastifyError): number | undefined {
+  const status = error.statusCode;
+  return status !== undefined && Number.isInteger(status) && status >= 400 && status < 500
+    ? status
+    : undefined;
+}
+
+/**
+ * The one error handler for the whole app. A 4xx that Fastify or a handler raised keeps its status;
+ * anything else is a 500. Either way the body is generic, and the full error, with its stack, goes
+ * to the server log (which redacts it, see logger.ts).
+ */
+export function errorHandler(
+  error: FastifyError,
+  request: FastifyRequest,
+  reply: FastifyReply,
+): FastifyReply {
+  const status = clientStatus(error);
+  if (status === undefined) request.log.error({ err: error }, "request failed");
+  else request.log.warn({ err: error }, "request rejected");
+  const code = status ?? 500;
+  return reply.code(code).send(errorBody(code, request.id));
+}
+
+/** Unknown routes get the same generic body as every other error. */
+export function notFoundHandler(request: FastifyRequest, reply: FastifyReply): FastifyReply {
+  return reply.code(404).send(errorBody(404, request.id));
+}

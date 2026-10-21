@@ -21,6 +21,9 @@
     },
     {
       "path": "tools"
+    },
+    {
+      "path": "apps/web/tsconfig.node.json"
     }
   ]
 }

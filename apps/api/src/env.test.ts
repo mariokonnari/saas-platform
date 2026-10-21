@@ -1,5 +1,11 @@
 import { readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
+import {
+  DEFAULT_API_HOST,
+  DEFAULT_API_PORT,
+  DEFAULT_SHUTDOWN_TIMEOUT_MS,
+  DEFAULT_WEB_PORT,
+} from "@saas/shared";
 import { describe, expect, it } from "vitest";
 import { EnvError, loadEnv } from "./env.js";
 
@@ -27,9 +33,41 @@ describe("ADR 0007: api environment", () => {
       MIGRATION_DATABASE_URL: "postgres://migration:pw@127.0.0.1:5432/db",
       ERASURE_DATABASE_URL: "postgres://erasure:pw@127.0.0.1:5432/db",
     });
-    expect(Object.keys(env).sort()).toEqual(["LOG_LEVEL", "RUNTIME_DATABASE_URL"]);
+    expect(Object.keys(env).sort()).toEqual([
+      "API_HOST",
+      "API_PORT",
+      "LOG_LEVEL",
+      "RUNTIME_DATABASE_URL",
+      "SHUTDOWN_TIMEOUT_MS",
+    ]);
     expect(env.LOG_LEVEL).toBe("info");
   });
+
+  it("ADR 0003: defaults to loopback and a non-conflicting port, shared with the web dev proxy", () => {
+    const env = loadEnv({ RUNTIME_DATABASE_URL: runtimeUrl });
+    expect(env.API_HOST).toBe(DEFAULT_API_HOST);
+    expect(env.API_PORT).toBe(DEFAULT_API_PORT);
+    expect(env.SHUTDOWN_TIMEOUT_MS).toBe(DEFAULT_SHUTDOWN_TIMEOUT_MS);
+    // The committed example must not drift from the defaults the web proxy also uses.
+    expect(example["API_HOST"]).toBe(DEFAULT_API_HOST);
+    expect(example["API_PORT"]).toBe(String(DEFAULT_API_PORT));
+    expect(example["WEB_PORT"]).toBe(String(DEFAULT_WEB_PORT));
+  });
+
+  it("reads the port from the environment as a number", () => {
+    expect(loadEnv({ RUNTIME_DATABASE_URL: runtimeUrl, API_PORT: "4200" }).API_PORT).toBe(4200);
+  });
+
+  it.each(["80", "70000", "abc", "3100.5", ""])(
+    "rejects the port %j without printing it",
+    (port) => {
+      const message = messageOf(() =>
+        loadEnv({ RUNTIME_DATABASE_URL: runtimeUrl, API_PORT: port }),
+      );
+      expect(message).toContain("API_PORT");
+      if (port !== "") expect(message).not.toContain(port);
+    },
+  );
 
   it("fails fast and names the variable when RUNTIME_DATABASE_URL is missing", () => {
     expect(messageOf(() => loadEnv({}))).toContain("RUNTIME_DATABASE_URL");

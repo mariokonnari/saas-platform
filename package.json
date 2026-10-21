@@ -8,7 +8,7 @@
     "node": ">=24.22.0 <25"
   },
   "scripts": {
-    "dev": "pnpm -r --parallel --if-present run dev",
+    "dev": "tsc -b && pnpm -r --parallel --if-present run dev",
     "lint": "eslint . --max-warnings 0 && pnpm format:check",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

@@ -1,11 +1,25 @@
-import { databaseUrlSchema, logLevelSchema } from "@saas/shared";
+import {
+  DEFAULT_API_HOST,
+  DEFAULT_API_PORT,
+  DEFAULT_SHUTDOWN_TIMEOUT_MS,
+  databaseUrlSchema,
+  hostSchema,
+  logLevelSchema,
+  portSchema,
+  shutdownTimeoutMsSchema,
+} from "@saas/shared";
 import { z } from "zod";
 
-// The API reads only what it needs: the runtime database role (data access, no DDL) and the
-// log level. It never sees the migration or erasure URLs, and no code reads a generic DATABASE_URL.
+// The API reads only what it needs: the runtime database role (data access, no DDL), where to
+// listen, how long a graceful shutdown may take, and the log level. It never sees the migration or
+// erasure URLs, and no code reads a generic DATABASE_URL.
 const apiEnvSchema = z.object({
   RUNTIME_DATABASE_URL: databaseUrlSchema,
   LOG_LEVEL: logLevelSchema,
+  // Loopback by default: listening on every interface is an explicit choice, made at deploy time.
+  API_HOST: hostSchema.default(DEFAULT_API_HOST),
+  API_PORT: portSchema.default(DEFAULT_API_PORT),
+  SHUTDOWN_TIMEOUT_MS: shutdownTimeoutMsSchema.default(DEFAULT_SHUTDOWN_TIMEOUT_MS),
 });
 
 export type ApiEnv = z.infer<typeof apiEnvSchema>;
