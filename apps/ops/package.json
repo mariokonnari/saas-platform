@@ -1,0 +1,10 @@
+{
+  "name": "@saas/ops",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@saas/shared": "workspace:*",
+    "@saas/db": "workspace:*"
+  }
+}

@@ -1,0 +1,8 @@
+packages:
+  - apps/*
+  - packages/*
+
+# Dependency policy: exact versions, recorded in the lockfile.
+saveExact: true
+# Refuse to install on a Node version outside "engines" in package.json.
+engineStrict: true

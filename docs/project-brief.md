@@ -566,6 +566,53 @@ Possible changes to accepted ADRs, **none applied** and none decided. Each is ra
 
 Also unverified: none of the Mermaid diagrams has been reviewed visually. They are checked only to parse and render without errors.
 
+## Scaffold decision notes
+
+Small, reversible choices made while building the scaffold are recorded here as dated **decision notes**, not as ADRs. ADRs are for architecture decisions. The scaffold section of the build order will be rewritten to match what was built in sub-step b6, and these notes move into it then.
+
+### b1: workspace skeleton (2026-10-21)
+
+Source: [docs/diagrams/scaffold-workspace.mmd](diagrams/scaffold-workspace.mmd). Keep the two in sync.
+
+```mermaid
+flowchart LR
+    %% Solid arrows: a package.json dependency and a tsc project reference (build order for tsc -b).
+    %% Dotted red arrows: forbidden. b1 enforces them by leaving the dependency out (pnpm strict
+    %% resolution, assumption 18); b3 adds the lint rules and the violating fixtures.
+    web["apps/web<br/>React + Vite"]
+    api["apps/api<br/>Fastify"]
+    worker["apps/worker<br/>pg-boss handlers"]
+    ops["apps/ops<br/>migrate, partitions, erasure"]
+    shared["packages/shared<br/>Zod schemas and types"]
+    db["packages/db<br/>scoped data layer, the only driver import"]
+
+    web --> shared
+    api --> shared
+    api --> db
+    worker --> shared
+    worker --> db
+    ops --> shared
+    ops --> db
+    db --> shared
+
+    web -.->|"forbidden"| db
+    web -.->|"forbidden"| ops
+    api -.->|"forbidden"| ops
+    worker -.->|"forbidden"| ops
+
+    linkStyle 8,9,10,11 stroke:#d33,stroke-width:2px
+```
+
+| Note | Decision | Reason | Revisit when |
+|---|---|---|---|
+| N1 | Node **24.22.0** (the "Krypton" LTS line) and pnpm **12.14.0**, pinned in `.node-version`, `packageManager` and `engines`. `engineStrict` makes pnpm refuse an older Node. | Read from `nodejs.org/dist/index.json` and the npm registry on 2026-10-21. Node 26 is "Current", not LTS yet. pg-boss needs Node 22.12 or higher. | Node 26 becomes LTS and the hosting step picks a runtime. |
+| N2 | TypeScript **6.0.3**, not the registry's `latest` 7.0.2. | typescript-eslint 8.72.0 declares `typescript >=4.8.4 <6.1.0`, so 7.x would break the lint step planned for b3. 6.0.3 is the newest stable 6.x. | typescript-eslint declares support for 7.x. One package per change, with the test suite as the gate (dependency policy). |
+| N3 | Internal packages are **compiled** (`tsc -b` with project references; `shared` and `db` export `dist/`). Dev: `tsc -b --watch` in the packages and `node --watch` on the compiled output for api and worker. Test and CI: `tsc -b` first. No TypeScript runner dependency. | Adds no unnamed dependency and runs on plain Node. Cost: a stale `dist/` gives confusing type errors if the watcher is not running. | Dev friction becomes a real cost (then consider Turborepo or source exports with a bundler). |
+| N4 | Strict base config: `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noImplicitOverride`, `verbatimModuleSyntax`, `isolatedModules`. | The owner's choice. | **`exactOptionalPropertyTypes` may be relaxed only if a library's types make it unworkable, and only with a reason written here.** |
+| N5 | pnpm settings (`saveExact`, `engineStrict`) live in `pnpm-workspace.yaml`, with no `.npmrc`. | Checked on pnpm 12.14.0: the `.npmrc` spelling (`save-exact`, `engine-strict`) was silently ignored, and the camelCase keys in `pnpm-workspace.yaml` took effect. | pnpm changes its settings model again. |
+| N6 | Each workspace `tsconfig.json` has `"files": []` until it has source. | `tsc -b` fails with TS18003 on a project with no inputs, and b1 contains no code. The first sub-step that adds source to a workspace replaces it with `"include": ["src"]`. | b3 and b4 (the first source files). |
+| N7 | Root `lint`, `test` and `build` run `pnpm -r --if-present`. | They pass trivially at b1 because no workspace defines those scripts yet. Passing says nothing about quality until b3. | b3 onwards. |
+
 ## Risks and gaps
 
 - **Stripe comes last.** It is the most interview-visible feature and also the one that depends on everything before it. If time runs short, it is Stripe and hardening that get squeezed. Mitigation: keep each earlier step small, and decide early whether a thin Stripe slice (checkout, one webhook, idempotency) can be pulled forward if the schedule slips.
