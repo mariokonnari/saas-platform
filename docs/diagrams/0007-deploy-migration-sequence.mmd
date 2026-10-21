@@ -1,0 +1,19 @@
+sequenceDiagram
+    autonumber
+    participant CI as CI and deploy pipeline
+    participant Mig as Migration role
+    participant DB as PostgreSQL
+    participant App as API and worker with the runtime role
+
+    CI->>CI: Run lint boundary rules, route policy test, classification test and the test suite
+    alt Any check fails
+        CI-->>CI: Stop, nothing is deployed
+    else All checks pass
+        CI->>Mig: Run the migration command before the new version starts
+        Mig->>DB: Apply the reviewed SQL migrations (ORM migration history)
+        Mig->>DB: Apply the pg-boss schema migration (separate, outside the ORM history)
+        Mig-->>CI: Success, or fail the deploy
+        CI->>App: Start the new API and worker versions
+        App->>DB: Connect with the runtime role (data access only, no schema changes)
+        App->>DB: pg-boss starts and checks the schema version without migrating
+    end

@@ -1,0 +1,27 @@
+flowchart TD
+    Q{"Repo, stack and<br/>data access"}
+    Q --> S["Stack"]
+    Q --> O["ORM / query layer"]
+    Q --> T["Monorepo tooling"]
+
+    S --> S1["S1. Fastify API + React/Vite SPA + worker"]
+    S --> S2["S2. Next.js full-stack + worker"]
+    S --> S3["S3. NestJS API + React + worker"]
+    O --> O1["O1. Drizzle"]
+    O --> O2["O2. Prisma"]
+    O --> O3["O3. Kysely"]
+    T --> T1["T1. pnpm workspaces only"]
+    T --> T2["T2. + Turborepo"]
+    T --> T3["T3. Nx"]
+
+    S1 ==>|"chosen (ADR 0007)"| R1["Explicit API boundary<br/>route policy registry, raw SQL and driver only in packages/db"]
+    O1 ==>|"chosen"| R2["Migrations are reviewed SQL files<br/>tenant scoping built by us, not the ORM"]
+    T1 ==>|"chosen"| R3["Turborepo can be added later<br/>if build or CI time hurts"]
+
+    S2 -.->|"revisit if"| RS2["Speed to a working product matters more<br/>than explicit enforcement points"]
+    S3 -.->|"revisit if"| RS3["A larger team needs enforced structure<br/>and dependency injection"]
+    O2 -.->|"revisit if"| RO2["Team productivity and tooling matter more<br/>than SQL-level control"]
+    O1 -.->|"jobs spike fails"| RF["Superseding ADR picks the fallback"]
+
+    classDef chosen stroke-width:3px
+    class S1,O1,T1 chosen
