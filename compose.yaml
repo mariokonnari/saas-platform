@@ -1,0 +1,44 @@
+# Local development services: PostgreSQL and Mailpit (a mail catcher). No Redis (decided in the
+# auth phase). Values come from .env (copy .env.example). See docs/local-development.md.
+#
+# Image tags are exact on purpose (dependency policy): no `latest`, no bare major. The PostgreSQL
+# tag must stay the same as the PostgreSQL service in CI (added in b5). Do not use features that
+# exist only in PostgreSQL 18 (for example the built-in uuidv7()), so the project can fall back to
+# 17 if the hosting provider does not offer 18.
+
+name: saas-platform
+
+services:
+  postgres:
+    image: postgres:18.6-trixie
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?copy .env.example to .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env}
+      POSTGRES_DB: ${POSTGRES_DB:?copy .env.example to .env}
+    ports:
+      # Loopback only, and a non-default host port so a local PostgreSQL install does not clash.
+      - "127.0.0.1:${POSTGRES_PORT:?copy .env.example to .env}:5432"
+    volumes:
+      # PostgreSQL 18 images keep data under /var/lib/postgresql/18/docker and declare the volume
+      # at /var/lib/postgresql. Mounting at the old .../data path would not persist the data.
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  mailpit:
+    image: axllent/mailpit:v1.31.6
+    ports:
+      - "127.0.0.1:${MAILPIT_SMTP_PORT:?copy .env.example to .env}:1025"
+      - "127.0.0.1:${MAILPIT_UI_PORT:?copy .env.example to .env}:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgres-data:

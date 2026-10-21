@@ -1,0 +1,50 @@
+import { readFileSync } from "node:fs";
+import { parseEnv } from "node:util";
+import { describe, expect, it } from "vitest";
+import { EnvError, loadEnv } from "./env.js";
+
+const example = parseEnv(readFileSync(new URL("../../../.env.example", import.meta.url), "utf8"));
+const runtimeUrl = "postgres://runtime:pw@127.0.0.1:5432/db";
+
+function messageOf(run: () => unknown): string {
+  try {
+    run();
+  } catch (error) {
+    if (error instanceof EnvError) return error.message;
+    throw error;
+  }
+  throw new Error("expected loadEnv to throw an EnvError");
+}
+
+describe("ADR 0007: worker environment", () => {
+  it(".env.example satisfies the worker schema", () => {
+    expect(() => loadEnv(example)).not.toThrow();
+  });
+
+  it("least privilege: exposes only its own variables, even when others are present", () => {
+    const env = loadEnv({
+      RUNTIME_DATABASE_URL: runtimeUrl,
+      MIGRATION_DATABASE_URL: "postgres://migration:pw@127.0.0.1:5432/db",
+      ERASURE_DATABASE_URL: "postgres://erasure:pw@127.0.0.1:5432/db",
+    });
+    expect(Object.keys(env).sort()).toEqual(["LOG_LEVEL", "RUNTIME_DATABASE_URL"]);
+    expect(env.LOG_LEVEL).toBe("info");
+  });
+
+  it("fails fast and names the variable when RUNTIME_DATABASE_URL is missing", () => {
+    expect(messageOf(() => loadEnv({}))).toContain("RUNTIME_DATABASE_URL");
+  });
+
+  it("does not read a generic DATABASE_URL", () => {
+    expect(messageOf(() => loadEnv({ DATABASE_URL: runtimeUrl }))).toContain("RUNTIME_DATABASE_URL");
+  });
+
+  it("rejects a non-postgres URL without printing the value", () => {
+    const message = messageOf(() =>
+      loadEnv({ RUNTIME_DATABASE_URL: "mysql://user:hunter2-secret@host/db" }),
+    );
+    expect(message).toContain("RUNTIME_DATABASE_URL");
+    expect(message).not.toContain("hunter2-secret");
+    expect(message).not.toContain("mysql://");
+  });
+});
