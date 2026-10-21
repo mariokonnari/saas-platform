@@ -1,0 +1,27 @@
+sequenceDiagram
+    autonumber
+    actor Admin as Browser
+    participant API
+    participant Job as Stripe processing job
+    participant DB as PostgreSQL
+
+    Note over API,DB: All writes run as the runtime role, INSERT and SELECT only on the audit tables
+    Admin->>API: Remove a member (ADR 0002)
+    API->>API: Authorize the permission (ADR 0004)
+    API->>DB: BEGIN
+    API->>DB: Delete the membership, scoped by organization_id
+    API->>DB: Insert the audit_logs row (actor type user, ids and roles only)
+    API->>DB: Insert audit_subjects rows (actor and target email and display name)
+    alt Any statement fails, including an audit insert
+        API->>DB: ROLLBACK, the removal does not happen
+        API-->>Admin: Error
+    else All statements succeed
+        API->>DB: COMMIT
+        API-->>Admin: 204 No Content
+    end
+
+    Note over Job,DB: An event with no human actor (ADR 0006)
+    Job->>DB: BEGIN in organization context
+    Job->>DB: Upsert the subscription mirror
+    Job->>DB: Insert the audit_logs row (actor type system, label stripe-webhook, plan.changed with plan keys only)
+    Job->>DB: COMMIT, or ROLLBACK if the audit insert fails

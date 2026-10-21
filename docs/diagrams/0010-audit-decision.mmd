@@ -1,0 +1,23 @@
+flowchart TD
+    Q{"How is the audit log<br/>designed?"}
+    Q --> A["Append-only enforcement"]
+    Q --> P["Personal data"]
+    Q --> S["What is recorded"]
+
+    A --> AA["A2. Database-enforced:<br/>privileges + triggers"]
+    A --> AO["A1. Convention only<br/>A3. A2 + hash chain"]
+    P --> PA["P2. Side table audit_subjects"]
+    P --> PO["P1. Inline with a redaction exception<br/>P3. Crypto-shredding"]
+    S --> SA["S2. Security and admin events<br/>+ project lifecycle, ids only"]
+    S --> SO["S1. Security and admin events only<br/>S3. Everything including reads"]
+
+    AA ==>|"chosen (ADR 0010)"| RA["Runtime role: INSERT and SELECT only<br/>trigger blocks UPDATE, DELETE, TRUNCATE<br/>written in the caller's transaction, rollback on failure<br/>retention by dropping partitions, never DELETE"]
+    PA ==>|"chosen"| RP["The log holds ids, types and roles only<br/>emails and display names in audit_subjects<br/>own retention and a narrow erasure path"]
+    SA ==>|"chosen"| RS["entity.action taxonomy with Zod schemas<br/>no content, secrets, tokens or payloads"]
+
+    AO -.->|"revisit if"| TA["A1: throwaway prototype<br/>A3: tamper-evidence against the database owner is required"]
+    PO -.->|"revisit if"| TP["P1: one guarded exception is acceptable<br/>P3: erasure without any deletion is required"]
+    SO -.->|"revisit if"| TS["S1: a leaner scope is enough<br/>S3: a compliance regime asks for access logging"]
+
+    classDef chosen stroke-width:3px
+    class AA,PA,SA chosen
