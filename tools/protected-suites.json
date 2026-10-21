@@ -1,0 +1,11 @@
+{
+  "suites": [
+    {
+      "name": "stand-in for the always-run suites (ADR 0008 rule 5)",
+      "workspace": "tools",
+      "files": ["test/protected/standin.test.ts"],
+      "minTests": 1,
+      "standIn": true
+    }
+  ]
+}

@@ -18,7 +18,9 @@ export class EnvError extends Error {
 export function loadEnv(source: Readonly<Record<string, string | undefined>>): WorkerEnv {
   const result = workerEnvSchema.safeParse(source);
   if (!result.success) {
-    const lines = result.error.issues.map((issue) => `  - ${issue.path.join(".")}: ${issue.message}`);
+    const lines = result.error.issues.map(
+      (issue) => `  - ${issue.path.join(".")}: ${issue.message}`,
+    );
     throw new EnvError(`Invalid environment configuration:\n${lines.join("\n")}`);
   }
   return result.data;

@@ -1,0 +1,29 @@
+import { fileURLToPath } from "node:url";
+import { defineConfig } from "vitest/config";
+
+/**
+ * The Vitest settings shared by every workspace. Each workspace's `vitest.config.ts` calls this with
+ * its own name, so nothing is repeated and every workspace writes its JSON report to the same place
+ * for the skipped-test guard (ADR 0008 rule 5).
+ */
+export function workspaceVitestConfig(workspace: string) {
+  return defineConfig({
+    test: {
+      // Only source folders: compiled copies in dist/ must never be discovered as tests
+      // (ADR 0008: unit tests sit next to the code, integration tests live under test/).
+      include: ["src/**/*.test.ts", "test/**/*.test.ts"],
+      environment: "node",
+      // A focused test (.only) fails the run everywhere, not only when the CI variable is set.
+      allowOnly: false,
+      // No automatic retries that hide a flaky security test (ADR 0008 confirmed defaults).
+      retry: 0,
+      // Workspaces that have no tests yet (db, web) must not fail the run. The skipped-test guard,
+      // not this flag, protects the suites that must exist.
+      passWithNoTests: true,
+      reporters: ["default", "json"],
+      outputFile: {
+        json: fileURLToPath(new URL(`./reports/vitest/${workspace}.json`, import.meta.url)),
+      },
+    },
+  });
+}

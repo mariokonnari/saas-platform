@@ -1,0 +1,25 @@
+sequenceDiagram
+    autonumber
+    participant Dev as pnpm test and pnpm guard
+    participant Lint as ESLint (layer a)
+    participant V as Vitest in each workspace
+    participant Rep as reports/vitest/name.json
+    participant G as Skipped-test guard (layer b)
+    participant M as tools/protected-suites.json
+
+    Dev->>Lint: pnpm lint
+    Lint-->>Dev: fails on .only .skip .todo .skipIf .runIf and x-prefixed forms in test files
+    Dev->>Rep: delete old reports (no stale report can pass)
+    Dev->>V: run every workspace (allowOnly false, retry 0)
+    V->>Rep: write one JSON report per workspace
+    Dev->>G: pnpm guard
+    G->>M: read the protected suites (workspace, files, minimum tests)
+    loop each protected suite
+        G->>G: every listed file exists on disk
+        G->>Rep: read the report of that workspace
+        G->>G: every file is in the report and ran at least one test
+        G->>G: every test passed (skipped, todo, pending, disabled, failed all fail)
+        G->>G: the suite ran at least minTests tests
+    end
+    G-->>Dev: exit 0, or 1 with each violation, or 2 if the manifest is unreadable or empty
+    Note over Dev,G: Today the only protected suite is a stand-in. Real suites join the manifest later.

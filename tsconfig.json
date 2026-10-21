@@ -1,11 +1,26 @@
 {
   "files": [],
   "references": [
-    { "path": "packages/shared" },
-    { "path": "packages/db" },
-    { "path": "apps/api" },
-    { "path": "apps/worker" },
-    { "path": "apps/ops" },
-    { "path": "apps/web" }
+    {
+      "path": "packages/shared"
+    },
+    {
+      "path": "packages/db"
+    },
+    {
+      "path": "apps/api"
+    },
+    {
+      "path": "apps/worker"
+    },
+    {
+      "path": "apps/ops"
+    },
+    {
+      "path": "apps/web"
+    },
+    {
+      "path": "tools"
+    }
   ]
 }

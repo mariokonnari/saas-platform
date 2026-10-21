@@ -1,0 +1,15 @@
+# Build and install output
+node_modules
+dist
+reports
+pnpm-lock.yaml
+
+# Prose and diagrams are not auto-formatted: Prettier would rewrite the tables in the accepted ADRs.
+docs
+*.md
+
+# Fixtures contain deliberate violations in deliberate shapes; formatting them would change what
+# they prove.
+tools/lint-fixtures
+tools/guard-fixtures
+tools/.tmp-guard

@@ -78,6 +78,23 @@ docker compose down        # stops and removes the containers; the database volu
 docker compose down -v     # also deletes the database volume: a fresh, empty database next time
 ```
 
+## Checks
+
+Run from the repository root. The services do not need to be running yet (no test uses the database until step c).
+
+| Command | What it does |
+|---|---|
+| `pnpm lint` | ESLint with `--max-warnings 0` (boundary rules, skipped-test rule), then the Prettier check. |
+| `pnpm format` / `pnpm format:check` | Rewrite or only check formatting. Docs and Markdown are not formatted. |
+| `pnpm typecheck` | `tsc -b` over every workspace. |
+| `pnpm test` | Builds, deletes old reports, then runs Vitest in every workspace. Writes `reports/vitest/<workspace>.json`. |
+| `pnpm guard` | The skipped-test guard. **Run it after `pnpm test`:** it reads those reports and fails closed if they are missing. |
+| `pnpm build` | `tsc -b`, then any workspace build script. |
+
+Dev loop: packages are compiled (`tsc -b`), so run `pnpm exec tsc -b --watch` while you work, or an app will see stale types from `packages/shared`.
+
+The lint rules and the guard are proven by fixtures in `tools/` (see `docs/project-brief.md`, decision notes N16 to N27). Do not add an `eslint-disable` comment: it has no effect and fails the lint run. A real exception is a scoped override in `eslint.config.js` with its exceptions-register row (decision note N26).
+
 ## Ports
 
 All ports are bound to `127.0.0.1`, so nothing is reachable from your network.

@@ -1,9 +1,3 @@
-import { defineConfig } from "vitest/config";
+import { workspaceVitestConfig } from "../../vitest.base.js";
 
-// Only source folders: the compiled copies in dist/ must never be discovered as tests
-// (ADR 0008: unit tests sit next to the code, integration tests live under test/).
-export default defineConfig({
-  test: {
-    include: ["src/**/*.test.ts", "test/**/*.test.ts"],
-  },
-});
+export default workspaceVitestConfig("api");

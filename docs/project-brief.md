@@ -578,13 +578,15 @@ Source: [docs/diagrams/scaffold-workspace.mmd](diagrams/scaffold-workspace.mmd).
 flowchart LR
     %% Solid arrows: a package.json dependency and a tsc project reference (build order for tsc -b).
     %% Dotted red arrows: forbidden. b1 enforces them by leaving the dependency out (pnpm strict
-    %% resolution, assumption 18); b3 adds the lint rules and the violating fixtures.
+    %% resolution, assumption 18); b3 adds the lint rules and the violating fixtures. Nothing imports
+    %% tools (also forbidden from db, ops and shared, not drawn); it imports nothing from the others.
     web["apps/web<br/>React + Vite"]
     api["apps/api<br/>Fastify"]
     worker["apps/worker<br/>pg-boss handlers"]
     ops["apps/ops<br/>migrate, partitions, erasure"]
     shared["packages/shared<br/>Zod schemas and types"]
     db["packages/db<br/>scoped data layer, the only driver import"]
+    tools["tools<br/>lint meta-tests, skipped-test guard<br/>(no product code)"]
 
     web --> shared
     api --> shared
@@ -599,8 +601,11 @@ flowchart LR
     web -.->|"forbidden"| ops
     api -.->|"forbidden"| ops
     worker -.->|"forbidden"| ops
+    web -.->|"forbidden"| tools
+    api -.->|"forbidden"| tools
+    worker -.->|"forbidden"| tools
 
-    linkStyle 8,9,10,11 stroke:#d33,stroke-width:2px
+    linkStyle 8,9,10,11,12,13,14 stroke:#d33,stroke-width:2px
 ```
 
 | Note | Decision | Reason | Revisit when |
@@ -611,7 +616,7 @@ flowchart LR
 | N4 | Strict base config: `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `noImplicitOverride`, `verbatimModuleSyntax`, `isolatedModules`. | The owner's choice. | **`exactOptionalPropertyTypes` may be relaxed only if a library's types make it unworkable, and only with a reason written here.** |
 | N5 | pnpm settings (`saveExact`, `engineStrict`) live in `pnpm-workspace.yaml`, with no `.npmrc`. | Checked on pnpm 12.14.0: the `.npmrc` spelling (`save-exact`, `engine-strict`) was silently ignored, and the camelCase keys in `pnpm-workspace.yaml` took effect. | pnpm changes its settings model again. |
 | N6 | Each workspace `tsconfig.json` has `"files": []` until it has source. In b2, `shared`, `api`, `worker` and `ops` switched to `"include": ["src"]`; `db` and `web` still have `"files": []`. | `tsc -b` fails with TS18003 on a project with no inputs. The first sub-step that adds source to a workspace replaces it with `"include": ["src"]`. | `db` (the data-layer step) and `web` (b4). |
-| N7 | Root `lint`, `test` and `build` run `pnpm -r --if-present`. | They pass trivially at b1 because no workspace defines those scripts yet. Passing says nothing about quality until b3. | b3 onwards. |
+| N7 | Root `lint`, `test` and `build` run `pnpm -r --if-present`. **Superseded in b3 by N24** for `lint` and `test`. | They passed trivially at b1 because no workspace defined those scripts yet. | Done in b3. |
 
 ### b2: local services and typed environment (2026-10-21)
 
@@ -627,6 +632,109 @@ Setup and troubleshooting: [docs/local-development.md](local-development.md). Di
 | N13 | **Vitest 5.0.5 is introduced in b2**, in the three apps that have environment tests, with a minimal `vitest.config.ts` each that includes only `src/` and `test/`. | ADR 0008 names Vitest. The `.env.example` test needed a runner before b3. Without the config, Vitest 5 also discovers the compiled copies in `dist/` and runs every test twice (observed). b3 does the full per-workspace setup. | b3. |
 | N14 | **Dependency pins added:** `zod` 4.6.7, `vitest` 5.0.5, `@types/node` 24.19.2. The Node types follow the runtime major (24), not the registry's `latest` (26.6.5). | Types for APIs that do not exist on the runtime hide errors. | The Node pin moves to a new LTS major. |
 | N15 | **Assumption 25** (a PostgreSQL on the Windows dev machine and one of the same major in CI): the local half was observed on 2026-10-21 (Docker Desktop 4.91.0, PostgreSQL 18.6, Windows 11). Its status stays "Not yet" until CI runs the same major in b5. | A runtime claim is closed only when both halves are proven. | b5. |
+
+### b3: lint boundaries, test setup and skipped-test guard (2026-10-21)
+
+Diagrams: [docs/diagrams/lint-boundaries.mmd](diagrams/lint-boundaries.mmd) and [docs/diagrams/skipped-test-guard-sequence.mmd](diagrams/skipped-test-guard-sequence.mmd). The workspace diagram above now includes `tools/`.
+
+What each import form hits, and what is not guarded:
+
+```mermaid
+flowchart LR
+    %% What catches each way of reaching a forbidden module (b3). Green = caught by lint and proven by a
+    %% fixture. Amber = caught only by a second guard. Red = not guarded yet.
+    start(["An import of the driver, @saas/db from web,<br/>apps/ops or tools/"])
+
+    start --> A["static import, import type,<br/>import { type X }, export ... from,<br/>import x = require()"]
+    start --> B["import(), import(`...`), require(),<br/>import('x').Type"]
+    start --> C["relative path in a typical shape<br/>../../packages/db/..., .../node_modules/pg/..."]
+    start --> D["relative path in a sibling shape<br/>../ops/src/..."]
+    start --> E["computed specifier, createRequire,<br/>an alias of require, vi.importActual,<br/>path aliases"]
+    start --> F["relative path into a workspace<br/>the project references<br/>(api to packages/shared or db source)"]
+    start --> G["an eslint-disable comment"]
+
+    A --> R1["no-restricted-imports"]
+    B --> R2["no-restricted-syntax selectors"]
+    C --> R3["regex patterns in both rules"]
+    D --> T["tsc -b: TS6059 and TS6307<br/>when the workspace is not referenced"]
+    E --> P["pnpm strict resolution:<br/>the driver is not a dependency of apps<br/>(proven in the spike, step c)"]
+    F --> X["no guard yet<br/>a general ban is built first in the data foundation,<br/>before any data-layer code"]
+    G --> N["noInlineConfig: the comment is inert<br/>and ESLint warns, --max-warnings 0 fails"]
+
+    R1 --> M["tools/test/lint-boundaries.test.ts<br/>lints fixtures through the ESLint Node API<br/>and expects the rule IDs and tags"]
+    R2 --> M
+    R3 --> M
+    N --> M
+
+    classDef caught fill:#d1fae5,stroke:#047857,color:#1f2937
+    classDef second fill:#fde68a,stroke:#b45309,color:#1f2937
+    classDef gap fill:#fecaca,stroke:#b91c1c,color:#1f2937
+    class R1,R2,R3,N,M caught
+    class T,P second
+    class X gap
+```
+
+How the skipped-test guard works:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Dev as pnpm test and pnpm guard
+    participant Lint as ESLint (layer a)
+    participant V as Vitest in each workspace
+    participant Rep as reports/vitest/name.json
+    participant G as Skipped-test guard (layer b)
+    participant M as tools/protected-suites.json
+
+    Dev->>Lint: pnpm lint
+    Lint-->>Dev: fails on .only .skip .todo .skipIf .runIf and x-prefixed forms in test files
+    Dev->>Rep: delete old reports (no stale report can pass)
+    Dev->>V: run every workspace (allowOnly false, retry 0)
+    V->>Rep: write one JSON report per workspace
+    Dev->>G: pnpm guard
+    G->>M: read the protected suites (workspace, files, minimum tests)
+    loop each protected suite
+        G->>G: every listed file exists on disk
+        G->>Rep: read the report of that workspace
+        G->>G: every file is in the report and ran at least one test
+        G->>G: every test passed (skipped, todo, pending, disabled, failed all fail)
+        G->>G: the suite ran at least minTests tests
+    end
+    G-->>Dev: exit 0, or 1 with each violation, or 2 if the manifest is unreadable or empty
+    Note over Dev,G: Today the only protected suite is a stand-in. Real suites join the manifest later.
+```
+
+| Note | Decision | Reason | Revisit when |
+|---|---|---|---|
+| N16 | **`tools/` is a workspace, `@saas/tools`** (listed in `pnpm-workspace.yaml`, referenced by the root `tsconfig.json`). It holds the lint meta-tests, the lint fixtures, the skipped-test guard, its manifest and its fixtures. It holds no product code, and **nothing may import it** (boundary rule `boundary:tools`, proven by a fixture). The fixtures are excluded from the normal lint run, from Prettier and from the tools tsconfig. The structure listing is updated in the b6 rewrite. | The owner's choice. The meta-tests and the guard are typechecked, linted and run by the same pipeline as everything else. It adds a seventh top-level folder that ADR 0007's structure does not list, which is why it is a decision note and not an ADR: no product code, imported by nothing. | A tool needs to be shared with the apps. |
+| N17 | **Boundary rules use only core ESLint rules, no plugin** (ESLint 10.13.0, `@eslint/js` 10.0.1, `typescript-eslint` 8.72.0, exact pins). `no-restricted-imports` sees static imports, both type-only forms, `export ... from` and `import x = require()`. `no-restricted-syntax` selectors cover `import()`, `require()` and `import('x').Type`. The rules: only `packages/db` may import `pg`, `postgres`, `drizzle-orm` (and subpaths) or `drizzle-kit`; `apps/web` may not import `@saas/db`; nothing imports `@saas/ops` or `@saas/tools`; `apps/ops` may import db and shared (a control fixture) but never the driver itself. Each message starts with a `[tag]` that the meta-tests assert, together with the rule ID. **Assumption 19 holds for the boundary rules** (not yet for the raw-SQL and role-name rules, which land in step (c) and the authorization foundation). | No dependency to add or maintain, and the same ESLint API runs the meta-tests. **The syntax selectors cannot contain a slash**, so the separator in the patterns is a character class that also does not match `-`: `pg-boss` and `drizzle-orm-foo` are not mistaken for `pg` and `drizzle-orm`. | The rules need path resolution a regex cannot give. |
+| N18 | **Bypass hardening.** `linterOptions.noInlineConfig: true` makes `eslint-disable` comments inert, ESLint warns about each one, and `--max-warnings 0` turns the warning into a failure. Known gaps, each with its second guard: a computed specifier, `createRequire`, an alias of `require`, `vi.importActual`, path aliases (second guard: pnpm strict resolution, mechanism shown with `zod` as a stand-in because the driver is not installed yet, proven for the driver itself in the spike); a relative path into a workspace the project does **not** reference (second guard: `tsc -b`, TS6059 and TS6307, shown for api to ops and worker to tools in both path shapes). **Open gap, found while testing: a relative path into a workspace the project does reference** (for example api to `packages/shared` or, later, `packages/db` source) is accepted by `tsc -b` and by lint, and bypasses the package's `exports`. **Decided, not built yet:** a general rule banning relative imports across workspaces is a prerequisite, built with fixtures in the first sub-step of the data foundation, before any data-layer code (see the landing table). | A guardrail that a comment can switch off is not a guardrail. I first wrote that `tsc -b` covers all relative reaches; testing showed it does not, and the comment in `eslint.config.js` was corrected. | The data-and-tenancy step. |
+| N19 | **Prettier 3.9.10**, `printWidth` 100, in its own scripts (`format`, `format:check`) and no ESLint plugin. `docs/`, `*.md`, fixtures, reports and the lockfile are ignored. | The ESLint rules in use are not stylistic, so there is nothing to conflict with. Prettier would rewrite the tables in the accepted ADRs, whose original text must stay unchanged. | Prose formatting is wanted. |
+| N20 | **One Vitest base config** at the root (`vitest.base.ts`); every workspace's `vitest.config.ts` is one line calling it. It sets: tests only under `src/` and `test/`; the node environment (no jsdom for `web`); `allowOnly: false` everywhere; `retry: 0`; and the JSON reporter writing `reports/vitest/<workspace>.json` (git-ignored). `passWithNoTests` is on because `db`, `web` and `shared` have no tests yet. | No duplication, and one place to change. The flag lets empty workspaces pass; the guard, not the flag, protects the suites that must exist. | Each of those workspaces has a test: turn `passWithNoTests` off. |
+| N21 | **The skipped-test guard has two layers** (assumption 21, ADR 0008 rule 5). **(a)** The lint rule `tests:no-skip` flags `.only`, `.skip`, `.todo`, `.skipIf`, `.runIf`, computed forms such as `it["skip"]`, `ctx.skip()` and `xit`, `xtest`, `xdescribe`, `fit`, `fdescribe` in test files (`*.test.ts` and anything under `test/`). **(b)** `pnpm guard` reads Vitest's JSON reports against a manifest of protected suites (`tools/protected-suites.json`) and fails if a listed file is missing, was not run, ran zero tests, or has any test that is not `passed`, or if the suite ran fewer than `minTests`. A missing or unreadable report fails closed, and `pnpm test` deletes old reports first so a stale one cannot pass. Layer (b) exists because **Vitest alone exits 0 with a skipped test** (shown), and because layer (a) can be defeated by aliasing or by narrowing the runner's include list. **The only protected suite today is a stand-in** (`tools/test/protected/standin.test.ts`, `"standIn": true`, with a note printed on every run); it asserts nothing about the product and is replaced when the first real always-run suite exists. The guard runs as its own CI job in b5. | Proven by fixtures: a skipped test fails the guard, removing the skip passes, an empty suite fails, and the same checks run against real Vitest reports. | The real always-run suites exist. |
+| N22 | **`pg-boss` is not in the import boundary rules.** ADR 0005 and ADR 0007 do not say where it may be imported (ADR 0007 only says the worker has "pg-boss handlers", and enqueue must join the ORM's transaction). A control fixture shows that importing `pg-boss` is allowed everywhere. | A rule must come from a decision, not a guess. | The runnable spike (step c) decides, and adds the rule with fixtures. |
+| N23 | **Type-aware lint rules are not enabled** (`recommended`, not `recommendedTypeChecked`). The boundary rules are pure syntax. Config files (`eslint.config.js`, `vitest.config.ts`) are linted but not type-checked by `tsc`. | Type-aware linting needs a project service and would not see the virtual fixture paths. Rules such as `no-floating-promises` are worth having once there is Fastify and pg-boss code. | b4 or the spike. |
+| N24 | **Root scripts.** `lint` runs `eslint . --max-warnings 0` and then `format:check`. `test` builds, deletes old reports and runs `pnpm -r run test` (no `--if-present`); `tools/test/workspaces.test.ts` fails if any workspace lacks a `test` script or a Vitest config, because `pnpm -r run` silently skips a workspace without the script. `guard` builds and runs the guard. `build` still uses `--if-present` (`web` has no build until b4). | The owner asked that lint and test no longer pass vacuously. | b4 adds the web build. |
+| N25 | **Assumption status after b3** (the table cells are updated in the b6 rewrite). **19:** the boundary half is proven locally by the meta-tests; the raw-SQL and role-name rules are not built yet; "CI fails" needs b5. **21:** both layers are proven locally; CI wiring is b5. **18:** the mechanism is shown with a stand-in; the driver itself is the spike. Six deliberate breakages of the rules and the guard each made the meta-tests fail (2 to 10 failures each), and the originals were restored byte for byte. | A runtime claim is closed only when proven where it matters. | b5, the spike. |
+| N26 | **`noInlineConfig` stays on, so `eslint-disable` comments are inert.** An exception to a lint rule is never an inline comment. It goes through the **exceptions register** when it excepts a rule an ADR states (recorded in an ADR and added to the register before it is built), and then through a **config-level override**: a block in `eslint.config.js` whose `files` pattern names the exact files, with the rule turned off or narrowed, a comment giving the reason, and the register row. A purely technical exception with no ADR rule behind it still needs the scoped block, the reason, and a decision note. Fixtures prove the comments are inert (`inline-disable-next-line.ts`, `inline-disable-block.ts`). | An inline comment hides an exception from review and from search; a scoped config block puts every exception in one reviewed place that points at its register row. The cost is deliberate: a one-off exception is harder to make than a comment. | Overrides start to appear with broad patterns such as `files: ["**"]` (review for that), or the friction becomes a reason people avoid the rules. |
+| N27 | **`noEmitOnError: true` in `tsconfig.base.json`.** A failed `tsc -b` emits no code. Proven with a throwaway probe outside the repository, against a control without the setting: for a plain type error and for an import of a file outside the project's `rootDir`, the control emitted `dist/*.js` and, in the second case, `outside.js` **next to its source**; with the setting nothing but `tsconfig.tsbuildinfo` (git-ignored incremental bookkeeping) was written. A second build of the failed project still failed, and fixing the error emitted normally. | The b3 probes of the `tsc -b` second guard left 12 emitted files inside `src/` folders, which then failed lint. A build that fails must not leave output behind. | TypeScript changes how `--build` handles errors. |
+
+### Guardrail landing table (started in b3, completed in the b6 rewrite)
+
+Each guardrail the scaffold cannot build yet, because what it checks does not exist yet, and where it becomes buildable. Nothing here is a promise to skip a test: each row says what must exist when the item lands. Step (c2), the test-harness step, is added to the build order and to `build-order.mmd` in b6.
+
+| Item | Why it cannot be built at scaffold | Lands in | What must exist when it lands |
+|---|---|---|---|
+| Route-group and route-registry spikes S8, S9, S10 (Fastify): route enumeration, one pre-handler on a `/organizations/:organizationId` group, raw body on one route | b4 builds only `/health`, no route-registration architecture | Step (c), the runnable spike | Assumptions 14, 37 and 6 proven at runtime, with the violating fixtures from the spike checklist |
+| Drizzle and pg-boss spikes (S1 to S7) | Neither is installed | Step (c) | The transaction, composite foreign key, `citext`, drift check and advisory-lock results written next to the code |
+| **Raw-SQL ban** (ADR 0001, ADR 0007 rule 1) | Drizzle does not exist yet, so there is no SQL API to ban outside `packages/db` | Step (c) | The rule and a violating fixture for each form, in the style of the boundary fixtures |
+| `pg-boss` import rule (note N22) | ADR 0005 and ADR 0007 do not say where it may be imported | Step (c) | The spike's decision, then the rule with fixtures |
+| Test harness: migration and runtime roles, template database built by the real migration command, per-file databases, cleanup, parallelism cap | No migration command or roles exist | **New step (c2)** | A real PostgreSQL, the migration command, and the least-privilege tests from ADR 0008 |
+| Table-classification test (ADR 0001 rule 6) and the from-scratch migration check | There are no tables or migrations | Data foundation (Identity: data and tenancy) | The first tables, each classified, and a migration run from an empty database |
+| **General "no relative imports across workspaces" rule** (note N18) | Found while testing in b3. It is a **prerequisite**, not an option: without it a workspace the project references (api to `packages/shared` or `packages/db`) can reach internals and bypass the package's `exports` | **First sub-step of the data foundation, before any data-layer code** | The rule, with fixtures for each import form and for a sibling-folder shape, proven to fail, before `packages/db` gets its first source file |
+| Role-name lint ban (ADR 0004) and the route-policy test | There is no authorization module and no route table | Authorization foundation (Teams) | The authorization module, the route registry, and a violating fixture for each |
+| Hard-coded color ban and Tailwind arbitrary-value ban (ADR 0009) | There is no CSS and no Tailwind | Design foundation (d) | Tailwind configured and the semantic tokens, with a violating fixture for each |
+| **Replace the stand-in protected suite** (note N21) | The real always-run suites do not exist | Data foundation: the **first real always-run suite, the cross-tenant leak suite** | The leak suite in `tools/protected-suites.json` with its real files and `minTests`, and the stand-in entry and file deleted in the same change. The route-policy test and the classification test join the manifest as they arrive |
 
 ## Risks and gaps
 

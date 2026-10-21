@@ -36,7 +36,9 @@ describe("ADR 0007: worker environment", () => {
   });
 
   it("does not read a generic DATABASE_URL", () => {
-    expect(messageOf(() => loadEnv({ DATABASE_URL: runtimeUrl }))).toContain("RUNTIME_DATABASE_URL");
+    expect(messageOf(() => loadEnv({ DATABASE_URL: runtimeUrl }))).toContain(
+      "RUNTIME_DATABASE_URL",
+    );
   });
 
   it("rejects a non-postgres URL without printing the value", () => {
