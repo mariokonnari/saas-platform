@@ -1,0 +1,16 @@
+flowchart TD
+    Q{"How does a request say which<br/>organization it acts on?"}
+    Q --> A["A. Organization id in the URL path"]
+    Q --> B["B. Organization id in a request header"]
+    Q --> C["C. Active organization stored<br/>on the server or in a cookie"]
+
+    A ==>|"chosen (ADR 0011)"| R["/organizations/:organizationId/...<br/>one pre-handler verifies membership on every request<br/>the data layer sees only the verified context<br/>non-member gets 404, member without permission gets 403"]
+    B -.->|"revisit if"| RB["Clients cannot put ids in paths,<br/>for example some public API clients"]
+    C -.->|"revisit if"| RC["A strictly single-organization-at-a-time product,<br/>and for the session variant ADR 0003 is amended"]
+
+    A --> I{"What identifies an organization<br/>in URLs?"}
+    I ==>|"chosen"| U["UUID only<br/>an id is not authorization, the membership check is"]
+    I -.->|"stretch"| SL["Cosmetic slug, not globally unique,<br/>never authoritative"]
+
+    classDef chosen stroke-width:3px
+    class A,U chosen

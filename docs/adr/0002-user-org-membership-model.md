@@ -214,3 +214,17 @@ sequenceDiagram
 "A person is one global user, and they join organizations through a membership row that carries their role in that organization. That mirrors how real products work: a consultant can be in several workspaces with one login. The risk is that the users table isn't tenant-scoped, so I never read it directly for tenant features. Member lists go through memberships, return only a few allowlisted fields, there's no global user search, and invites respond identically whether or not an email already has an account. Access is fail-closed: no membership row means no access, and tokens only identify the user, so removing someone takes effect on their next request even with a valid session. Removal hard-deletes the row and writes an audit event with a snapshot in the same transaction, so history survives without keeping dead rows around. If the product later needs former-member lists or suspension, I'd switch to soft delete, and I know what that costs."
 
 **Περίληψη:** Επιλέξαμε global χρήστες με πίνακα memberships ανά organization, και ο ρόλος ζει στο membership. Ο πίνακας `users` είναι global, άρα η πρόσβαση γίνεται μόνο μέσω memberships, με περιορισμένα πεδία, χωρίς global user search και με ίδια απάντηση στα invites είτε υπάρχει το email είτε όχι. Όποιος αφαιρείται χάνει πρόσβαση άμεσα, γιατί η απουσία γραμμής σημαίνει κανένα δικαίωμα (fail closed), και η διαγραφή γίνεται hard delete με audit event στο ίδιο transaction. Το soft delete μένει ως εναλλακτική αν χρειαστούν λίστες πρώην μελών ή αναστολή.
+
+## Amendments
+
+### 2026-10-21: a non-member gets 404, not 403
+
+- **What changed:** the member-removal sequence diagram ends with "403 Forbidden (fail closed)" for a removed member, and the fail-closed wording elsewhere implies a 403 for a user with no membership row. ADR 0011 decides that on organization-scoped routes a user with no membership gets the **same 404 as an unknown organization**, so the response is not an existence oracle. A **403 remains for a member who lacks a permission.** The access rules are unchanged: absence of a membership row still means no access (rule 6), and removal is still immediate (rule 7).
+- **Caused by:** ADR 0011 (active organization selection).
+- **The original text and the sequence diagram above are unchanged;** the diagram shows the original 403.
+
+### 2026-10-21: the email snapshot is stored in `audit_subjects`, not in the audit log
+
+- **What changed:** rule 8, the removal test, the removal sequence diagram and the ER diagram describe a `membership.removed` event written to the audit log "with a snapshot of the person's email and role" (the ER diagram shows an `AUDIT_LOGS.payload` holding the email, with a uuid id). ADR 0010 decides that the audit log holds ids, event types and roles only, and that emails and display names are written, in the same transaction, to the separate `audit_subjects` table with its own retention and erasure path. The audit log also has a bigint id and is partitioned by `occurred_at`. The atomic write and the rollback when the audit write fails (rule 8) are unchanged.
+- **Caused by:** ADR 0010 and the consistency review finding S-01.
+- **The original text and the diagrams above are unchanged.**

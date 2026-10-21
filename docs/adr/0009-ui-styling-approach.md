@@ -56,7 +56,7 @@ Everyday analogy: fitting out a shop interior. **Design tokens** are the paint s
 1. **Tailwind's default palette and arbitrary values are disabled or linted**, so only the semantic tokens are usable: **surface, text, muted, hairline border, control-border, accent, danger** (seven).
 2. **Tokens have two layers only: primitive, then semantic.** There is no component-level token layer and no full design system.
 3. **Font stack: `-apple-system, BlinkMacSystemFont, "SF Pro Text"`, with self-hosted Inter as the fallback.** SF is referenced by name only. **No SF font file may ship** (confirmed); a build-output check enforces it. Inter (an open licence) is shipped for devices without SF.
-4. **Borders are 1px.** The `hairline border` token is a low-contrast hairline used for decoration only (cards, dividers, table rules). Interactive controls use `control-border` (rule 12 below).
+4. **Borders are 1px.** The `hairline border` token is a low-contrast hairline used for decoration only (cards, dividers, table rules). Interactive controls use `control-border` (rule 19 below).
 5. **Text weights are 400 and 500; 600 is allowed for headings only.**
 6. **Spacing uses a 4px base with an 8px default rhythm.**
 7. **Focus rings are visible** on every interactive element.
@@ -86,7 +86,7 @@ Pale hairlines usually fail the WCAG 2.2 non-text contrast requirement (3:1) whe
 - **A seventh semantic token, `control-border`, marks interactive control boundaries** (inputs, selects, outline buttons). It is tuned to meet 3:1 against its surface and **no more**, so it stays as close to the Apple-like restraint as accessibility allows.
 - **The contrast test classifies every semantic pair** as *decorative* (no minimum), *UI component or focus indicator* (3:1) or *text* (4.5:1), and fails on an unclassified pair.
 
-12. **Interactive control boundaries use `control-border`.** Using the hairline token on an interactive control is a defect.
+19. **Interactive control boundaries use `control-border`.** Using the hairline token on an interactive control is a defect.
 
 ### When B or C would be the right call instead
 

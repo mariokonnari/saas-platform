@@ -294,3 +294,21 @@ sequenceDiagram
 "The audit log is append-only enforced by the database, not by convention. The application's role can only insert and read the audit tables, and a trigger blocks update, delete and truncate even if someone grants those by mistake. Every audit row is written in the same transaction as the change it describes, and if the audit write fails the change rolls back, so nothing security-relevant happens without a record. The log itself holds only ids, event types and roles. People's emails and display names go in a separate side table, written in the same transaction, which has its own shorter retention and a narrow erasure path, so I can discuss erasure requests without ever editing the log. I'm clear that it's a design for discussing erasure, not a compliance claim. Retention works by dropping monthly partitions, never by deleting rows. The honest limit is that a database owner or hosting provider could still alter rows undetected; a hash chain with periodic checkpoints would detect that, and I'd add it if tamper-evidence were a requirement. Events with no human actor, like a Stripe webhook changing a plan, are recorded with a system actor type."
 
 **Περίληψη:** Επιλέξαμε append-only που επιβάλλεται από τη βάση: ο runtime ρόλος έχει μόνο INSERT και SELECT, trigger μπλοκάρει UPDATE/DELETE/TRUNCATE, και η εγγραφή γίνεται στο ίδιο transaction με την αλλαγή, με rollback αν αποτύχει. Το log κρατά μόνο ids, τύπους γεγονότων και ρόλους, ενώ τα email και τα ονόματα μπαίνουν σε ξεχωριστό πίνακα audit_subjects με δική του διατήρηση και στοχευμένη διαδρομή διαγραφής. Η διατήρηση γίνεται με drop μηνιαίων partitions, ποτέ με DELETE. Κίνδυνος: ο ιδιοκτήτης της βάσης ή ο πάροχος μπορεί ακόμη να αλλοιώσει εγγραφές χωρίς ένδειξη, κάτι που θα ανιχνευόταν με hash chain (stretch). Δεν είναι νομική συμβουλή ούτε δήλωση συμμόρφωσης.
+
+## Amendments
+
+### 2026-10-21: the cross-organization maintenance ADR is candidate 0012
+
+- **What changed:** "Known gaps" refers to a new ADR "(candidate 0011)" for cross-organization maintenance beyond erasure. ADR 0011 is now "Active organization selection", so that candidate is renumbered **0012**. Its content and timing (decided in the orgs-and-invites phase, created when the first such job is needed) are unchanged.
+- **Caused by:** ADR 0011.
+- **The original text above is unchanged.**
+
+### 2026-10-21: the erasure path is a design for discussing erasure, not full erasure
+
+- **What changed:** this ADR's erasure path deletes `audit_subjects` rows only. Stated plainly, it does **not** deliver full erasure of a person's data:
+  - **Account deletion is out of scope** (ADR 0002). A person's `users` row, sessions and memberships remain after their audit subject rows are erased.
+  - **Invitee emails have no user id to match on.** `audit_subjects` snapshots an invitee's email before any `users` row exists, and the erasure command identifies a person by user id, so those rows may not be found.
+  - **Session device information is not covered.** `sessions.device_info` (ADR 0003) may hold a user agent or an IP address, and the erasure path does not touch it.
+- **What this means:** the design supports a conversation about erasure requests. It is not full erasure, not legal advice and not a compliance claim. "Full account deletion and personal-data erasure" is on the optional stretch list in the project brief.
+- **Caused by:** the consistency review finding C-10.
+- **The original text above is unchanged.**

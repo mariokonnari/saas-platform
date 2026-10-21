@@ -142,3 +142,35 @@ erDiagram
 "All tenants share one Postgres database and one set of tables, and every tenant-owned row carries an `organization_id`. The risk with that model is a forgotten filter leaking data, so I don't rely on discipline: all tenant queries go through a single scoped data layer, the organization comes from the authenticated session after a membership check and never from the request, uniqueness and foreign keys are per-organization so even the database refuses cross-tenant links, and CI fails if a new table isn't classified as tenant-owned or global. I chose it over schema-per-tenant or database-per-tenant because it's the simplest to operate and migrate, and I can say exactly when I'd move away from it: contractual isolation, data residency, per-tenant restore, or a tenant big enough to need its own resources. Because everything funnels through one layer, Postgres RLS could be added as a second lock later without rewriting queries."
 
 **Περίληψη:** Επιλέξαμε κοινή βάση και κοινό schema με `organization_id` σε κάθε πίνακα tenant. Ο κίνδυνος είναι ένα ξεχασμένο φίλτρο που διαρρέει δεδομένα, γι' αυτό όλα περνούν από ένα scoped data layer, τα unique constraints και τα foreign keys είναι ανά organization, κάθε πίνακας ταξινομείται ως tenant-owned ή global, και τα tests ελέγχουν τα όρια. Το schema-per-tenant ή database-per-tenant θα ήταν σωστό αν χρειαστεί αυστηρή απομόνωση, data residency ή restore ανά tenant. Το RLS μένει προαιρετικό για αργότερα.
+
+## Amendments
+
+### 2026-10-21: active-organization selection is decided by ADR 0011, before the data-and-tenancy step
+
+- **What changed:** rule 3 and the "Follow-ups" say how the active organization is selected is decided in the orgs-and-invites phase. ADR 0011 decides it earlier: organization-scoped routes live under `/organizations/:organizationId/...`, one pre-handler verifies the user's membership on every request and sets the organization context, and the scoped data layer uses only that context. The rule that a client-supplied organization id is never trusted as-is is unchanged.
+- **Caused by:** the consistency review (`docs/adr-consistency-review.md`, finding C-01) and ADR 0011.
+- **The original text above is unchanged.**
+
+### 2026-10-21: calls with no organization go through an explicit unscoped context
+
+- **What changed:** the required test says the scoped layer rejects a call with no organization context. That stays true. Routes and jobs that act with no organization use a distinct, explicit **unscoped context**, defined in the project brief: it reaches only an allowlist of global tables and, for a short list of API routes, named user-scoped functions that are registered as exceptions. "No context at all" is still an error.
+- **Caused by:** the consistency review finding C-04 and the unscoped-context definition in the project brief.
+- **The original text above is unchanged.**
+
+### 2026-10-21: ADR 0005 adds an "infrastructure" classification
+
+- **What changed:** rule 6 says every table is either tenant-owned or global. ADR 0005 classifies pg-boss's tables as **infrastructure**: a global table with a stated reason and an explicit allowlist entry in the classification test. Any other unclassified table still fails CI.
+- **Caused by:** ADR 0005 (rule 5) and the consistency review finding C-07.
+- **The original text above is unchanged.**
+
+### 2026-10-21: ADR 0010 adds a narrow erasure lookup (and partition maintenance DDL)
+
+- **What changed:** the rule that every tenant query is scoped to an organization has a narrow exception for the erasure lookup that finds which organizations hold a person's `audit_subjects` rows. It is a maintenance command under the erasure role, never an API route or job. Partition maintenance on the audit tables is table-level DDL under the migration role. Both are entries in the exceptions register in the project brief.
+- **Caused by:** ADR 0010.
+- **The original text above is unchanged.**
+
+### 2026-10-21: exceptions are listed in the exceptions register
+
+- **What changed:** `CLAUDE.md` rule 5 now reads "No exceptions except those listed in the exceptions register in the brief". The register lists every exception to this ADR's scoping rule and to ADR 0005's system-context rule with its ADR, reason and guard, including the data-migration role and the other candidates found by the consistency review.
+- **Caused by:** the consistency review finding C-06.
+- **The original text above is unchanged.**

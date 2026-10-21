@@ -1,0 +1,30 @@
+sequenceDiagram
+    autonumber
+    actor User as Browser
+    participant API
+    participant Pre as Organization pre-handler
+    participant DB as PostgreSQL
+    participant H as Handler and scoped data layer
+
+    User->>API: GET /organizations/ORG_ID/projects/PROJECT_ID
+    API->>DB: Resolve the session to a user (ADR 0003)
+    alt No valid session
+        API-->>User: 401 Unauthorized
+    else Valid session
+        API->>Pre: Run the pre-handler for this organization-scoped route
+        Pre->>DB: One query for the membership of this user in ORG_ID
+        DB-->>Pre: Membership with role, or no row
+        alt No membership row, an unknown organization or a non-member
+            Pre-->>User: 404 Not Found, identical for both cases
+        else Member
+            Pre->>H: Verified organization context, never the raw path parameter
+            H->>H: Authorize the route permission (ADR 0004)
+            alt The role lacks the permission
+                H-->>User: 403 Forbidden
+            else Allowed
+                H->>DB: Select the project by the context organization and PROJECT_ID
+                DB-->>H: Project, or no row
+                H-->>User: 200 OK, or 404 when the project belongs to another organization
+            end
+        end
+    end
