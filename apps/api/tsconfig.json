@@ -2,9 +2,10 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "rootDir": "src",
-    "outDir": "dist"
+    "outDir": "dist",
+    "types": ["node"]
   },
-  "files": [],
+  "include": ["src"],
   "references": [
     { "path": "../../packages/shared" },
     { "path": "../../packages/db" }
