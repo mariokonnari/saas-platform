@@ -1,0 +1,26 @@
+flowchart LR
+    %% Solid arrows: a package.json dependency and a tsc project reference (build order for tsc -b).
+    %% Dotted red arrows: forbidden. b1 enforces them by leaving the dependency out (pnpm strict
+    %% resolution, assumption 18); b3 adds the lint rules and the violating fixtures.
+    web["apps/web<br/>React + Vite"]
+    api["apps/api<br/>Fastify"]
+    worker["apps/worker<br/>pg-boss handlers"]
+    ops["apps/ops<br/>migrate, partitions, erasure"]
+    shared["packages/shared<br/>Zod schemas and types"]
+    db["packages/db<br/>scoped data layer, the only driver import"]
+
+    web --> shared
+    api --> shared
+    api --> db
+    worker --> shared
+    worker --> db
+    ops --> shared
+    ops --> db
+    db --> shared
+
+    web -.->|"forbidden"| db
+    web -.->|"forbidden"| ops
+    api -.->|"forbidden"| ops
+    worker -.->|"forbidden"| ops
+
+    linkStyle 8,9,10,11 stroke:#d33,stroke-width:2px
