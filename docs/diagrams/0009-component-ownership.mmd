@@ -1,0 +1,18 @@
+flowchart LR
+    subgraph RA["React Aria Components, where accessibility is hard"]
+        d["Dialog"]
+        m["Menu"]
+        s["Select"]
+        t["Tabs"]
+        tt["Tooltip"]
+        to["Toast"]
+    end
+    subgraph own["Our own components, simple semantics"]
+        b["Button"]
+        bd["Badge"]
+        c["Card"]
+        tb["Table"]
+    end
+    RA --> styled["Styled with Tailwind and the semantic tokens"]
+    own --> styled
+    RA -.->|"fallback if verification fails"| radix["Radix UI, after checking its maintenance status"]

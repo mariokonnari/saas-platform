@@ -22,6 +22,7 @@ A multi-tenant B2B SaaS built as a portfolio project to prepare for interviews. 
 - **Custom roles** (core RBAC uses a fixed role set)
 - **Postgres RLS** as a second layer of tenant isolation (core isolation is org-scoped queries in application code)
 - **Transfer or reassign a removed member's projects** (closes the documented re-join gap from ADR 0004, where a re-joining member regains `own` rights on projects they created)
+- **Dark mode** (a second value set for the semantic tokens, contrast re-checks for every pair, hairline retuning, shadow and image review, a toggle and persistence if manual, and axe and Playwright runs in both themes)
 - **Automated traceability script** (maps each ADR's required-tests list to test names and reports missing ones; core relies on a manual traceability review in the security-hardening phase)
 - **Session list** (user-visible list of their sessions with per-session revoke; core only has "log out everywhere")
 - **API tokens** (personal access tokens or API keys with hashed storage, expiry and revocation, for non-browser clients; own ADR when started)
@@ -133,7 +134,7 @@ The order is fixed. Options are always presented first and the owner chooses (se
 | 0006 | [Stripe source of truth and webhook strategy](adr/0006-stripe-source-of-truth-and-webhooks.md) | Accepted |
 | 0007 | [Repo structure, stack and data access](adr/0007-repo-structure-and-stack.md) | Accepted |
 | 0008 | [Testing strategy](adr/0008-testing-strategy.md) | Accepted |
-| 0009 | UI styling approach | Proposed |
+| 0009 | [UI styling approach](adr/0009-ui-styling-approach.md) | Accepted |
 | 0010 | Audit log design | Proposed |
 
 Proposed means planned, not yet decided.
@@ -175,6 +176,14 @@ Constraints from accepted ADRs on upcoming ones:
   - **Security-hardening phase:** a traceability review maps each ADR's required-tests list to test names.
   - **Development environment:** a local mail catcher for emails.
   - **UI steps:** a small Playwright smoke suite (a few core flows, a separate CI job) once the UI exists.
+- **ADR 0009 (accepted):** Tailwind with the default palette and arbitrary values disabled or linted, seven semantic tokens (surface, text, muted, hairline border, control-border, accent, danger) in two layers (primitive, semantic), a 4px base with an 8px default rhythm, weights 400 and 500 (600 for headings only), 1px borders, visible focus rings, WCAG AA contrast for every semantic pair classified as decorative (no minimum), UI component (3:1) or text (4.5:1); React Aria Components only for dialog, menu, select, tabs, tooltip and toast, with our own button, badge, card and table; light only for the core scope. It places constraints on later work:
+  - **Design-foundation step:** starts with a short spike before any screens (below), then creates `docs/design-principles.md` (it must turn "Apple-like" into rules a reviewer can check, and write in the permission-gated control rule: hidden when the role can never use a control, disabled with a reason when only temporarily unavailable, for example a plan limit, with an upgrade prompt shown only to a role with the billing permission), the semantic tokens, the base components and the dev-only `/design` page (excluded from the production build). It also chooses the router, the icon set and the font-loading strategy (system stack with SF by name only, self-hosted Inter as fallback).
+  - **Lint and CI (scaffold phase):** lint blocks hard-coded colors and Tailwind arbitrary values, and a token contrast unit test runs in CI; each has a violating fixture (ADR 0008 meta-tests).
+  - **Font licence:** no SF font file may ship; a build-output check enforces it.
+  - **Accessibility checks:** axe checks in component tests and the Playwright smoke suite (tooling to verify).
+  - **Polish phase:** a manual screen-reader pass on the core flows, and a check of the Apple look on an Apple device.
+  - **Design-foundation spike (assumptions 27 and 28):** before any screens, build a Dialog, a Select and a Menu with React Aria and Tailwind and check keyboard and focus behavior. It verifies React Aria's API, Tailwind integration and maintenance status, and Tailwind's token restriction. Radix is the fallback, after its own maintenance check.
+  - **Dark mode:** a listed stretch item.
 - **ADR 0010 scope:** append-only enforcement, what to record and never record, PII / email snapshot minimization, retention. It must be accepted before the audit foundation step at the start of the Teams phase.
 
 The index is append-only: ADRs created in later phases (for example active-org selection) get a new row, and existing rows are never renumbered.
@@ -224,6 +233,12 @@ Claims below come from general knowledge, not from checking current documentatio
 | 24 | Creating a database from a template works with our migrated template (no active connections on the template) and with the migration and runtime role privileges as assumed, within `max_connections`. | ADR 0008 | Scaffold | Not yet | Migrate each test database directly (slower), or reduce parallelism. |
 | 25 | A Postgres is available on the Windows development machine (Docker Desktop with WSL2, or a native install) and a Postgres service of the same major version is available in CI. | ADR 0008 | Scaffold | Not yet | Native Postgres install instead of Docker; align the CI image to the production target. |
 | 26 | A local mail catcher suitable for development exists and can be run locally. | ADR 0008 | Jobs-and-email step | Not yet | A simple local SMTP sink script, or log emails to the console in development. |
+| 27 | **Blocks the primitives choice in ADR 0009.** React Aria Components, in its current version, provides dialog, menu, select, tabs, tooltip and toast, works with Tailwind (for example through state attributes), and is actively maintained. | ADR 0009 | Design-foundation spike, before any screens | Design-foundation spike (planned, not yet done) | Radix UI, after checking its own maintenance status; for toast alone, a small own implementation with an `aria-live` region. |
+| 28 | Tailwind's current configuration can disable the default palette, expose only the semantic tokens as CSS variables, and block or lint arbitrary values. | ADR 0009 | Design-foundation spike, before any screens (lint part also at scaffold) | Design-foundation spike (planned, not yet done) | A custom lint or CI script for class names, or option B of ADR 0009 (CSS Modules with the same CSS-variable tokens). |
+| 29 | Lint (ESLint or a CSS linter) can block hard-coded colors in CSS, inline styles and Tailwind arbitrary values, and a violating fixture proves it fails. | ADR 0009 | Scaffold | Not yet | A custom CI script that scans sources for color literals. |
+| 30 | Referencing SF by name in the font stack (`-apple-system, BlinkMacSystemFont, "SF Pro Text"`) uses SF only on devices that already have it, without bundling any SF file, and self-hosted Inter (open licence) is an acceptable fallback; loading it causes no unacceptable flash or delay. | ADR 0009 | Design-foundation step | Not yet | The `system-ui` stack with no web font, or a different open-licence font. |
+| 31 | Automated axe checks can run in component tests and in the Playwright smoke suite with our setup. | ADR 0009 | Design-foundation step | Not yet | Run axe in the Playwright suite only, plus the manual keyboard and screen-reader pass. |
+| 32 | The `/design` route can be excluded from the production build by build configuration (not by a test branch), and a check can prove it is absent. | ADR 0009, ADR 0008 | Design-foundation step | Not yet | A separate entry point or build flag for the design page; a CI check on the build output. |
 
 Also unverified: none of the Mermaid diagrams has been reviewed visually. They are checked only to parse and render without errors.
 

@@ -1,0 +1,23 @@
+flowchart TD
+    Q{"How is the UI styled and<br/>made accessible?"}
+    Q --> S["Styling method"]
+    Q --> P["Accessible primitives"]
+    Q --> M["Dark mode"]
+
+    S --> SA["A. Tailwind with restricted semantic tokens"]
+    S --> SO["B. CSS Modules + custom properties<br/>C. Full component library"]
+    P --> PA["A. React Aria Components,<br/>only where accessibility is hard"]
+    P --> PO["B. Radix UI Primitives<br/>C. Build our own"]
+    M --> MA["A. Light only, dark-ready tokens"]
+    M --> MO["B. Light + dark by system setting<br/>C. Light + dark with a toggle"]
+
+    SA ==>|"chosen (ADR 0009)"| RS["Default palette and arbitrary values blocked<br/>seven semantic tokens in two layers, 4px base with 8px rhythm<br/>weights 400 and 500 (600 for headings), 1px borders, visible focus rings"]
+    PA ==>|"chosen"| RP["Dialog, menu, select, tabs, tooltip, toast from React Aria<br/>button, badge, card, table are our own"]
+    MA ==>|"chosen"| RM["Every color goes through semantic tokens<br/>lint blocks hard-coded colors"]
+
+    SO -.->|"revisit if"| TS["B: the design system is the showcase or token discipline cannot be held<br/>C: internal tools where speed beats identity"]
+    PO -.->|"fallback"| TP["B: if React Aria fails verification, after checking maintenance<br/>C: not for hard components"]
+    MO -.->|"listed stretch"| TM["Dark mapping, contrast re-checks, hairline retuning"]
+
+    classDef chosen stroke-width:3px
+    class SA,PA,MA chosen
