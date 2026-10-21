@@ -1,0 +1,218 @@
+# ADR 0009: UI styling approach
+
+- **Status:** Accepted
+- **Date:** 2026-10-21
+
+## Context
+
+This ADR decides how the interface is styled and how its hard-to-get-right components are made accessible. The visual direction is **Apple-like**: restraint, spacing, clear hierarchy, thin hairline borders, clean typography, and accessible. `docs/design-principles.md` is created in the design-foundation step; this ADR sets the constraints that document must follow (`CLAUDE.md` rule 11).
+
+Constraints from earlier ADRs:
+
+- **ADR 0007:** React, Vite and TypeScript with TanStack Query; the router is chosen in the design-foundation step; `apps/web` imports only `packages/shared`, so tokens and components live inside `apps/web` (no UI package).
+- **ADR 0004:** the UI uses permissions for display only; the server decides.
+- **ADR 0008:** integration-first tests with a small Playwright smoke suite; unit tests are for pure logic; test seams are injected, with no test branches in application code.
+
+Everyday analogy: fitting out a shop interior. **Design tokens** are the paint swatches and fabric samples: a small fixed palette everything is chosen from. **The styling method** is how the painters apply them. **Accessible primitives** are the building-code parts you should not improvise: door widths, ramps, fire exits. Dialogs, menus and comboboxes have keyboard and screen-reader behavior that is very easy to get wrong.
+
+"Apple-like" here means Apple's *principles* (restraint, spacing, hierarchy, hairlines), not Apple's assets. The SF fonts and SF Symbols cannot be shipped on the web under Apple's licence. The font stack below refers to SF by name only, so it is used where the device already has it, and no SF file is ever bundled.
+
+## Options
+
+### Styling method
+
+**A: Tailwind CSS with restricted semantic tokens.**
+- Pros: fast and consistent, small output, very widely recognized.
+- Cons: easy to drift from Apple-like restraint with arbitrary values; class-name soup in JSX; its configuration style has changed between major versions.
+
+**B: CSS Modules + CSS custom properties.**
+- Pros: best control over hairlines and typography; no lock-in; shows real CSS skill; the design system sits in one reviewable place.
+- Cons: more handwritten CSS; slower to build.
+
+**C: A full component library (MUI, Mantine, Chakra), restyled.**
+- Pros: fastest start; accessibility built in.
+- Cons: the Apple-like look needs heavy overriding; generic result; largest bundle and lock-in.
+
+### Accessible primitives
+
+**A: React Aria Components.** Strongest accessibility track record; unstyled; larger API. **B: Radix UI Primitives.** Simpler and better known (the base of shadcn), but I have seen unverified talk of slowed maintenance. **C: Build our own.** Full control, but dialogs, menus and comboboxes are hard to make accessible.
+
+### Dark mode
+
+**A: Light only, tokens dark-ready. B: Light and dark following the system setting. C: Light and dark with a manual toggle.**
+
+## Decision
+
+**Tailwind with restricted semantic tokens (A), React Aria Components only where accessibility is hard (A), and light only for the core scope with dark mode as a listed stretch (A).**
+
+- **Recommendation at the time:** A, A, A.
+- **Strongest argument against Tailwind:** Apple-style restraint is a discipline problem, and utility classes make drift easy. One arbitrary value or off-palette colour and the look decays. The rules would live in configuration and lint rather than in structure. CSS Modules plus a token file puts the whole design system in one reviewable place.
+- **Strongest argument against React Aria:** a larger API and steeper learning curve than Radix, and fewer ready-made examples because the shadcn ecosystem is built on Radix. Radix is simpler and better known in interviews.
+- **Strongest argument against light-only:** dark mode is a visible Apple trait, and retrofitting it means re-checking every contrast pair including the hairlines.
+- **Why we accepted these risks:** the UI must not consume the effort that belongs to tenancy, auth and billing; the restrictions below turn the discipline problem into build and lint failures; React Aria covers exactly the components where accessibility mistakes are costly; and semantic tokens make dark mode a bounded later step.
+
+### Rules: styling
+
+1. **Tailwind's default palette and arbitrary values are disabled or linted**, so only the semantic tokens are usable: **surface, text, muted, hairline border, control-border, accent, danger** (seven).
+2. **Tokens have two layers only: primitive, then semantic.** There is no component-level token layer and no full design system.
+3. **Font stack: `-apple-system, BlinkMacSystemFont, "SF Pro Text"`, with self-hosted Inter as the fallback.** SF is referenced by name only. **No SF font file may ship** (confirmed); a build-output check enforces it. Inter (an open licence) is shipped for devices without SF.
+4. **Borders are 1px.** The `hairline border` token is a low-contrast hairline used for decoration only (cards, dividers, table rules). Interactive controls use `control-border` (rule 12 below).
+5. **Text weights are 400 and 500; 600 is allowed for headings only.**
+6. **Spacing uses a 4px base with an 8px default rhythm.**
+7. **Focus rings are visible** on every interactive element.
+8. **WCAG AA contrast is checked for every semantic pair, in three classes:** *decorative* (no minimum), *UI component or focus indicator* (3:1) and *text* (4.5:1). Every pair must be classified.
+9. **`prefers-reduced-motion` is respected.**
+10. **A dev-only `/design` page shows the tokens and the base components.** It is excluded from the production build.
+11. **Every color goes through semantic tokens, and lint blocks hard-coded colors.**
+
+### Rules: components
+
+12. **React Aria Components is used only where accessibility is hard:** dialog, menu, select, tabs, tooltip and toast.
+13. **Simple components are our own:** button, badge, card and table. They must still use the right native elements (a real `<button>`, real table semantics), keep visible focus, and never rely on color alone to carry meaning.
+14. **Verification spike at the design-foundation step, before any screens.** A short spike builds a Dialog, a Select and a Menu with React Aria and Tailwind and checks keyboard and focus behavior. It verifies the current API, the Tailwind integration and the maintenance status of React Aria Components (assumption 27), and Tailwind's token restriction (assumption 28). If it fails, **Radix is the fallback**, after its own maintenance status is checked.
+15. **Why not Radix:** it is simpler and better known, but its maintenance status is unverified, and React Aria's accessibility track record is stronger as far as I know. It stays as the fallback.
+16. **Why not build our own for the hard components:** dialog focus management, menu keyboard navigation, select and combobox semantics, tooltips and toast live regions are exactly where homemade components fail users, which would contradict the accessibility goal. Simple components do not carry that risk, so they stay ours.
+
+### Rules: dark mode
+
+17. **Light only for the core scope.** Every color goes through semantic tokens so a dark mapping can be added later (rule 11 keeps hard-coded colors out).
+18. **Dark mode is a listed stretch item.** It would involve: a second value set for each semantic token (under a class or `prefers-color-scheme`), contrast re-checks for every pair in the dark set, hairline retuning (hairlines behave differently on dark surfaces), a review of shadows and images, a toggle and its persistence if manual, and axe and Playwright runs in both themes.
+
+### The hairline versus accessibility tension (decided)
+
+Pale hairlines usually fail the WCAG 2.2 non-text contrast requirement (3:1) when they are the only thing marking a control's edge, for example an input. The decision:
+
+- **The `hairline border` token is decorative only** (cards, dividers, table rules). It has no contrast minimum.
+- **A seventh semantic token, `control-border`, marks interactive control boundaries** (inputs, selects, outline buttons). It is tuned to meet 3:1 against its surface and **no more**, so it stays as close to the Apple-like restraint as accessibility allows.
+- **The contrast test classifies every semantic pair** as *decorative* (no minimum), *UI component or focus indicator* (3:1) or *text* (4.5:1), and fails on an unclassified pair.
+
+12. **Interactive control boundaries use `control-border`.** Using the hairline token on an interactive control is a defect.
+
+### When B or C would be the right call instead
+
+- **B (CSS Modules + custom properties):** the design system itself is meant to be the showcase; markup readability matters more than speed; or Tailwind's token restriction cannot be held by config and lint (assumption 28 in the brief fails). Cost of switching: component class names are rewritten one by one, while the CSS-variable tokens carry over unchanged, which keeps the move bounded.
+- **C (full component library):** internal tools where speed matters more than a distinct identity; a small team without design skills; or many complex components (data grids, date pickers) needed quickly. Cost of switching: the Apple-like identity is largely given up.
+
+### Confirmed defaults
+
+- **Mechanical accessibility checks:** a unit test over the semantic token pairs (pure logic, fits ADR 0008), plus automated axe checks in component tests and the Playwright smoke suite (tooling to verify), and a **manual screen-reader pass at the polish phase** on the core flows.
+- **One open-licence icon set**, chosen in the design-foundation step. No Storybook.
+- **Permission-gated controls:** a control is **hidden** when the role can never use it, and **disabled with a reason** when it is only temporarily unavailable (for example a plan limit, with an upgrade prompt). This is written into `docs/design-principles.md`. The server remains the source of truth (ADR 0004).
+- **The Apple look is checked on an Apple device at the polish phase.**
+
+## Consequences
+
+**Easier**
+- A consistent, restrained look enforced by build and lint, not by memory.
+- Hard accessibility behavior comes from a library built for it; simple components stay light and readable.
+- Dark mode, or a move to CSS Modules, is bounded work because everything flows from tokens.
+
+**Harder**
+- Tailwind's token restriction depends on tooling whose availability I have not verified; if it cannot be held, B is the fallback.
+- The 4px base, weights 400 and 500 (600 for headings only) leave little room: dense tables and strong hierarchy must be solved mostly with size, colour and spacing.
+- Two kinds of component (React Aria and our own) must feel like one family.
+
+**Known gaps (named, not hidden)**
+- **The upgrade prompt must respect permissions.** Billing is owner-only (ADR 0004), so a member who hits a plan limit sees the reason and a prompt to ask an owner, not an upgrade button. This is for the design principles to specify.
+- **Maintenance status** of React Aria Components, Tailwind's current configuration approach and Radix (the fallback) is unverified until the design-foundation spike.
+- **"Apple-like" is subjective.** The design principles must turn it into rules a reviewer can check.
+- **No visual regression testing.** Contrast and structure are tested; appearance is reviewed by eye.
+- **Accessibility automation catches only part of the problem.** The manual keyboard and screen-reader pass is part of the plan, not optional.
+- **Inter self-hosting** has a loading cost and a flash-of-fallback risk on non-Apple devices; the loading strategy is decided at implementation.
+- **No full design system** (by choice): consistency across a growing UI rests on tokens and review.
+- **Windows reality:** you will see the Inter fallback on your own machine, not SF, so the Apple look is checked on an Apple device at the polish phase (confirmed).
+
+**Required tests** (`CLAUDE.md` rule 6 and ADR 0008)
+- **Contrast:** a unit test computes the contrast ratio for every semantic pair against its class (text 4.5:1, UI components and focus indicators 3:1, decorative no minimum) and fails on an unclassified pair. It covers `control-border` against its surface (at least 3:1) and classifies `hairline border` as decorative.
+- **Control borders:** a component test or lint check fails if an interactive control uses the hairline token instead of `control-border`.
+- **Permission-gated display (ADR 0008 component tests):** a control is hidden for a role that can never use it, disabled with a visible reason when temporarily unavailable, and the upgrade prompt appears only for a role with the billing permission.
+- **Token discipline:** a violating fixture with a hard-coded color (hex, rgb, hsl or named, in CSS, inline styles and Tailwind arbitrary values) fails lint; a fixture using a default Tailwind palette class fails the build or lint (meta-tests, ADR 0008).
+- **Accessibility checks:** axe finds no violations at the chosen standard on the `/design` page and the core pages (tooling to verify).
+- **Keyboard:** our compositions of dialog, menu, select, tabs, tooltip and toast are keyboard operable, trap and restore focus correctly, and announce toasts.
+- **Own components:** the button is a real button, the table has table semantics, a badge carries a text label (never color alone), and every interactive own component shows a visible focus indicator.
+- **Reduced motion:** with `prefers-reduced-motion`, motion is removed or reduced.
+- **`/design` page:** the production build does not contain the route.
+- **Fonts:** no SF font files are present in the build output; Inter is self-hosted.
+
+## Diagram
+
+Decision flow (source: [docs/diagrams/0009-styling-decision.mmd](../diagrams/0009-styling-decision.mmd)):
+
+```mermaid
+flowchart TD
+    Q{"How is the UI styled and<br/>made accessible?"}
+    Q --> S["Styling method"]
+    Q --> P["Accessible primitives"]
+    Q --> M["Dark mode"]
+
+    S --> SA["A. Tailwind with restricted semantic tokens"]
+    S --> SO["B. CSS Modules + custom properties<br/>C. Full component library"]
+    P --> PA["A. React Aria Components,<br/>only where accessibility is hard"]
+    P --> PO["B. Radix UI Primitives<br/>C. Build our own"]
+    M --> MA["A. Light only, dark-ready tokens"]
+    M --> MO["B. Light + dark by system setting<br/>C. Light + dark with a toggle"]
+
+    SA ==>|"chosen (ADR 0009)"| RS["Default palette and arbitrary values blocked<br/>seven semantic tokens in two layers, 4px base with 8px rhythm<br/>weights 400 and 500 (600 for headings), 1px borders, visible focus rings"]
+    PA ==>|"chosen"| RP["Dialog, menu, select, tabs, tooltip, toast from React Aria<br/>button, badge, card, table are our own"]
+    MA ==>|"chosen"| RM["Every color goes through semantic tokens<br/>lint blocks hard-coded colors"]
+
+    SO -.->|"revisit if"| TS["B: the design system is the showcase or token discipline cannot be held<br/>C: internal tools where speed beats identity"]
+    PO -.->|"fallback"| TP["B: if React Aria fails verification, after checking maintenance<br/>C: not for hard components"]
+    MO -.->|"listed stretch"| TM["Dark mapping, contrast re-checks, hairline retuning"]
+
+    classDef chosen stroke-width:3px
+    class SA,PA,MA chosen
+```
+
+Token layers and the checks around them (source: [docs/diagrams/0009-token-layers.mmd](../diagrams/0009-token-layers.mmd)). There is deliberately no component-level token layer.
+
+```mermaid
+flowchart TD
+    prim["Primitive tokens<br/>raw values: palette steps, 4px base spacing with 8px rhythm,<br/>type sizes, weights 400 and 500 (600 for headings), radius"]
+    sem["Semantic tokens<br/>surface, text, muted, hairline border (decorative),<br/>control-border, accent, danger"]
+    tw["Tailwind theme<br/>default palette off, arbitrary values blocked"]
+    comp["Components<br/>React Aria for the hard ones, our own for the simple ones"]
+    app["Pages in apps/web"]
+    design["Dev-only /design page<br/>shows the tokens and base components"]
+    test["Contrast test over every semantic pair<br/>text 4.5:1, controls and focus 3:1, decorative no minimum"]
+    lint["Lint blocks hard-coded colors"]
+    dark["Stretch: dark mapping<br/>a second value set for the semantic tokens"]
+
+    prim --> sem --> tw --> comp --> app
+    comp --> design
+    sem --> test
+    lint -.-> comp
+    lint -.-> app
+    dark -.-> sem
+```
+
+Who builds which component (source: [docs/diagrams/0009-component-ownership.mmd](../diagrams/0009-component-ownership.mmd)):
+
+```mermaid
+flowchart LR
+    subgraph RA["React Aria Components, where accessibility is hard"]
+        d["Dialog"]
+        m["Menu"]
+        s["Select"]
+        t["Tabs"]
+        tt["Tooltip"]
+        to["Toast"]
+    end
+    subgraph own["Our own components, simple semantics"]
+        b["Button"]
+        bd["Badge"]
+        c["Card"]
+        tb["Table"]
+    end
+    RA --> styled["Styled with Tailwind and the semantic tokens"]
+    own --> styled
+    RA -.->|"fallback if verification fails"| radix["Radix UI, after checking its maintenance status"]
+```
+
+This ADR defines no data model and no request flow, so it has no ER or sequence diagram.
+
+## How I'd explain this in an interview
+
+"The styling is Tailwind, but locked down: the default palette and arbitrary values are disabled or linted, so the only colours available are seven semantic tokens, surface, text, muted, hairline, control-border, accent and danger, built in two layers, primitive then semantic. That keeps the Apple-like restraint a build rule instead of a habit. For accessibility I use React Aria Components only for the components where it's genuinely hard, dialogs, menus, selects, tabs, tooltips and toasts, and write the simple ones myself with real button and table elements. Every semantic colour pair is contrast-checked in a unit test, and I had to face a real tension: pale hairline borders look right but fail the 3:1 contrast requirement for control boundaries, so hairlines are decorative only and controls use a separate control-border token tuned to exactly 3:1. Dark mode is deliberately out of the core scope, but because everything goes through semantic tokens it's a bounded step later. The honest weaknesses are that Tailwind's discipline depends on tooling I verify in a spike before building any screens, and that I develop on Windows, so I check the SF look on an Apple device at the polish phase."
+
+**Περίληψη:** Επιλέξαμε Tailwind με απενεργοποιημένη την προεπιλεγμένη παλέτα και τα arbitrary values, επτά σημασιολογικά tokens (συμπεριλαμβανομένου του control-border) σε δύο επίπεδα, React Aria Components μόνο για τα δύσκολα προσβάσιμα στοιχεία (dialog, menu, select, tabs, tooltip, toast) και δικά μας απλά components. Στόχος είναι WCAG AA με έλεγχο αντίθεσης για κάθε ζεύγος tokens, ενώ το dark mode μένει stretch με ήδη έτοιμα tokens. Η βασική ένταση είναι ότι τα αχνά hairline περιγράμματα αποτυγχάνουν στην αντίθεση 3:1 για τα πεδία, γι' αυτό είναι διακοσμητικά μόνο και τα πεδία χρησιμοποιούν το token control-border, ρυθμισμένο ακριβώς στο 3:1. Η συντήρηση του React Aria και οι δυνατότητες lint του Tailwind θα επαληθευτούν σε spike πριν από οποιαδήποτε οθόνη.

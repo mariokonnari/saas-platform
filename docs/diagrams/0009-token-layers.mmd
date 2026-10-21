@@ -1,0 +1,17 @@
+flowchart TD
+    prim["Primitive tokens<br/>raw values: palette steps, 4px base spacing with 8px rhythm,<br/>type sizes, weights 400 and 500 (600 for headings), radius"]
+    sem["Semantic tokens<br/>surface, text, muted, hairline border (decorative),<br/>control-border, accent, danger"]
+    tw["Tailwind theme<br/>default palette off, arbitrary values blocked"]
+    comp["Components<br/>React Aria for the hard ones, our own for the simple ones"]
+    app["Pages in apps/web"]
+    design["Dev-only /design page<br/>shows the tokens and base components"]
+    test["Contrast test over every semantic pair<br/>text 4.5:1, controls and focus 3:1, decorative no minimum"]
+    lint["Lint blocks hard-coded colors"]
+    dark["Stretch: dark mapping<br/>a second value set for the semantic tokens"]
+
+    prim --> sem --> tw --> comp --> app
+    comp --> design
+    sem --> test
+    lint -.-> comp
+    lint -.-> app
+    dark -.-> sem
