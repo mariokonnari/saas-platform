@@ -1,7 +1,7 @@
 flowchart LR
     subgraph P1["1. Foundation"]
         direction TB
-        A1["(a) Documentation<br/>verification pass"] --> A2["(b) Scaffold<br/>b1 tooling, b2 CI and guardrails,<br/>b3 test harness and roles"] --> A3["(c) Runnable spike<br/>Drizzle + pg-boss in one transaction,<br/>composite FK, CHECK, advisory lock"] --> A4["(d) Design foundation<br/>React Aria spike first"]
+        A1["(a) Documentation<br/>verification pass<br/>DONE"] --> A2["(b) Scaffold, DONE<br/>b1 skeleton, b2 services and env,<br/>b3 lint and guard, b4 shells,<br/>b5 CI, b6 README"] --> A3["(c) Runnable spike<br/>Drizzle + pg-boss in one transaction,<br/>composite FK, CHECK, advisory lock,<br/>Fastify route spikes, raw-SQL ban"] --> A3b["(c2) Test harness and roles<br/>migration and runtime roles,<br/>template database, per-file databases,<br/>cleanup, parallelism cap"] --> A4["(d) Design foundation<br/>React Aria spike first"]
     end
     subgraph P2["2. Identity"]
         direction TB
@@ -19,3 +19,5 @@ flowchart LR
     S[/"Optional stretch items<br/>(see the stretch list)"/]:::stretch -.-> P2
     S -.-> P3
     classDef stretch stroke-dasharray: 5 5
+    classDef done fill:#d1fae5,stroke:#047857,color:#1f2937
+    class A1,A2 done

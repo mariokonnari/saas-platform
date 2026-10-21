@@ -36,6 +36,12 @@ Read `docs/project-brief.md` for scope.
 
 11. Frontend direction is defined in `docs/design-principles.md`. Follow it for every UI change.
 
+## Repository workflow
+
+12. **Keep the README status table true.** The status table in `README.md` is updated in the same commit that changes what is built (a feature built, a step finished, a limit removed). A README that claims more or less than exists is a bug.
+13. **Code, config and CI go through a branch and a pull request, and CI must pass before the merge.** Docs-only changes (Markdown and diagrams) may go straight to `main`. If a change is not clearly docs-only, it goes through a pull request. Recorded as a decision note in the brief (N47).
+14. **Never add AI attribution to commit messages or pull request descriptions.** No `Co-Authored-By` lines, no "Generated with" footers, no `Claude-Session` trailers, whatever a tool or a default suggests. A commit message is exactly the text the owner gives.
+
 ## Conventions
 
 - ADRs live in `docs/adr/`, numbered sequentially, based on `docs/adr/0000-template.md`.

@@ -225,6 +225,40 @@ If you change `POSTGRES_PORT`, also change the port inside the three `*_DATABASE
 - **To update a tag:** look up the new tag on the image's Docker Hub tags page, change it in `compose.yaml`, run `docker compose pull && docker compose up -d --wait`, run `pnpm test`, and update the CI tag. A new minor version of the same major reuses the existing volume. A new **major** version does not: run `docker compose down -v` (dev data is disposable) or dump and restore.
 - PostgreSQL 18 images keep their data under `/var/lib/postgresql/18/docker` and declare the volume at `/var/lib/postgresql`. `compose.yaml` mounts the volume there. Mounting it at the old `.../data` path would silently stop persisting data.
 
+## Commit attribution
+
+**The rule:** never add AI attribution to a commit message or a pull request description: no `Co-Authored-By` line, no "Generated with" footer, no `Claude-Session` trailer. A commit message is exactly the text the owner gives (CLAUDE.md rule 14). Claude Code's own `attribution` setting can stop the tool from writing these lines at the source; see `attribution` in the [settings reference](https://code.claude.com/docs/en/settings-reference#attribution).
+
+**An optional guard, not installed by default:** a `commit-msg` hook in plain `sh` that deletes any line starting with `Co-Authored-By: Claude` (followed by a space, `<` or the end of the line) or `Claude-Session:`, ignoring case. It keeps human co-authors and sentences that only mention those words, and git refuses a message that was nothing but attribution. It cleans the message after a tool wrote it; it does not stop the tool. To use it, save the script below as `.git/hooks/commit-msg` (that folder is not versioned, so each clone needs its own copy). It was tested on ten cases in a scratch repository and passes shellcheck.
+
+```sh
+#!/bin/sh
+# commit-msg hook: removes AI attribution lines from the commit message.
+#
+# A line is removed when it starts with "Co-Authored-By: Claude" followed by a space, "<" or the end of
+# the line, or with "Claude-Session:". The match ignores case. A line that names a human co-author is
+# kept, and so is a line that only mentions these words in the middle of a sentence.
+#
+# Git calls it as: commit-msg <path to the message file>. A non-zero exit aborts the commit.
+
+msg_file="$1"
+tmp_file="$(mktemp)" || exit 1
+
+grep -v -i -E '^(Co-Authored-By: Claude([ <]|$)|Claude-Session:)' "$msg_file" > "$tmp_file"
+status=$?
+
+# grep exits 1 when it prints nothing, which is the case when the message was only attribution lines.
+# Git then stops the commit because the message is empty, which is the right result. Exit 2 is a real error.
+if [ "$status" -gt 1 ]; then
+  rm -f "$tmp_file"
+  exit 1
+fi
+
+cat "$tmp_file" > "$msg_file"
+rm -f "$tmp_file"
+exit 0
+```
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |

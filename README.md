@@ -1,0 +1,106 @@
+# SaaS platform
+
+[![CI](https://github.com/mariokonnari/saas-platform/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mariokonnari/saas-platform/actions/workflows/ci.yml)
+
+A multi-tenant B2B SaaS, built as a **portfolio project to prepare for interviews**. The product domain is deliberately secondary (organizations own "projects"). The purpose is to practise, and to be able to explain, how the hard parts of a SaaS are handled: tenant isolation, access control, authentication, billing and reliability. It is a one-person learning project, not a product. It has no users and is not deployed.
+
+**Current stage: scaffold. No product feature exists yet.** What exists is the foundation: decisions, tooling, local services, guardrails, CI, and thin shells of the API, worker, ops tool and web app.
+
+> Built with Claude Code, an AI coding assistant. I made the architectural decisions (each recorded as an ADR with the options considered), and I reviewed and approved every change before it was committed.
+
+## Status
+
+| Area | Status | What exists, or what is planned |
+|---|---|---|
+| Decisions | Built | 11 ADRs (tenancy, data model, auth, RBAC, jobs, Stripe, stack, testing, styling, audit log, organization selection), a project brief, and a check of the official documentation behind the blocking assumptions |
+| Workspace and toolchain | Built | pnpm workspaces (4 apps, 2 packages, a tools workspace), Node 24.22.0, pnpm 12.14.0, strict TypeScript |
+| Local services | Built | PostgreSQL 18.6 and Mailpit in Docker Compose; typed environment loading per app |
+| Lint and test guardrails | Built | Import-boundary rules proven by fixtures that must fail; a two-layer skipped-test guard; Vitest in every workspace |
+| API, worker, ops, web shells | Built | Fastify `GET /health` only, redacting logger, generic error handler, graceful shutdown; worker and ops entry points that do nothing yet; a React placeholder page behind a dev proxy |
+| CI | Built | GitHub Actions: `check`, `guard` and `signals` jobs, actions pinned to commits |
+| Runnable spike (Drizzle, pg-boss, route registry) | Planned | Next. It decides whether the chosen ORM and job queue work together |
+| Test harness and database roles | Planned | Real PostgreSQL in tests, least-privilege roles |
+| Design foundation | Planned | Tokens, base components, design principles |
+| Tenant data layer (users, organizations, memberships, projects) | Planned | The first tables and the cross-tenant leak tests |
+| Auth, background jobs, email | Planned | Sessions, password reset, rate limiting |
+| Audit log, authorization, organizations and invites | Planned | |
+| Stripe, usage limits, security hardening, deployment | Planned | |
+
+*This table is updated in the same commit that changes what is built.*
+
+## Run it locally (Windows)
+
+You need **Node 24.22.0**, **pnpm 12.14.0** (pnpm refuses an older Node) and **Docker Desktop** running. In PowerShell, from the repository root:
+
+```powershell
+Copy-Item .env.example .env       # local settings, git-ignored, fake values
+pnpm install
+docker compose up -d --wait       # PostgreSQL and Mailpit; nothing uses the database yet
+pnpm dev                          # then open http://127.0.0.1:5180
+```
+
+Use `127.0.0.1`, not `localhost`. The page shows `API status: ok` when the API answers through the dev proxy. Ports, environment variables, troubleshooting and stopping everything are in [docs/local-development.md](docs/local-development.md).
+
+## Tests and CI
+
+```powershell
+pnpm lint        # ESLint (boundary rules, no skipped tests) and the Prettier check
+pnpm typecheck
+pnpm test        # Vitest in every workspace
+pnpm guard       # after pnpm test: fails if a protected test was skipped
+pnpm build
+```
+
+- Unit and in-process tests cover the shells. Meta-tests prove that each lint rule and the skipped-test guard **fail** on deliberately violating fixtures. **No test uses the database yet**; ADR 0008 plans integration tests against a real PostgreSQL.
+- CI (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests. `check` runs lint, typecheck, build and tests next to a PostgreSQL 18 service; `guard` is the skipped-test guard as its own job; `signals` sends a real SIGTERM to the compiled API and worker and needs Linux. Every action is pinned to a commit. A Playwright job is planned and deliberately absent.
+- Whether a red job blocks a merge is a GitHub repository setting, not something in this code.
+
+## Architecture
+
+The decisions are the architecture: see the **[ADR index](docs/project-brief.md#adr-index)** and the [project brief](docs/project-brief.md), which also holds the build order, the exceptions register and the assumptions still to be proven. Each ADR has a Mermaid diagram in [docs/diagrams](docs/diagrams). The code is a pnpm monorepo; red arrows are imports the lint rules forbid.
+
+```mermaid
+flowchart LR
+    %% Solid arrows: a package.json dependency and a tsc project reference (build order for tsc -b).
+    %% Dotted red arrows: forbidden. b1 enforces them by leaving the dependency out (pnpm strict
+    %% resolution, assumption 18); b3 adds the lint rules and the violating fixtures. Nothing imports
+    %% tools (also forbidden from db, ops and shared, not drawn); it imports nothing from the others.
+    web["apps/web<br/>React + Vite"]
+    api["apps/api<br/>Fastify"]
+    worker["apps/worker<br/>pg-boss handlers"]
+    ops["apps/ops<br/>migrate, partitions, erasure"]
+    shared["packages/shared<br/>Zod schemas and types"]
+    db["packages/db<br/>scoped data layer, the only driver import"]
+    tools["tools<br/>lint meta-tests, skipped-test guard<br/>(no product code)"]
+
+    web --> shared
+    api --> shared
+    api --> db
+    worker --> shared
+    worker --> db
+    ops --> shared
+    ops --> db
+    db --> shared
+
+    web -.->|"forbidden"| db
+    web -.->|"forbidden"| ops
+    api -.->|"forbidden"| ops
+    worker -.->|"forbidden"| ops
+    web -.->|"forbidden"| tools
+    api -.->|"forbidden"| tools
+    worker -.->|"forbidden"| tools
+
+    linkStyle 8,9,10,11,12,13,14 stroke:#d33,stroke-width:2px
+```
+
+Today `packages/db` is empty and `apps/worker` has no queue, so the diagram shows the intended shape and the rules, not finished features.
+
+## Known limits, and what this project does not claim
+
+- **Not built, only designed:** tenant isolation, roles and permissions, authentication, jobs, billing, the audit log. They exist as ADRs and tests-to-be-written, not as working code.
+- **JWT access tokens with refresh-token rotation are not built.** Server-side sessions were chosen instead ([ADR 0003](docs/adr/0003-auth-sessions-vs-jwt.md)), and the JWT design is explained there and not implemented.
+- **Stripe will run in test mode only.** No real payments will ever be processed. Nothing about Stripe is built yet.
+- **No deployment exists.** There is no hosting, no domain and no production configuration.
+- **The database roles do not exist yet.** The three database URLs in `.env.example` point at one development user, so nothing proves least privilege today.
+- **The first guards are partial.** The worker's logger does not redact, shutdown code is duplicated between the API and the worker, and the only protected test suite is a stand-in. The brief lists each gap and where it will be closed.
+- **Many technical claims are still unproven.** The brief's assumption table says which were checked in documentation, which were run, and which are open.
