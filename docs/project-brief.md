@@ -115,7 +115,8 @@ Source: [docs/diagrams/build-order.mmd](diagrams/build-order.mmd). Keep the two 
 - **Custom domain (ADR 0003).** The frontend and API must be same-site: a shared registrable domain (for example `app.example.com` and `api.example.com`), or one origin behind a reverse proxy. Two different shared public-suffix hosts, such as a frontend on `*.vercel.app` and an API on `*.onrender.com`, will not work.
 - **Long-lived worker (ADR 0005).** A worker process that stays running (or scheduled invocations) is required, so serverless-only hosting does not fit.
 - **Public HTTPS webhook endpoint (ADR 0006).** Stripe must be able to reach the deployed API over HTTPS. In development, deliveries are forwarded locally (tool chosen at implementation).
-- **PostgreSQL.** The database is PostgreSQL. How pg-boss's own schema is migrated, and with what database permissions, is settled in ADR 0007.
+- **PostgreSQL.** The database is PostgreSQL, with two roles: a migration role that can change the schema and a runtime role with data access only. pg-boss's own schema is migrated by a separate pipeline command under the migration role (confirmed in ADR 0007).
+- **Same-site deployment approach (ADR 0007, final phase).** Either a shared registrable domain with subdomains (`app.` and `api.`) or one origin behind a reverse proxy. The code works under both.
 
 ## ADR index
 
@@ -129,7 +130,7 @@ The order is fixed. Options are always presented first and the owner chooses (se
 | 0004 | [RBAC model](adr/0004-rbac-model.md) | Accepted |
 | 0005 | [Background jobs](adr/0005-background-jobs.md) | Accepted |
 | 0006 | [Stripe source of truth and webhook strategy](adr/0006-stripe-source-of-truth-and-webhooks.md) | Accepted |
-| 0007 | Repo structure and frontend setup (incl. ORM / query layer) | Proposed |
+| 0007 | [Repo structure, stack and data access](adr/0007-repo-structure-and-stack.md) | Accepted |
 | 0008 | Testing strategy | Proposed |
 | 0009 | UI styling approach | Proposed |
 | 0010 | Audit log design | Proposed |
@@ -157,13 +158,20 @@ Constraints from accepted ADRs on upcoming ones:
   - **ADR 0007 / 0008:** the framework must let CI enumerate the route table (every route declares a policy), and a lint rule must ban role-name checks outside the authorization module.
   - **Teams phase:** the authorization foundation ships right after the audit foundation and before orgs and invites. The owner approves the permission matrix at that step. Confirmed defaults to approve there: billing owner-only; admins manage only members and viewers; role changes are audit events. List and bulk endpoints use `:any` permissions only.
   - **Projects schema:** `created_by_user_id` (see Demo domain).
+- **ADR 0007 (accepted):** TypeScript on Node with pnpm workspaces (no Turborepo yet); `apps/web` (React + Vite), `apps/api` (Fastify), `apps/worker`, `packages/shared` (Zod schemas and types), `packages/db` (scoped data layer, the only driver and ORM import); Drizzle with reviewed SQL migrations. It places constraints on later work:
+  - **Jobs spike (gate for Drizzle):** if pg-boss cannot share the ORM's transaction, work stops and a superseding ADR picks the fallback.
+  - **Scaffold phase (CI):** lint boundary rules (only `packages/db` imports the driver; `apps/web` may not import `packages/db`), a raw-SQL ban, a role-name ban, a route-policy enumeration test, the classification test, a from-scratch migration check, and least-privilege roles (a migration role and a runtime role without DDL). Violating fixtures prove each rule fails CI.
+  - **pg-boss schema migration (confirmed in ADR 0007):** a separate pipeline command under the migration role, before the new version starts, outside the ORM history. The runtime role has data access only, and pg-boss is configured not to migrate itself (assumption 17, with a fallback).
+  - **ADR 0008 (testing):** tests run against a real PostgreSQL.
+  - **ADR 0009 (styling):** the frontend baseline is React + Vite + TypeScript (TanStack Query proposed, router chosen in the design-foundation step).
+  - **Final phase:** choose between a shared registrable domain (`app.` and `api.`) and one origin behind a reverse proxy. The code must work under both.
+  - **Shared server-side logic (rule 10):** when the first step needs domain logic shared by the API and the worker (for example the Stripe mirror upsert), it goes in a new package (name decided then, for example `packages/core`) that may import `packages/db` and `packages/shared`. Apps may import it, `apps/web` may not, and `packages/db` stays persistence-only. The package is not created yet.
 - **ADR 0010 scope:** append-only enforcement, what to record and never record, PII / email snapshot minimization, retention. It must be accepted before the audit foundation step at the start of the Teams phase.
 
 The index is append-only: ADRs created in later phases (for example active-org selection) get a new row, and existing rows are never renumbered.
 
 Not covered by any ADR above yet, and where each will be decided:
 
-- Language, framework, runtime: ADR 0007
 - Rate limiting approach and storage: auth phase (its own ADR if the tradeoffs are non-trivial)
 - Email provider: jobs-and-email phase
 - CI: scaffold phase
@@ -177,23 +185,30 @@ Explicit items assigned to phases:
 
 ## Assumptions to verify at implementation
 
-Claims below come from general knowledge, not from checking current documentation or running code. Each one is verified in the step shown, before anything is built on it. If one turns out false, the owning ADR is revisited (or superseded) first.
+Claims below come from general knowledge, not from checking current documentation or running code. Each one is verified in the step shown in **Verify in**, before anything is built on it, and **Verified at step** is filled in when that happens (all are "Not yet" today). An assumption marked **Blocks ...** stops the named decision if it turns out false: work on that decision stops and the owning ADR is revisited or superseded first. The others only weaken a rule, and their fallback applies.
 
-| # | Assumption | Source | Verify in |
-|---|---|---|---|
-| 1 | pg-boss can enqueue on the caller's database connection and transaction, so a rolled-back ORM transaction leaves no job. **The whole of ADR 0005 depends on this.** | ADR 0005 | Jobs spike (right after data and tenancy) |
-| 2 | pg-boss provides retries with exponential backoff, a dead-letter state, recurring (cron) jobs that run once across workers, and de-duplication keys, in its current version. | ADR 0005 | Jobs spike, then the jobs-and-email step |
-| 3 | pg-boss manages its own schema and migrations, and needs particular database permissions (for example creating a schema). It will not appear in the ORM migration history. | ADR 0005 | ADR 0007 (who runs it, with what permissions) |
-| 4 | BullMQ de-duplicates by `jobId` while a job is retained, and the outbox-and-relay pattern behaves as described. Reference material only, not built. | ADR 0005 | Only if Option B is ever revisited |
-| 5 | Stripe delivers events at least once, possibly out of order and with retries on non-2xx responses; re-fetching the current object gives the latest state. | ADR 0006 | Stripe step |
-| 6 | The Stripe SDK verifies webhook signatures from the **raw** request body (with a time tolerance), and the chosen framework can expose that raw body on the webhook route. | ADR 0006 | ADR 0007, then the Stripe step |
-| 7 | Stripe idempotency keys make concurrent customer creation safe for one organization (semantics and window as assumed). | ADR 0006 | Stripe step |
-| 8 | The Stripe API version can be pinned consistently for the SDK and the webhook endpoint. | ADR 0006 | Stripe step |
-| 9 | Customer Portal plan changes produce subscription events handled by the same path, and a fetched Checkout Session exposes the customer and subscription ids needed. | ADR 0006 | Stripe step |
-| 10 | Stripe's dashboard keeps events long enough to debug without storing raw payloads, and local webhook forwarding (for example the Stripe CLI) is available. | ADR 0006 | Stripe step |
-| 11 | `*.vercel.app` and `*.onrender.com` are public-suffix domains, so subdomains of them are separate sites for cookie purposes; `localhost` on different ports counts as same-site; `SameSite=Lax` behaves as assumed. | ADR 0003 | Hosting step, and the auth phase |
-| 12 | PostgreSQL advisory locks (transaction-level or session-level) behave as assumed with the chosen connection pooling, and case-insensitive unique email is achievable (for example `citext` or a unique index on `lower(email)`). | ADR 0006, ADR 0002 | ADR 0007, the data and tenancy step |
-| 13 | argon2id parameters and the chosen library are acceptable defaults. | ADR 0003 | Auth phase |
+| # | Assumption | Source | Verify in | Verified at step | If false, fallback |
+|---|---|---|---|---|---|
+| 1 | **Blocks ADR 0005 and the Drizzle choice in ADR 0007.** pg-boss can enqueue on the caller's database connection and transaction, so a rolled-back ORM transaction leaves no job. | ADR 0005 | Jobs spike (right after data and tenancy) | Not yet | Superseding ADR using the outbox fallback (an outbox table written in the business transaction and relayed into pg-boss), or a different ORM (for example Kysely), or both. |
+| 2 | pg-boss provides retries with exponential backoff, a dead-letter state, recurring (cron) jobs that run once across workers, and de-duplication keys, in its current version. | ADR 0005 | Jobs spike, then the jobs-and-email step | Not yet | Build the missing piece ourselves (for example a single scheduler job guarded by an advisory lock, or a unique-key table for de-duplication), or use Graphile Worker, the other Postgres queue considered. |
+| 3 | pg-boss manages its own schema and migrations, and needs particular database permissions (for example creating a schema). It will not appear in the ORM migration history. | ADR 0005, ADR 0007 | Scaffold and jobs spike | Not yet | Adjust the migration role's rights; see assumption 17 for the confined-role fallback. |
+| 4 | BullMQ de-duplicates by `jobId` while a job is retained, and the outbox-and-relay pattern behaves as described. Reference material only, not built. | ADR 0005 | Only if Option B is ever revisited | Not yet | Correct the ADR text; nothing is built on it. |
+| 5 | **Blocks ADR 0006.** Stripe delivers events at least once, possibly out of order and with retries on non-2xx responses; re-fetching the current object gives the latest state. | ADR 0006 | Stripe step | Not yet | Revisit ADR 0006: add ordering guards (the Option B hybrid for affected objects); the reconciliation job already covers lost events. |
+| 6 | **Blocks the signature rule (rule 1) of ADR 0006.** The Stripe SDK verifies webhook signatures from the **raw** request body (with a time tolerance), and Fastify can expose that raw body on the webhook route. | ADR 0006 | Scaffold (Fastify raw body), then the Stripe step | Not yet | Isolate the webhook route in its own Fastify plugin scope with a raw-body content-type parser; if still impossible, a minimal separate webhook receiver in the same repo, with the same inbox. |
+| 7 | Stripe idempotency keys make concurrent customer creation safe for one organization (semantics and window as assumed). | ADR 0006 | Stripe step | Not yet | Rely on the unique constraint on `stripe_customers.organization_id` plus a per-organization advisory lock around creation; reconcile any duplicate customer. |
+| 8 | The Stripe API version can be pinned consistently for the SDK and the webhook endpoint. | ADR 0006 | Stripe step | Not yet | Pin the SDK version, handle version differences defensively, and test with recorded payloads. |
+| 9 | Customer Portal plan changes produce subscription events handled by the same path, and a fetched Checkout Session exposes the customer and subscription ids needed. | ADR 0006 | Stripe step | Not yet | Adjust the fetch (expanded fields) or handle the extra event types; the re-fetch design is unchanged. |
+| 10 | Stripe's dashboard keeps events long enough to debug without storing raw payloads, and local webhook forwarding (for example the Stripe CLI) is available. | ADR 0006 | Stripe step | Not yet | Revisit the "no raw payload stored" default with a retention limit; use another forwarding tool. |
+| 11 | `*.vercel.app` and `*.onrender.com` are public-suffix domains, so subdomains of them are separate sites for cookie purposes; `localhost` on different ports counts as same-site; `SameSite=Lax` behaves as assumed. | ADR 0003 | Hosting step, and the auth phase | Not yet | Re-evaluate which hosting setups are allowed; the one-origin reverse proxy remains available. |
+| 12 | PostgreSQL advisory locks (transaction-level or session-level) behave as assumed with the chosen connection pooling, and case-insensitive unique email is achievable (for example `citext` or a unique index on `lower(email)`). | ADR 0006, ADR 0002 | The data and tenancy step | Not yet | Serialize with a row lock (`SELECT ... FOR UPDATE`) or a pg-boss singleton key per subscription; for email, a unique index on `lower(email)`. |
+| 13 | argon2id parameters and the chosen library are acceptable defaults. | ADR 0003 | Auth phase | Not yet | Node's built-in scrypt, or bcrypt with a suitable cost. |
+| 14 | **Blocks ADR 0004's route-policy rule and the S1 rationale in ADR 0007.** Fastify's route-registration hook and per-route configuration let CI enumerate every route and its declared policy, and a route without one can be rejected. | ADR 0007, ADR 0004 | Scaffold | Not yet | The Express-style mandatory `defineRoute` helper recorded as the alternative in ADR 0007, with a lint ban on direct route registration. |
+| 15 | Zod integrates with Fastify (a type provider or equivalent) for request and response validation and typed handlers. | ADR 0007 | Scaffold | Not yet | Validate with Zod inside the mandatory route helper, or generate Fastify JSON schemas from Zod. |
+| 16 | **Blocks the Drizzle choice (O1) in ADR 0007.** Drizzle supports composite foreign keys, CHECK constraints, partial indexes, a custom `citext` type, advisory locks via SQL inside the data layer, and hand-editable SQL migrations, and schema and migrations can be checked for drift. | ADR 0007 | The data and tenancy step | Not yet | Write the unsupported parts as hand-written SQL migrations; if the tool cannot support reviewed SQL migrations or drift checks, revisit with Kysely (O3). |
+| 17 | pg-boss can start without applying its own migrations and only verify the schema version, and can be migrated by a separate command. | ADR 0007 | Scaffold and jobs spike | Not yet | Give pg-boss its own database role with schema-changing rights confined to the pg-boss schema, separate from the runtime role for tenant tables, and record the change in ADR 0007. |
+| 18 | pnpm's strict dependency resolution stops an app from importing a dependency it does not declare (the driver), as a second guard behind lint. | ADR 0007 | Scaffold | Not yet | Rely on the lint rule alone. |
+| 19 | **Blocks the enforcement approach in ADR 0001 (rule 7) and ADR 0007 (rule 1).** ESLint (flat config) can express the boundary, raw-SQL and role-name rules, and CI fails on deliberately violating fixtures. | ADR 0007 | Scaffold | Not yet | A dependency-boundary tool (for example dependency-cruiser) or a custom CI script that scans imports, with the same violating fixtures. |
+| 20 | A Vite dev proxy makes the API same-origin in development, and the current Node LTS works with the chosen tools. | ADR 0007 | Scaffold | Not yet | A small local reverse proxy; pin a different supported Node version. |
 
 Also unverified: none of the Mermaid diagrams has been reviewed visually. They are checked only to parse and render without errors.
 

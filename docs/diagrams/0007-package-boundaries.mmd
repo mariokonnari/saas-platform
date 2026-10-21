@@ -1,0 +1,24 @@
+flowchart LR
+    web["apps/web<br/>React + Vite"]
+    api["apps/api<br/>Fastify"]
+    worker["apps/worker<br/>pg-boss handlers"]
+    shared["packages/shared<br/>Zod schemas and types"]
+    db["packages/db<br/>scoped data layer, system context,<br/>migrations, the only driver import"]
+    driver[("Drizzle and the Postgres driver")]
+    pg[("PostgreSQL")]
+
+    web --> shared
+    api --> shared
+    api --> db
+    worker --> shared
+    worker --> db
+    db --> shared
+    db --> driver
+    driver --> pg
+
+    web -.->|"forbidden, lint boundary rule"| db
+    web -.->|"forbidden"| driver
+    api -.->|"forbidden, lint boundary rule"| driver
+    worker -.->|"forbidden, lint boundary rule"| driver
+
+    linkStyle 8,9,10,11 stroke:#d33,stroke-width:2px
