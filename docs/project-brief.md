@@ -22,6 +22,8 @@ A multi-tenant B2B SaaS built as a portfolio project to prepare for interviews. 
 - **Custom roles** (core RBAC uses a fixed role set)
 - **Postgres RLS** as a second layer of tenant isolation (core isolation is org-scoped queries in application code)
 - **Transfer or reassign a removed member's projects** (closes the documented re-join gap from ADR 0004, where a re-joining member regains `own` rights on projects they created)
+- **Audit hash-chain checkpoints** (tamper-evidence against a database owner or hosting provider: periodic hashes over closed ranges and a verification job; core is database-enforced append-only only)
+- **Separate security log** (authentication events such as failed logins, which have no organization and so are outside the audit log; IP address and user agent would go here or in the audit side table with a retention rule)
 - **Dark mode** (a second value set for the semantic tokens, contrast re-checks for every pair, hairline retuning, shadow and image review, a toggle and persistence if manual, and axe and Playwright runs in both themes)
 - **Automated traceability script** (maps each ADR's required-tests list to test names and reports missing ones; core relies on a manual traceability review in the security-hardening phase)
 - **Session list** (user-visible list of their sessions with per-session revoke; core only has "log out everywhere")
@@ -117,8 +119,31 @@ Source: [docs/diagrams/build-order.mmd](diagrams/build-order.mmd). Keep the two 
 - **Custom domain (ADR 0003).** The frontend and API must be same-site: a shared registrable domain (for example `app.example.com` and `api.example.com`), or one origin behind a reverse proxy. Two different shared public-suffix hosts, such as a frontend on `*.vercel.app` and an API on `*.onrender.com`, will not work.
 - **Long-lived worker (ADR 0005).** A worker process that stays running (or scheduled invocations) is required, so serverless-only hosting does not fit.
 - **Public HTTPS webhook endpoint (ADR 0006).** Stripe must be able to reach the deployed API over HTTPS. In development, deliveries are forwarded locally (tool chosen at implementation).
-- **PostgreSQL.** The database is PostgreSQL, with two roles: a migration role that can change the schema and a runtime role with data access only. pg-boss's own schema is migrated by a separate pipeline command under the migration role (confirmed in ADR 0007).
+- **PostgreSQL.** The database is PostgreSQL, with three roles (see Database roles below). pg-boss's own schema is migrated by a separate pipeline command under the migration role (confirmed in ADR 0007).
 - **Same-site deployment approach (ADR 0007, final phase).** Either a shared registrable domain with subdomains (`app.` and `api.`) or one origin behind a reverse proxy. The code works under both.
+
+## Database roles
+
+Three roles, each with its own credentials. The application never holds the migration or the erasure credentials.
+
+| Role | Privileges | Used by |
+|---|---|---|
+| **Migration** (table owner) | Schema changes (DDL), including creating partitions and dropping expired ones, and the pg-boss schema migration. No row writes through the application. | The deploy pipeline's migration command; the audit partition maintenance command; test setup (ADR 0008). |
+| **Runtime** | Data access only (no DDL). On the audit tables `INSERT` and `SELECT` only, and never `UPDATE`, `DELETE` or `TRUNCATE` on `audit_logs` or `UPDATE` on `audit_subjects`. | The API, the worker, and the connections made by tests (ADR 0008). |
+| **Erasure** | `SELECT` and `DELETE` on `audit_subjects` only, and no privilege on any other table. | Only the erasure maintenance command run by an operator. Never an API route, never an application job. |
+
+If pg-boss cannot be told not to migrate itself (assumption 17), a fourth role confined to the pg-boss schema is added here and recorded in ADR 0007.
+
+## Exceptions register
+
+Every exception to ADR 0001 (every tenant query is scoped; no raw SQL outside the data layer) and to ADR 0005's system-context rule (a job with no organization can reach only global tables) is listed here. An exception is recorded in an ADR, never by editing an accepted ADR, and is added here **before** it is built. The ADR index marks the amended ADR.
+
+| # | Rule excepted | Exception | ADR | Reason | Guard |
+|---|---|---|---|---|---|
+| 1 | ADR 0001, rule 5 | The erasure lookup finds which organizations hold a person's `audit_subjects` rows, with a read-only query not scoped to one organization. | ADR 0010 | Erasure of one person needs to find every organization that holds their subject rows. | A maintenance command, never an API route or job; runs under the erasure role, so database privileges limit it to `SELECT` and `DELETE` on `audit_subjects`; reviewed SQL; the deleting statements stay scoped to one organization; tested. |
+| 2 | ADR 0001, rule 5 (transparency) | Partition maintenance performs table-level DDL on tenant-owned audit tables, with no row access through the application. | ADR 0010 | Retention works by dropping time partitions, never by `DELETE`. | Runs under the migration role from the pipeline or a scheduler; no application code path; the maintenance command never issues `DELETE`; tested. |
+
+ADR 0005's system-context rule: **no exceptions so far.** Cross-organization maintenance beyond erasure (for example expired-invitation cleanup) will be decided in the orgs-and-invites phase with a new ADR (candidate 0011), and listed here before it is built.
 
 ## ADR index
 
@@ -126,7 +151,7 @@ The order is fixed. Options are always presented first and the owner chooses (se
 
 | # | Title | Status |
 |---|---|---|
-| 0001 | [Tenancy model](adr/0001-tenancy-model.md) | Accepted |
+| 0001 | [Tenancy model](adr/0001-tenancy-model.md) | Accepted, amended by 0010 (erasure lookup) |
 | 0002 | [User, organization and membership data model](adr/0002-user-org-membership-model.md) | Accepted |
 | 0003 | [Auth: sessions vs JWT](adr/0003-auth-sessions-vs-jwt.md) | Accepted |
 | 0004 | [RBAC model](adr/0004-rbac-model.md) | Accepted |
@@ -135,7 +160,7 @@ The order is fixed. Options are always presented first and the owner chooses (se
 | 0007 | [Repo structure, stack and data access](adr/0007-repo-structure-and-stack.md) | Accepted |
 | 0008 | [Testing strategy](adr/0008-testing-strategy.md) | Accepted |
 | 0009 | [UI styling approach](adr/0009-ui-styling-approach.md) | Accepted |
-| 0010 | Audit log design | Proposed |
+| 0010 | [Audit log design](adr/0010-audit-log-design.md) | Accepted |
 
 Proposed means planned, not yet decided.
 
@@ -153,7 +178,7 @@ Constraints from accepted ADRs on upcoming ones:
 - **ADR 0006 (accepted):** Stripe is the authority; the app keeps a local mirror refreshed by webhook-triggered jobs that re-fetch the current object; entitlements are read only from the mirror; reconciliation is core; test mode only. It places constraints on later work:
   - **ADR 0007 / 0008:** the webhook route needs the **raw request body** for signature verification; tests need a Stripe API fake or fixtures and CI must never call the real Stripe API; a dependency rule keeps the global customer mapping inside the Stripe module.
   - **ADR 0001 classification test:** `stripe_events` and `stripe_customers` are global with stated reasons; `subscriptions` is tenant-owned.
-  - **ADR 0010:** how a change with no human actor (a webhook-driven plan change) is audited.
+  - **ADR 0010 (decided):** a change with no human actor (a webhook-driven plan change) is audited with the system actor type and the label `stripe-webhook`.
   - **Money and ship phase:** processing is split into a system job and a tenant job (accepted in ADR 0006; the single-job alternative with an audited context switch was rejected because it widens the system-context loophole). The advisory lock uses a short timeout, and lock type is settled at implementation. The skipped-transition rule (check the mirror before sending an event-driven email) is decided at the billing-email step, and dunning and grace policy in the usage-limits step.
 - **README / public descriptions:** must not claim that refresh-token rotation (or JWT auth) is implemented. It is explained in ADR 0003 and not built. They must also say that Stripe runs in **test mode only** and no real payments are processed.
 - **ADR 0004 (accepted):** fixed roles (owner, admin, member, viewer) with a permission matrix in code, one authorization function, deny by default, and an `own` / `any` scope for projects. It places constraints on later work:
@@ -184,7 +209,15 @@ Constraints from accepted ADRs on upcoming ones:
   - **Polish phase:** a manual screen-reader pass on the core flows, and a check of the Apple look on an Apple device.
   - **Design-foundation spike (assumptions 27 and 28):** before any screens, build a Dialog, a Select and a Menu with React Aria and Tailwind and check keyboard and focus behavior. It verifies React Aria's API, Tailwind integration and maintenance status, and Tailwind's token restriction. Radix is the fallback, after its own maintenance check.
   - **Dark mode:** a listed stretch item.
-- **ADR 0010 scope:** append-only enforcement, what to record and never record, PII / email snapshot minimization, retention. It must be accepted before the audit foundation step at the start of the Teams phase.
+- **ADR 0010 (accepted):** a database-enforced append-only audit log (the runtime role has INSERT and SELECT only, plus a trigger blocking UPDATE, DELETE and TRUNCATE), written in the caller's transaction with rollback on failure; the log holds ids, event types and roles only; emails and display names live in `audit_subjects` with their own retention and a narrow erasure path; the `entity.action` taxonomy with strict Zod schemas in `packages/shared`; monthly partitions dropped for retention, never DELETE. It places constraints on later work:
+  - **Audit foundation step (start of the Teams phase):** the two partitioned tables, the in-transaction writer with a required audit argument on audited mutations, the trigger and grants, the maintenance command (partition creation and drop, with a headroom check), and the tests listed in the ADR.
+  - **Database roles:** a third role, the erasure role, with `SELECT` and `DELETE` on `audit_subjects` only (confirmed; see Database roles). A test proves it cannot read or write any other table. The migration role runs partition maintenance.
+  - **Exceptions register:** the erasure lookup across organizations is accepted as a narrow exception to ADR 0001, recorded in ADR 0010 and listed in the register (ADR 0001 itself is not edited; the index marks it "amended by 0010"). It is a maintenance command under the erasure role, never an API route or app job.
+  - **Partitions:** created several months ahead in deploy migrations, with a headroom check that alerts and a DEFAULT partition as a safety net (rows landing there are an alarm). Verified with assumption 33.
+  - **ADR 0004 matrix step:** `audit:read` for admins and owners only is added to the permission matrix at the authorization foundation step; viewers and members cannot read the log.
+  - **Hosting step:** a scheduler or pipeline job to run the maintenance command. Retention of 24 months for the log and 12 months for subjects is a configurable demo default, not a legal claim.
+  - **Stripe step (ADR 0006):** webhook-driven plan changes are recorded with the system actor type and the label `stripe-webhook`.
+  - **Not core:** IP address and user agent, authentication events (a possible separate security log) and hash-chain checkpoints.
 
 The index is append-only: ADRs created in later phases (for example active-org selection) get a new row, and existing rows are never renumbered.
 
@@ -200,6 +233,7 @@ Explicit items assigned to phases:
 - **Auth phase:** sign-up, login and password-reset responses must not reveal whether an email already has an account (uniform responses, tested). ADR 0002 only covers the invite flow.
 - **Auth phase:** decide the CSRF defence mechanism with options presented then (ADR 0003 requires it, `SameSite=Lax` alone is not enough; candidates: a token stored on the session row, `Origin` / `Sec-Fetch-Site` checks, double-submit cookie), test it, and classify any new table (for example password-reset tokens) as tenant-owned or global.
 - **Orgs phase:** the concurrency-safe mechanism for the last-owner rule (leave, removal and demotion).
+- **Orgs and invites phase:** decide how cross-organization maintenance runs (for example expired-invitation cleanup), because ADR 0005's system context cannot read tenant-owned tables and ADR 0001 scopes every tenant query. A new ADR (candidate number 0011) is created when the first such job is needed, and gets its own row in the index.
 
 ## Assumptions to verify at implementation
 
@@ -239,6 +273,10 @@ Claims below come from general knowledge, not from checking current documentatio
 | 30 | Referencing SF by name in the font stack (`-apple-system, BlinkMacSystemFont, "SF Pro Text"`) uses SF only on devices that already have it, without bundling any SF file, and self-hosted Inter (open licence) is an acceptable fallback; loading it causes no unacceptable flash or delay. | ADR 0009 | Design-foundation step | Not yet | The `system-ui` stack with no web font, or a different open-licence font. |
 | 31 | Automated axe checks can run in component tests and in the Playwright smoke suite with our setup. | ADR 0009 | Design-foundation step | Not yet | Run axe in the Playwright suite only, plus the manual keyboard and screen-reader pass. |
 | 32 | The `/design` route can be excluded from the production build by build configuration (not by a test branch), and a check can prove it is absent. | ADR 0009, ADR 0008 | Design-foundation step | Not yet | A separate entry point or build flag for the design page; a CI check on the build output. |
+| 33 | **Blocks the retention mechanism of ADR 0010.** PostgreSQL declarative range partitioning supports monthly partitions on `occurred_at`, a composite foreign key from `audit_subjects` to `audit_logs` that includes the partition key, a BEFORE row trigger that applies to every partition, a DEFAULT partition that catches rows with no matching partition (so the insert never fails), and dropping an old partition without any row-level `DELETE`. | ADR 0010 | First sub-step of the audit foundation, with throwaway SQL against the real test PostgreSQL | Audit foundation, first sub-step (planned, not yet done) | Write the fallback in ADR 0010 before building anything. Candidates: a single table with batched deletes by a maintenance role (this requires amending ADR 0010's "never DELETE" rule), or partitions without the foreign key, replaced by a constraint trigger and a test. |
+| 34 | A TRUNCATE guard works on partitions (statement-level triggers are not inherited by partitions) in the chosen PostgreSQL version. | ADR 0010 | Audit foundation step | Not yet | Rely on privileges as the primary guard, and have the maintenance command create the TRUNCATE-blocking trigger on each new partition. |
+| 35 | Partition drop and creation work under the migration (owner) role through a maintenance command, and a missing future partition can be detected before it causes failed writes (a headroom check that alerts, and a DEFAULT partition as the safety net; rows landing there are an alarm). | ADR 0010 | Audit foundation step | Not yet | Detach partitions and archive them instead of dropping; create partitions further ahead. |
+| 36 | A strict Zod schema (rejecting unknown keys) can express each audit event's metadata, and the required audit-event argument on data-layer mutations works with the ORM's transaction types so that omitting it is a compile error. | ADR 0010 | Audit foundation step | Not yet | Enforce with a lint rule or a runtime check plus the table-driven test over every auditable operation. |
 
 Also unverified: none of the Mermaid diagrams has been reviewed visually. They are checked only to parse and render without errors.
 

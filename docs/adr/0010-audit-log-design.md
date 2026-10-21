@@ -1,0 +1,296 @@
+# ADR 0010: Audit log design
+
+- **Status:** Accepted
+- **Date:** 2026-10-21
+
+## Context
+
+An audit log answers "who did what, to what, and when" inside an organization, and it must be trustworthy: events cannot be quietly changed or dropped, and they must not turn into a store of personal data that can never be erased. This ADR decides how the log is made append-only, what it records and never records, how personal data is kept apart, and how long things are kept.
+
+Constraints from earlier ADRs:
+
+- **ADR 0002:** `membership.removed` is written in the **same transaction** as the removal, with a snapshot of the person's email and role. If the audit write fails, the removal rolls back.
+- **ADR 0004:** role changes are audit events; who may read the log is a permission decided in the matrix step.
+- **ADR 0006:** a plan change driven by a webhook has no human actor, and this ADR decides how it is audited.
+- **ADR 0001:** the audit tables are tenant-owned (non-null `organization_id`), reached only through the scoped layer, and covered by the leak suite.
+- **ADR 0007:** the runtime role and the migration role are separate, which makes database-enforced append-only possible.
+- **ADR 0005:** the system context cannot read tenant-owned tables.
+
+Everyday analogy: a hotel's guest register. The register is a bound ledger with numbered pages: lines can be added, never erased. Guest names go on sticky notes kept in a separate drawer, so the drawer can be shredded after a year or on request while the ledger stays whole. Tamper-evidence would be the manager signing each day's page.
+
+## Options
+
+### Append-only enforcement
+
+**A1: Application convention only.** No update or delete code paths, covered by tests. Simplest, but it protects against nothing if the application is compromised or issues the wrong SQL.
+
+**A2: Database-enforced, with privileges and triggers.** The runtime role can only `INSERT` and `SELECT`; a trigger blocks `UPDATE`, `DELETE` and `TRUNCATE` even if a grant is added by mistake.
+- Pros: stops application-level SQL access and application bugs; fully testable; builds on the ADR 0007 role split.
+- Cons: the database owner, a superuser or the hosting provider can still alter rows undetected.
+
+**A3: A2 plus a tamper-evident hash chain.** Each row, or each day's checkpoint, carries a hash of what came before.
+- Pros: detects tampering by the database owner.
+- Cons: a strict per-organization chain serializes writes; checkpoints need a verification job.
+
+### Personal data
+
+**P1: Inline snapshot with one guarded redaction exception.** **P2: A side table for personal data.** **P3: Crypto-shredding.**
+
+### What is recorded
+
+**S1: Security and admin events only. S2: S1 plus project lifecycle, ids only. S3: Everything, including reads.**
+
+## Decision
+
+**A2, P2 and S2.**
+
+- **Recommendation at the time:** A2, P2, S2.
+- **Strongest argument against A2:** it does not stop the database owner, a superuser or the hosting provider from altering rows, and nothing would show it happened; only a hash chain or an external write-once store gives that. A strict per-organization chain would also serialize every auditable write in an organization.
+- **Strongest argument against P2:** two tables that must stay consistent. After erasure the UI must show "details expired", and the log is less self-contained. The side table is still a personal-data store that needs care.
+- **Strongest argument against S2:** project events add little security value and some noise, and every event type is another schema to maintain.
+- **Why we accepted these risks:** the realistic attack is application-level SQL access, which A2 stops and tests prove; A3 is a listed stretch for the owner-tampering case; P2 keeps the log strictly append-only with no exceptions; and S2 gives the in-transaction tests a real target on tenant data.
+
+### Rules: append-only (A2)
+
+1. **Privileges.** The runtime role has `INSERT` and `SELECT` only on the audit tables. No role used by the application has `UPDATE`, `DELETE` or `TRUNCATE` on `audit_logs`.
+2. **Trigger.** A trigger blocks `UPDATE`, `DELETE` and `TRUNCATE` on the audit log **even if a grant is added by mistake**.
+3. **In the caller's transaction.** The audit row is written in the same transaction as the change, and **the caller rolls back if the audit write fails** (ADR 0002). A change that cannot be audited does not happen.
+4. **Actor types.** An actor type distinguishes **users** from **system actors** (for example Stripe webhook processing, system jobs), per ADR 0006. A system actor carries a label such as `stripe-webhook`.
+5. **Tenant-owned.** The audit tables are tenant-owned and covered by the ADR 0001 leak suite.
+6. **Retention never uses `DELETE`.** See the retention section.
+
+### Rules: personal data (P2)
+
+7. **The log holds ids, event types and roles only.** No emails, no display names, no content.
+8. **Emails and display names live in `audit_subjects`**, written in the same transaction as the event. The actor and the target are both snapshotted when they are people, so history stays readable until the snapshots expire.
+9. **`audit_subjects` has its own retention** and a **narrowly scoped erasure path that deletes subject rows only**, and that path is tested.
+10. **The UI shows "details expired"** where a subject row is gone.
+11. **IP address and user agent are not recorded in the core scope.** Adding them would go in the side table with a retention rule.
+12. **This is a design for discussing erasure requests. It is not legal advice and not a compliance claim.**
+
+### Rules: what is recorded (S2)
+
+13. **Taxonomy: `entity.action`.** The initial event set covers membership, role, invite, organization settings, plan change, and project created, renamed and deleted. Proposed names, finalized in the audit foundation step: `membership.added`, `membership.removed`, `role.changed`, `invite.created`, `invite.revoked`, `invite.accepted`, `organization.settings_changed`, `plan.changed`, `project.created`, `project.renamed`, `project.deleted`.
+14. **Zod schemas in `packages/shared`, strict.** Each action has a schema for its metadata; unknown keys are rejected. Project events carry **ids only**; a rename records the project id, not the names. Settings events record which settings changed, not their values.
+15. **Never recorded:** content, secrets, tokens (session, invite, reset; raw or hashed), passwords or hashes, Stripe keys or webhook secrets, card data, full request or response bodies, raw Stripe payloads (ADR 0006), email contents.
+16. **Events with no human actor use the system actor type.**
+17. **Authentication events** (such as failed logins) are outside this log because they have no organization. A separate security log is a possible stretch item.
+18. **The query endpoint is permission-gated, organization-scoped and paginated.**
+
+### Retention (decided in this ADR)
+
+The audit log is never trimmed by `DELETE`. The mechanism is **time partitioning**:
+
+- **Monthly range partitions on `occurred_at`** for `audit_logs` and `audit_subjects`.
+- **Partitions are created several months ahead during deploy migrations**, and the maintenance command (run by the pipeline or a scheduler, outside request and worker code) keeps creating them ahead and **drops** partitions older than the retention period. Dropping a partition is table-level DDL under the table owner (the migration role). It touches no rows through the application and issues no `DELETE`.
+- **Retention periods are configurable demo defaults, not a legal claim:** **24 months** for `audit_logs` and **12 months** for `audit_subjects`, so personal details expire earlier than the facts. Legal retention duties are out of scope.
+- Because partitions are global by time, **retention is one period for all organizations.** Per-organization or per-plan retention is not possible with this mechanism, and is named as a limit.
+- **Headroom check that alerts:** the maintenance command reports how many future partitions exist and **alerts** when too few remain.
+- **A DEFAULT partition is a safety net** on both tables, so an audit insert never fails for lack of a partition (which, under rule 3, would fail the business change too). **A row landing in a DEFAULT partition is an alarm**: it means the headroom check failed or was ignored. This behavior is verified in the first sub-step of the audit foundation (assumption 33).
+- **Resolving a DEFAULT-partition alarm uses no `DELETE`:** detach the default partition, create the missing partition, `INSERT ... SELECT` the detached rows back through the parent, and drop the detached table. It is a reviewed, exceptional maintenance act by the table owner.
+- **Verification before building:** the partitioned-table behavior (composite foreign keys that include the partition key, triggers on partitions, the TRUNCATE guard, the DEFAULT partition) is checked in the first sub-step of the audit foundation with throwaway SQL against the real test PostgreSQL. **If it fails, the fallback is written in this ADR before anything is built.**
+
+### Erasure path (accepted)
+
+- A **maintenance command** runs under a dedicated, narrowly granted **erasure role** with `SELECT` and `DELETE` on `audit_subjects` only. It is **never an API route and never an application job.** Database privileges, not code, enforce its limits.
+- It deletes the subject rows for **one person in one organization** per invocation, so each deleting statement stays scoped to an organization (ADR 0001, rule 5).
+- It never touches `audit_logs`, and it returns the number of rows deleted.
+- Finding every organization that holds a person's subject rows needs a lookup across organizations. This is **accepted as a narrow exception to ADR 0001, recorded here and not by editing ADR 0001**: a read-only `SELECT` on `audit_subjects` run by the maintenance command under the erasure role, reviewed SQL, with tests. It is listed in the brief's exceptions register, and the ADR index marks ADR 0001 as "amended by 0010 (erasure lookup)".
+
+### Roles and privileges
+
+| Role | `audit_logs` | `audit_subjects` |
+|---|---|---|
+| Runtime (API and worker) | `INSERT`, `SELECT` | `INSERT`, `SELECT` |
+| Migration (table owner), via the maintenance command | partition create and drop (DDL only) | partition create and drop (DDL only) |
+| Erasure (confirmed) | none | `SELECT`, `DELETE`; no privilege on any other table |
+| Anyone | no `UPDATE`, `DELETE` or `TRUNCATE`, and the trigger blocks them even if granted | no `UPDATE` |
+
+### When A1 or A3 would be the right call instead
+
+- **A1 (convention only):** a throwaway prototype, or a non-security log where integrity does not matter.
+- **A3 (hash chain):** tamper-evidence against the database owner or hosting provider is a requirement (regulated customers, contractual audit integrity), or an external write-once store is available. What A3 adds is **detection** of alteration by someone with owner-level access; A2 cannot show it happened. Cost of adding it later: a hash column and a verification job, with checkpoints preferred over a strict chain to avoid serializing writes. It is a listed **stretch item**.
+
+### When P1, P3, S1 or S3 would be the right call instead
+
+- **P1 (inline with one redaction exception):** one narrowly guarded `UPDATE` is acceptable and simplicity matters more than a strictly append-only log. **P3 (crypto-shredding):** erasure must work without deleting any row, and key management is affordable.
+- **S1 (security and admin only):** a leaner scope is enough, with fewer event schemas to maintain. **S3 (everything including reads):** a compliance regime asks for access logging. That is an access log, with far more volume and personal data to protect.
+
+### Confirmed defaults
+
+- **Event shape:** an ordered id, `occurred_at` from the database clock, `organization_id`, `action`, `actor_type`, `actor_user_id` (no foreign key), `actor_label`, `actor_role` at the time, `target_type`, `target_id`, strict `metadata`, and a request correlation id.
+- **Compile-time guard:** data-layer mutation functions for audited resources require an audit-event argument, so omitting one is a type error. Tests also assert the event exists for each auditable operation.
+- **Reading the log:** an `audit:read` permission for **admins and owners only**, added to the ADR 0004 permission matrix at the authorization foundation step (ADR 0004 itself is not edited, since the matrix is data approved in that step); keyset pagination; filters by action, actor and time; and no free-text search over personal data. Exports are not in core.
+- **Out of core scope:** user-level security events and hash checkpoints (both listed as stretch items in the brief).
+
+Still proposed, not yet confirmed: **organization deletion is out of core scope.**
+
+## Consequences
+
+**Easier**
+- The log's integrity does not depend on application discipline; the database refuses changes.
+- Personal data is kept in one small, erasable place, so retention and erasure do not touch the log.
+- Retention is a cheap metadata operation (dropping a partition), not a large delete.
+
+**Harder**
+- Every auditable write pays for two or three extra inserts in its transaction, and an audit failure fails the change by design.
+- Partitioning adds a maintenance command, partition headroom monitoring, and constraints that must include the partition key.
+- Reading history needs two tables and a "details expired" state in the UI.
+
+**Known gaps (named, not hidden)**
+- **The database owner, a superuser or the hosting provider can still alter rows undetected.** A3 would detect it.
+- **Rows in the DEFAULT partition are an alarm, and cleaning them up is an exceptional act.** The safety net keeps audit writes from failing, but it must be watched. All of the partition behavior is unverified until the first audit-foundation sub-step (assumption 33).
+- **Retention is one period for everyone**, not per plan or per organization.
+- **A foreign key to a partitioned table** must include the partition key, so `audit_subjects` carries `occurred_at` and the composite foreign key is `(organization_id, audit_log_id, occurred_at)`. This is unverified and tracked in the brief.
+- **The TRUNCATE guard on partitions** depends on how triggers behave on partitioned tables, which is unverified; privileges are the primary guard.
+- **Keyset pagination can miss rows that commit late (accepted gap).** Transactions commit out of id order, so a late-committing row with a lower id can be missed on a page. A refresh shows it; this is fine for viewing, and exports are not in core.
+- **Authentication events are not audited**, and neither are reads.
+- **Cross-organization maintenance beyond erasure** (for example expired-invitation cleanup) is decided in the orgs-and-invites phase, with a new ADR (candidate 0011) created then. The audit foundation step does not depend on it.
+- **Retention periods** are configurable demo defaults, not a legal claim.
+
+**Required tests** (`CLAUDE.md` rule 6 and ADR 0008)
+- **Grants:** as the runtime role, `UPDATE`, `DELETE` and `TRUNCATE` on `audit_logs` fail with privilege errors, and so does `UPDATE` on `audit_subjects`.
+- **Trigger:** with the privileges deliberately granted in a throwaway database, the trigger still blocks `UPDATE`, `DELETE` and `TRUNCATE` on the log.
+- **Rollback on audit failure:** a forced audit insert failure rolls back the business change, parameterized over every auditable operation.
+- **Every auditable operation writes the right event** (action, actor type, actor, target), table-driven over the taxonomy; omitting the audit argument is a compile error (type test).
+- **Actor types:** a user action records `user` with the actor id; a webhook-driven plan change and a system job record `system` with their label.
+- **Leak suite (ADR 0001):** organization A cannot read organization B's events through the query endpoint, by cursor, filter or guessed id; a subject row cannot reference another organization's event (composite foreign key).
+- **Permissions:** a member or viewer gets 403 on the audit query endpoint; an admin and an owner can read; results are organization-scoped.
+- **Never recorded:** each event schema is strict; a fixture event with a token, a password or free text fails validation.
+- **Personal data:** subject rows are written in the same transaction as the event and roll back with it; the erasure command deletes only that organization's subject rows for that person, leaves every `audit_logs` row unchanged, and does nothing for a different organization; the API marks expired details.
+- **Retention:** the maintenance command creates upcoming partitions several months ahead and drops only expired ones, never issues a `DELETE` on the log, and alerts when headroom is too low.
+- **DEFAULT partition:** an audit insert with no matching partition succeeds (it lands in the DEFAULT partition) and raises the alarm; the DEFAULT-partition resolution procedure uses no `DELETE`.
+- **Partition behavior (first audit-foundation sub-step):** throwaway SQL against the real test PostgreSQL shows the composite foreign key including the partition key, the trigger on partitions and the TRUNCATE guard working as assumed.
+- **Erasure role isolation:** the erasure role can read and delete `audit_subjects` rows, and cannot read or write any other table (including `audit_logs`), proven by attempting each as that role.
+- **Erasure lookup:** the cross-organization lookup is read-only, runs only as the maintenance command under the erasure role, and no API route or job can invoke it.
+- **Schema:** the audit tables have no IP address or user agent column; the ADR 0001 classification test knows both tables are tenant-owned.
+- **Pagination:** keyset pagination returns each committed event exactly once across pages in a stable order.
+
+## Diagram
+
+Decision flow (source: [docs/diagrams/0010-audit-decision.mmd](../diagrams/0010-audit-decision.mmd)):
+
+```mermaid
+flowchart TD
+    Q{"How is the audit log<br/>designed?"}
+    Q --> A["Append-only enforcement"]
+    Q --> P["Personal data"]
+    Q --> S["What is recorded"]
+
+    A --> AA["A2. Database-enforced:<br/>privileges + triggers"]
+    A --> AO["A1. Convention only<br/>A3. A2 + hash chain"]
+    P --> PA["P2. Side table audit_subjects"]
+    P --> PO["P1. Inline with a redaction exception<br/>P3. Crypto-shredding"]
+    S --> SA["S2. Security and admin events<br/>+ project lifecycle, ids only"]
+    S --> SO["S1. Security and admin events only<br/>S3. Everything including reads"]
+
+    AA ==>|"chosen (ADR 0010)"| RA["Runtime role: INSERT and SELECT only<br/>trigger blocks UPDATE, DELETE, TRUNCATE<br/>written in the caller's transaction, rollback on failure<br/>retention by dropping partitions, never DELETE"]
+    PA ==>|"chosen"| RP["The log holds ids, types and roles only<br/>emails and display names in audit_subjects<br/>own retention and a narrow erasure path"]
+    SA ==>|"chosen"| RS["entity.action taxonomy with Zod schemas<br/>no content, secrets, tokens or payloads"]
+
+    AO -.->|"revisit if"| TA["A1: throwaway prototype<br/>A3: tamper-evidence against the database owner is required"]
+    PO -.->|"revisit if"| TP["P1: one guarded exception is acceptable<br/>P3: erasure without any deletion is required"]
+    SO -.->|"revisit if"| TS["S1: a leaner scope is enough<br/>S3: a compliance regime asks for access logging"]
+
+    classDef chosen stroke-width:3px
+    class AA,PA,SA chosen
+```
+
+Data shape (source: [docs/diagrams/0010-audit-er.mmd](../diagrams/0010-audit-er.mmd)). Both audit tables are monthly range partitioned on `occurred_at`. Column types are placeholders; the real schema is designed in the audit foundation step.
+
+```mermaid
+erDiagram
+    ORGANIZATIONS ||--o{ AUDIT_LOGS : "owns"
+    AUDIT_LOGS ||--o{ AUDIT_SUBJECTS : "has personal details in"
+
+    ORGANIZATIONS {
+        uuid id PK
+        text name
+    }
+    AUDIT_LOGS {
+        bigint id PK "ordered, part of the key with occurred_at"
+        timestamptz occurred_at PK "database clock, monthly range partition key"
+        uuid organization_id FK "NOT NULL, tenant-owned"
+        text action "entity.action, for example membership.removed"
+        text actor_type "user or system"
+        uuid actor_user_id "null for system, no foreign key"
+        text actor_label "for a system actor, for example stripe-webhook"
+        text actor_role "role at the time, no personal data"
+        text target_type
+        uuid target_id
+        jsonb metadata "strict per-action schema, ids and roles only"
+        text correlation_id
+    }
+    AUDIT_SUBJECTS {
+        bigint audit_log_id FK "composite FK with organization_id and occurred_at"
+        timestamptz occurred_at FK "monthly range partition key"
+        uuid organization_id FK "NOT NULL, tenant-owned"
+        text subject_kind "actor or target"
+        uuid subject_user_id
+        text email "personal data, erasable"
+        text display_name "personal data, erasable"
+    }
+```
+
+An audited operation, with a user actor and a system actor (source: [docs/diagrams/0010-audited-operation-sequence.mmd](../diagrams/0010-audited-operation-sequence.mmd)):
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Admin as Browser
+    participant API
+    participant Job as Stripe processing job
+    participant DB as PostgreSQL
+
+    Note over API,DB: All writes run as the runtime role, INSERT and SELECT only on the audit tables
+    Admin->>API: Remove a member (ADR 0002)
+    API->>API: Authorize the permission (ADR 0004)
+    API->>DB: BEGIN
+    API->>DB: Delete the membership, scoped by organization_id
+    API->>DB: Insert the audit_logs row (actor type user, ids and roles only)
+    API->>DB: Insert audit_subjects rows (actor and target email and display name)
+    alt Any statement fails, including an audit insert
+        API->>DB: ROLLBACK, the removal does not happen
+        API-->>Admin: Error
+    else All statements succeed
+        API->>DB: COMMIT
+        API-->>Admin: 204 No Content
+    end
+
+    Note over Job,DB: An event with no human actor (ADR 0006)
+    Job->>DB: BEGIN in organization context
+    Job->>DB: Upsert the subscription mirror
+    Job->>DB: Insert the audit_logs row (actor type system, label stripe-webhook, plan.changed with plan keys only)
+    Job->>DB: COMMIT, or ROLLBACK if the audit insert fails
+```
+
+Retention and erasure (source: [docs/diagrams/0010-retention-erasure-sequence.mmd](../diagrams/0010-retention-erasure-sequence.mmd)). The erasure role and the narrow lookup exception are accepted.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Ops as Maintenance command from the pipeline or a scheduler
+    participant Own as Migration role, the table owner
+    participant Er as Erasure role
+    participant DB as PostgreSQL
+
+    Note over Ops,DB: Retention, never by DELETE on the log
+    Ops->>Own: Run partition maintenance
+    Own->>DB: Create monthly partitions several months ahead (also done in deploy migrations)
+    Own->>DB: Drop partitions older than the retention period
+    Own-->>Ops: Report headroom, alert if too few future partitions exist or the DEFAULT partition holds any row
+    Note over DB: A DEFAULT partition catches rows with no matching partition, so an audit insert never fails
+
+    Note over Ops,DB: Erasure request for one person, a maintenance command and never an API route or job
+    Ops->>Er: Run erasure for the person
+    Er->>DB: Look up which organizations hold subject rows for the person (the narrow ADR 0001 exception)
+    Er->>DB: Delete audit_subjects rows for one organization and the person, repeated per organization
+    Er-->>Ops: Count of deleted rows, audit_logs rows untouched
+    Note over DB: The UI later shows details expired wherever a subject row is gone
+```
+
+## How I'd explain this in an interview
+
+"The audit log is append-only enforced by the database, not by convention. The application's role can only insert and read the audit tables, and a trigger blocks update, delete and truncate even if someone grants those by mistake. Every audit row is written in the same transaction as the change it describes, and if the audit write fails the change rolls back, so nothing security-relevant happens without a record. The log itself holds only ids, event types and roles. People's emails and display names go in a separate side table, written in the same transaction, which has its own shorter retention and a narrow erasure path, so I can discuss erasure requests without ever editing the log. I'm clear that it's a design for discussing erasure, not a compliance claim. Retention works by dropping monthly partitions, never by deleting rows. The honest limit is that a database owner or hosting provider could still alter rows undetected; a hash chain with periodic checkpoints would detect that, and I'd add it if tamper-evidence were a requirement. Events with no human actor, like a Stripe webhook changing a plan, are recorded with a system actor type."
+
+**Περίληψη:** Επιλέξαμε append-only που επιβάλλεται από τη βάση: ο runtime ρόλος έχει μόνο INSERT και SELECT, trigger μπλοκάρει UPDATE/DELETE/TRUNCATE, και η εγγραφή γίνεται στο ίδιο transaction με την αλλαγή, με rollback αν αποτύχει. Το log κρατά μόνο ids, τύπους γεγονότων και ρόλους, ενώ τα email και τα ονόματα μπαίνουν σε ξεχωριστό πίνακα audit_subjects με δική του διατήρηση και στοχευμένη διαδρομή διαγραφής. Η διατήρηση γίνεται με drop μηνιαίων partitions, ποτέ με DELETE. Κίνδυνος: ο ιδιοκτήτης της βάσης ή ο πάροχος μπορεί ακόμη να αλλοιώσει εγγραφές χωρίς ένδειξη, κάτι που θα ανιχνευόταν με hash chain (stretch). Δεν είναι νομική συμβουλή ούτε δήλωση συμμόρφωσης.

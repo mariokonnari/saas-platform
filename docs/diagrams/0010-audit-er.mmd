@@ -1,0 +1,31 @@
+erDiagram
+    ORGANIZATIONS ||--o{ AUDIT_LOGS : "owns"
+    AUDIT_LOGS ||--o{ AUDIT_SUBJECTS : "has personal details in"
+
+    ORGANIZATIONS {
+        uuid id PK
+        text name
+    }
+    AUDIT_LOGS {
+        bigint id PK "ordered, part of the key with occurred_at"
+        timestamptz occurred_at PK "database clock, monthly range partition key"
+        uuid organization_id FK "NOT NULL, tenant-owned"
+        text action "entity.action, for example membership.removed"
+        text actor_type "user or system"
+        uuid actor_user_id "null for system, no foreign key"
+        text actor_label "for a system actor, for example stripe-webhook"
+        text actor_role "role at the time, no personal data"
+        text target_type
+        uuid target_id
+        jsonb metadata "strict per-action schema, ids and roles only"
+        text correlation_id
+    }
+    AUDIT_SUBJECTS {
+        bigint audit_log_id FK "composite FK with organization_id and occurred_at"
+        timestamptz occurred_at FK "monthly range partition key"
+        uuid organization_id FK "NOT NULL, tenant-owned"
+        text subject_kind "actor or target"
+        uuid subject_user_id
+        text email "personal data, erasable"
+        text display_name "personal data, erasable"
+    }

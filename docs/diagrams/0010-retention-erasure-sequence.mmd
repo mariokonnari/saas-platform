@@ -1,0 +1,20 @@
+sequenceDiagram
+    autonumber
+    participant Ops as Maintenance command from the pipeline or a scheduler
+    participant Own as Migration role, the table owner
+    participant Er as Erasure role
+    participant DB as PostgreSQL
+
+    Note over Ops,DB: Retention, never by DELETE on the log
+    Ops->>Own: Run partition maintenance
+    Own->>DB: Create monthly partitions several months ahead (also done in deploy migrations)
+    Own->>DB: Drop partitions older than the retention period
+    Own-->>Ops: Report headroom, alert if too few future partitions exist or the DEFAULT partition holds any row
+    Note over DB: A DEFAULT partition catches rows with no matching partition, so an audit insert never fails
+
+    Note over Ops,DB: Erasure request for one person, a maintenance command and never an API route or job
+    Ops->>Er: Run erasure for the person
+    Er->>DB: Look up which organizations hold subject rows for the person (the narrow ADR 0001 exception)
+    Er->>DB: Delete audit_subjects rows for one organization and the person, repeated per organization
+    Er-->>Ops: Count of deleted rows, audit_logs rows untouched
+    Note over DB: The UI later shows details expired wherever a subject row is gone
