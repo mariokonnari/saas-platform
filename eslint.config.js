@@ -152,6 +152,8 @@ export default defineConfig([
     name: "ignores",
     ignores: [
       "**/dist/**",
+      // apps/web: declaration-only output of tsc. Vite's own output goes to dist/.
+      "**/build/**",
       "**/node_modules/**",
       "reports/**",
       // Fixtures contain deliberate violations. The meta-tests lint them through the Node API and

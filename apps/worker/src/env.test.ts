@@ -27,8 +27,20 @@ describe("ADR 0007: worker environment", () => {
       MIGRATION_DATABASE_URL: "postgres://migration:pw@127.0.0.1:5432/db",
       ERASURE_DATABASE_URL: "postgres://erasure:pw@127.0.0.1:5432/db",
     });
-    expect(Object.keys(env).sort()).toEqual(["LOG_LEVEL", "RUNTIME_DATABASE_URL"]);
+    expect(Object.keys(env).sort()).toEqual([
+      "LOG_LEVEL",
+      "RUNTIME_DATABASE_URL",
+      "SHUTDOWN_TIMEOUT_MS",
+    ]);
     expect(env.LOG_LEVEL).toBe("info");
+    expect(env.SHUTDOWN_TIMEOUT_MS).toBe(10_000);
+  });
+
+  it("rejects a shutdown timeout outside the allowed range without printing it", () => {
+    const message = messageOf(() =>
+      loadEnv({ RUNTIME_DATABASE_URL: runtimeUrl, SHUTDOWN_TIMEOUT_MS: "5" }),
+    );
+    expect(message).toContain("SHUTDOWN_TIMEOUT_MS");
   });
 
   it("fails fast and names the variable when RUNTIME_DATABASE_URL is missing", () => {

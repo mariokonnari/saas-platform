@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "vitest run"
+    "test": "vitest run",
+    "dev": "node --watch --env-file-if-exists=../../.env dist/src/main.js"
   },
   "dependencies": {
     "@saas/db": "workspace:*",

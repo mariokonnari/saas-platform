@@ -1,11 +1,13 @@
 flowchart LR
-    %% Solid arrows: wired in b2. Dotted arrows: planned, not wired yet.
+    %% Solid arrows: wired. Dotted arrows: planned, not wired yet.
+    browser["Browser<br/>opens http://127.0.0.1:5180"]
     envfile[(".env<br/>copied from .env.example,<br/>git-ignored")]
 
-    subgraph apps["Apps: each src/env.ts validates only its own variables"]
-        api["apps/api<br/>RUNTIME_DATABASE_URL, LOG_LEVEL"]
-        worker["apps/worker<br/>RUNTIME_DATABASE_URL, LOG_LEVEL"]
-        ops["apps/ops<br/>migrate: MIGRATION_DATABASE_URL<br/>erasure: ERASURE_DATABASE_URL"]
+    subgraph apps["Apps: each env.ts validates only its own variables"]
+        web["apps/web, Vite dev server<br/>127.0.0.1:5180<br/>WEB_PORT, API_HOST, API_PORT"]
+        api["apps/api, Fastify<br/>127.0.0.1:3100, GET /health<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>API_HOST, API_PORT, SHUTDOWN_TIMEOUT_MS"]
+        worker["apps/worker, waits for jobs<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>SHUTDOWN_TIMEOUT_MS"]
+        ops["apps/ops, command line<br/>migrate: MIGRATION_DATABASE_URL<br/>erasure: ERASURE_DATABASE_URL"]
     end
 
     subgraph compose["Docker Desktop, compose.yaml (ports bound to 127.0.0.1 only)"]
@@ -13,8 +15,12 @@ flowchart LR
         mp["axllent/mailpit:v1.31.6<br/>SMTP 1025, web UI 8025"]
     end
 
+    browser -->|"one origin: the page and /api/*"| web
+    web -->|"/api/x is forwarded as /x"| api
+
     envfile -->|"POSTGRES_*"| pg
     envfile -->|"MAILPIT_*"| mp
+    envfile --> web
     envfile --> api
     envfile --> worker
     envfile --> ops

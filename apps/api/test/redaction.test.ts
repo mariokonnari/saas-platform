@@ -1,0 +1,180 @@
+import Fastify, { type FastifyInstance } from "fastify";
+import { afterEach, describe, expect, it } from "vitest";
+import { buildApp } from "../src/app.js";
+import { createLoggerOptions } from "../src/logger.js";
+import { createLogCapture } from "./log-capture.js";
+
+let app: FastifyInstance;
+
+afterEach(async () => {
+  await app.close();
+});
+
+const REDACTED = "[REDACTED]";
+
+describe("ADR 0007: log redaction, through the real logger", () => {
+  it("redacts authorization, cookie and set-cookie headers and keys named password, token or secret, at any depth", () => {
+    const capture = createLogCapture();
+    app = buildApp({ logLevel: "info", logStream: capture.stream });
+
+    app.log.info(
+      {
+        headers: {
+          Authorization: "Bearer abc123-LEAK",
+          Cookie: "sid=cookie-LEAK",
+          "Set-Cookie": "sid=setcookie-LEAK; HttpOnly",
+          "x-request-id": "visible-request-id",
+        },
+        user: { name: "visible-name", password: "hunter2-LEAK" },
+        deeply: {
+          nested: [{ items: [{ resetToken: "reset-LEAK" }] }],
+          client_secret: "client-LEAK",
+        },
+        API_KEY_TOKEN: "key-LEAK",
+        PASSWORD: "upper-LEAK",
+        status: "visible-status",
+      },
+      "something happened",
+    );
+
+    const raw = capture.raw();
+    for (const leak of [
+      "abc123-LEAK",
+      "cookie-LEAK",
+      "setcookie-LEAK",
+      "hunter2-LEAK",
+      "reset-LEAK",
+      "client-LEAK",
+      "key-LEAK",
+      "upper-LEAK",
+    ]) {
+      expect(raw, `the log must not contain "${leak}"`).not.toContain(leak);
+    }
+
+    const line = capture.lines().find((l) => l["msg"] === "something happened")!;
+    expect(line["headers"]).toEqual({
+      Authorization: REDACTED,
+      Cookie: REDACTED,
+      "Set-Cookie": REDACTED,
+      "x-request-id": "visible-request-id",
+    });
+    expect(line["user"]).toEqual({ name: "visible-name", password: REDACTED });
+    expect(line["deeply"]).toEqual({
+      nested: [{ items: [{ resetToken: REDACTED }] }],
+      client_secret: REDACTED,
+    });
+    expect(line["API_KEY_TOKEN"]).toBe(REDACTED);
+    expect(line["PASSWORD"]).toBe(REDACTED);
+    // Everything else is left alone: redaction must not blank the log.
+    expect(line["status"]).toBe("visible-status");
+  });
+
+  it("redacts the request and response headers that a serializer puts in the request log lines", async () => {
+    // Fastify's default serializers log no headers. This app adds serializers that do, to prove the
+    // path-based layer works on the lines Fastify itself writes for every request.
+    const capture = createLogCapture();
+    app = Fastify({
+      logger: {
+        ...createLoggerOptions("info"),
+        stream: capture.stream,
+        serializers: {
+          req: (request) => ({ method: request.method, headers: request.headers }),
+          res: (reply) => ({ statusCode: reply.statusCode, headers: reply.getHeaders?.() ?? {} }),
+        },
+      },
+    });
+    app.get("/login", async (_request, reply) => {
+      void reply.header("set-cookie", "sid=response-cookie-LEAK; HttpOnly");
+      return { ok: true };
+    });
+
+    await app.inject({
+      method: "GET",
+      url: "/login",
+      headers: {
+        authorization: "Bearer request-auth-LEAK",
+        cookie: "sid=request-cookie-LEAK",
+        "x-trace": "visible-trace",
+      },
+    });
+
+    const raw = capture.raw();
+    for (const leak of ["request-auth-LEAK", "request-cookie-LEAK", "response-cookie-LEAK"]) {
+      expect(raw, `the log must not contain "${leak}"`).not.toContain(leak);
+    }
+    const incoming = capture.lines().find((l) => l["msg"] === "incoming request")!;
+    const completed = capture.lines().find((l) => l["msg"] === "request completed")!;
+    const requestHeaders = (incoming["req"] as { headers: Record<string, unknown> }).headers;
+    const responseHeaders = (completed["res"] as { headers: Record<string, unknown> }).headers;
+    expect(requestHeaders["authorization"]).toBe(REDACTED);
+    expect(requestHeaders["cookie"]).toBe(REDACTED);
+    expect(requestHeaders["x-trace"]).toBe("visible-trace");
+    expect(responseHeaders["set-cookie"]).toBe(REDACTED);
+  });
+
+  it("keeps a secret in a query string out of the request log lines", async () => {
+    // Key-based redaction cannot see inside a URL, so the request serializer drops the query.
+    const capture = createLogCapture();
+    app = buildApp({ logLevel: "info", logStream: capture.stream });
+
+    await app.inject({ method: "GET", url: "/health?token=abc123-QUERYLEAK&email=a%40b.example" });
+    await app.inject({ method: "GET", url: "/no-such-route?reset=xyz789-QUERYLEAK" });
+
+    const raw = capture.raw();
+    expect(raw).not.toContain("QUERYLEAK");
+    expect(raw).not.toContain("a%40b.example");
+    const urls = capture
+      .lines()
+      .filter((line) => line["msg"] === "incoming request")
+      .map((line) => (line["req"] as { url: string }).url);
+    expect(urls).toEqual(["/health?[query omitted]", "/no-such-route?[query omitted]"]);
+  });
+
+  it("redacts a secret property on an error, and still logs its message and stack", () => {
+    const capture = createLogCapture();
+    app = buildApp({ logLevel: "info", logStream: capture.stream });
+    const error = Object.assign(new Error("upstream call failed"), {
+      config: { headers: { Authorization: "Bearer err-LEAK" }, password: "err-pw-LEAK" },
+      apiToken: "err-token-LEAK",
+    });
+
+    app.log.error({ err: error }, "call failed");
+
+    expect(capture.raw()).not.toMatch(/err-LEAK|err-pw-LEAK|err-token-LEAK/);
+    const err = capture.lines().find((l) => l["msg"] === "call failed")!["err"] as Record<
+      string,
+      unknown
+    >;
+    expect(err["message"]).toBe("upstream call failed");
+    expect(err["stack"]).toEqual(expect.stringContaining("Error: upstream call failed"));
+    expect(err["apiToken"]).toBe(REDACTED);
+    expect(err["config"]).toEqual({ headers: { Authorization: REDACTED }, password: REDACTED });
+  });
+
+  it("logs an error's real class name as its type, not 'Object'", () => {
+    class UpstreamError extends Error {}
+    const capture = createLogCapture();
+    app = buildApp({ logLevel: "info", logStream: capture.stream });
+
+    app.log.error({ err: new TypeError("bad input") }, "a type error");
+    app.log.error({ err: new UpstreamError("gateway said no") }, "a custom error");
+
+    const types = capture
+      .lines()
+      .filter((line) => line["err"] !== undefined)
+      .map((line) => (line["err"] as { type: string }).type);
+    expect(types).toEqual(["TypeError", "UpstreamError"]);
+  });
+
+  it("does not crash on a circular object", () => {
+    const capture = createLogCapture();
+    app = buildApp({ logLevel: "info", logStream: capture.stream });
+    const loop: Record<string, unknown> = { name: "loop", password: "loop-LEAK" };
+    loop["self"] = loop;
+
+    app.log.info({ loop }, "circular");
+
+    expect(capture.raw()).not.toContain("loop-LEAK");
+    expect(capture.lines().find((l) => l["msg"] === "circular")).toBeDefined();
+  });
+});

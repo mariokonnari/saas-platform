@@ -1,0 +1,24 @@
+sequenceDiagram
+    autonumber
+    participant B as Browser
+    participant V as Vite dev server<br/>127.0.0.1:5180
+    participant A as API<br/>127.0.0.1:3100
+    participant S as @saas/shared<br/>healthResponseSchema
+
+    B->>V: GET / (the placeholder page, one origin)
+    B->>V: GET /api/health (relative URL, same origin, so cookies stay same-site)
+    V->>V: proxy rule for /api: remove the prefix, changeOrigin off
+    V->>A: GET /health (Host 127.0.0.1:5180 is kept)
+    A->>A: log the request without its query string
+    A->>S: build the body with the schema
+    A-->>V: 200 {"status":"ok"}, cache-control no-store
+    V-->>B: 200 {"status":"ok"}
+    B->>S: fetchHealth parses the body with the same schema
+    B->>B: the page shows "API status: ok"
+
+    alt the API is down or answers non-2xx
+        V-->>B: an error status
+        B->>B: fetchHealth rejects, the page shows "API status: unreachable"
+    end
+
+    Note over V,A: Production must do the same: a reverse proxy removes /api, because the API has no /api prefix (ADR 0011 paths start at /organizations/...).
