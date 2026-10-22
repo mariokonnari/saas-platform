@@ -18,7 +18,7 @@ A multi-tenant B2B SaaS, built as a **portfolio project to prepare for interview
 | Lint and test guardrails | Built | Import-boundary rules proven by fixtures that must fail; a two-layer skipped-test guard; Vitest in every workspace |
 | API, worker, ops, web shells | Built | Fastify `GET /health` only, redacting logger, generic error handler, graceful shutdown; worker and ops entry points that do nothing yet; a React placeholder page behind a dev proxy |
 | CI | Built | GitHub Actions: `check`, `guard` and `signals` jobs, actions pinned to commits |
-| Runnable spike (Drizzle, pg-boss, route registry) | In progress | Done so far: Drizzle migrations, a drift check and a hand-written partitioned table, on a real PostgreSQL. Still to run: constraints, pg-boss in one transaction, Fastify route checks. Results are recorded when the step ends |
+| Runnable spike (Drizzle, pg-boss, route registry) | In progress | Done so far, on a real PostgreSQL: Drizzle migrations with a drift check and a hand-written partitioned table; composite foreign keys, CHECK, per-organization and partial unique constraints; case-insensitive email two ways; advisory locks. Still to run: pg-boss in one transaction, Fastify route checks. Results are recorded when the step ends |
 | Test harness and database roles | Planned | Real PostgreSQL in tests, least-privilege roles |
 | Design foundation | Planned | Tokens, base components, design principles |
 | Tenant data layer (users, organizations, memberships, projects) | Planned | The first tables and the cross-tenant leak tests |

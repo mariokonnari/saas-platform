@@ -6,9 +6,13 @@ import config from "../spike/drizzle.config.js";
 import { dumpCatalog } from "./support/catalog.js";
 import {
   assertSpikeDatabaseName,
-  createThrowawayDatabase,
+  createdAt,
+  dropStaleThrowawayDatabases,
   databaseExists,
+  dropDatabase,
+  urlForDatabase,
   requireDatabase,
+  trackThrowawayDatabases,
   type ThrowawayDatabase,
 } from "./support/database.js";
 import {
@@ -34,20 +38,12 @@ const expectedCatalog = readFileSync(
   "utf8",
 );
 
-/** Created in beforeAll, dropped in afterAll, even when a test fails. */
-function throwawayDatabases() {
-  const created: ThrowawayDatabase[] = [];
-  return {
-    async create(): Promise<ThrowawayDatabase> {
-      const database = await createThrowawayDatabase();
-      created.push(database);
-      return database;
-    },
-    async dropAll() {
-      await Promise.all(created.map((database) => database.drop()));
-    },
-    names: () => created.map((database) => database.name),
-  };
+/** How many migrations the committed journal lists. */
+function journalLength(): number {
+  const journal = JSON.parse(
+    readFileSync(path.join(spikeMigrations, "meta", "_journal.json"), "utf8"),
+  ) as { entries: unknown[] };
+  return journal.entries.length;
 }
 
 async function migrated(database: ThrowawayDatabase, folder: string = spikeMigrations) {
@@ -72,8 +68,8 @@ describe("the test database is the pinned, real PostgreSQL", () => {
 });
 
 describe("migrations run on a real PostgreSQL (assumptions 3 and 16, S6)", SLOW, () => {
-  const databases = throwawayDatabases();
-  afterAll(() => databases.dropAll());
+  const databases = trackThrowawayDatabases();
+  afterAll(() => databases.finish());
 
   it("migrates an empty database with the reviewed SQL, in journal order, once each", async () => {
     const database = await databases.create();
@@ -88,11 +84,15 @@ describe("migrations run on a real PostgreSQL (assumptions 3 and 16, S6)", SLOW,
         "spike_audit_like",
         "spike_organizations",
         "spike_projects",
+        "spike_task_notes",
+        "spike_tasks",
+        "spike_users_citext",
+        "spike_users_lower",
       ]);
       const applied = await client.query(
         "SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations",
       );
-      expect(applied.rows[0].n).toBe(2);
+      expect(applied.rows[0].n).toBe(journalLength());
     } finally {
       await client.end();
     }
@@ -100,7 +100,7 @@ describe("migrations run on a real PostgreSQL (assumptions 3 and 16, S6)", SLOW,
     await migrated(database); // a second run applies nothing
     expect(
       await scalar<number>(database, "SELECT count(*)::int FROM drizzle.__drizzle_migrations"),
-    ).toBe(2);
+    ).toBe(journalLength());
   });
 
   it("the migrate and drop commands refuse any database that is not a spike database", () => {
@@ -118,6 +118,39 @@ describe("migrations run on a real PostgreSQL (assumptions 3 and 16, S6)", SLOW,
     expect(() => assertSpikeDatabaseName("spike_0a1b2c3d4e5f")).not.toThrow();
   });
 
+  it("sweeps a stale throwaway database, and leaves a fresh one and one that is in use", async () => {
+    const { Client } = await import("pg");
+    const { adminUrl } = await import("./support/database.js");
+    const make = async (name: string) => {
+      const admin = new Client({ connectionString: adminUrl() });
+      await admin.connect();
+      try {
+        await admin.query(`CREATE DATABASE ${name}`);
+      } finally {
+        await admin.end();
+      }
+    };
+    const now = Date.now();
+    const stale = `spike_${(now - 2 * 3_600_000).toString(36)}_aaaaaaaa`;
+    const staleInUse = `spike_${(now - 2 * 3_600_000).toString(36)}_bbbbbbbb`;
+    const fresh = `spike_${now.toString(36)}_cccccccc`;
+    for (const name of [stale, staleInUse, fresh]) await make(name);
+    const inUse = new Client({ connectionString: urlForDatabase(staleInUse) });
+    await inUse.connect();
+    try {
+      expect(createdAt(stale)).toBe(now - 2 * 3_600_000);
+      expect(createdAt("saas_dev")).toBeUndefined();
+      expect(await dropStaleThrowawayDatabases(3_600_000, now)).toEqual([stale]);
+      expect(await databaseExists(stale)).toBe(false);
+      expect(await databaseExists(staleInUse)).toBe(true); // somebody is connected: not touched
+      expect(await databaseExists(fresh)).toBe(true); // not old enough: not touched
+    } finally {
+      await inUse.end();
+      await dropDatabase(staleInUse);
+      await dropDatabase(fresh);
+    }
+  });
+
   it("drops the throwaway database it created (no leftovers)", async () => {
     const database = await databases.create();
     expect(await databaseExists(database.name)).toBe(true);
@@ -127,8 +160,8 @@ describe("migrations run on a real PostgreSQL (assumptions 3 and 16, S6)", SLOW,
 });
 
 describe("drift check, prong 1: drizzle-kit generate finds nothing to add (S6, 16g)", SLOW, () => {
-  const databases = throwawayDatabases();
-  afterAll(() => databases.dropAll());
+  const databases = trackThrowawayDatabases();
+  afterAll(() => databases.finish());
 
   it("after a fresh database is migrated, generate produces no new migration", async () => {
     const database = await databases.create();
@@ -185,8 +218,8 @@ describe(
   "drift check, prong 2: the migrated database matches the expected catalog (S6, 16g)",
   SLOW,
   () => {
-    const databases = throwawayDatabases();
-    afterAll(() => databases.dropAll());
+    const databases = trackThrowawayDatabases();
+    afterAll(() => databases.finish());
 
     it("a fresh database migrated by the committed SQL has exactly the expected tables, columns, constraints and indexes", async () => {
       const database = await databases.create();
@@ -235,8 +268,8 @@ describe(
 );
 
 describe("a hand-written PARTITION BY table survives drizzle-kit (A1, 16f)", SLOW, () => {
-  const databases = throwawayDatabases();
-  afterAll(() => databases.dropAll());
+  const databases = trackThrowawayDatabases();
+  afterAll(() => databases.finish());
 
   const filter = config.tablesFilter as string[];
 
@@ -294,11 +327,10 @@ describe("a hand-written PARTITION BY table survives drizzle-kit (A1, 16f)", SLO
     expect(filter).toEqual(["!spike_audit_like*"]);
   });
 
-  it("push WITH the tablesFilter changes nothing: the table, its partitions and its row stay", async () => {
+  it("push WITH the tablesFilter never mentions the partitioned table: it, its partitions and its row stay", async () => {
     const database = await migratedWithRow();
     const result = await push(database, filter);
-    expect(result.code).toBe(0);
-    expect(result.output).toContain("No changes detected");
+    expect(result.output).not.toContain("spike_audit_like");
     expect(await scalar<number>(database, "SELECT count(*)::int FROM spike_audit_like")).toBe(1);
     expect(
       await scalar<number>(
@@ -306,6 +338,25 @@ describe("a hand-written PARTITION BY table survives drizzle-kit (A1, 16f)", SLO
         "SELECT count(*)::int FROM pg_inherits WHERE inhparent = 'spike_audit_like'::regclass",
       ),
     ).toBe(2);
+  });
+
+  it("FINDING (16g, issue #6256): on a database that matches the schema, push proposes to drop and re-create the composite foreign keys", async () => {
+    const database = await migratedWithRow();
+    const result = await push(database, filter);
+    expect(result.output).toContain('DROP CONSTRAINT "spike_tasks_project_fk"');
+    expect(result.output).toContain(
+      'ADD CONSTRAINT "spike_tasks_project_fk" FOREIGN KEY ("organization_id","project_id")',
+    );
+    // In this run PostgreSQL refused the first statement (2BP01, other objects depend on it), so nothing
+    // changed. That is the luck of the statement order, not a safeguard: the constraints that keep one
+    // organization's rows away from another's were on the list to be dropped.
+    expect(result.output).toContain("cannot drop constraint");
+    expect(
+      await scalar<number>(
+        database,
+        "SELECT count(*)::int FROM pg_constraint WHERE conname = 'spike_tasks_project_fk'",
+      ),
+    ).toBe(1);
   });
 
   it("negative control: push WITHOUT the tablesFilter drops the partitions and the row with them", async () => {

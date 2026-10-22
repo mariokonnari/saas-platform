@@ -1,3 +1,4 @@
+extension citext
 partitioned table spike_audit_like
   partition by RANGE (occurred_at)
   column id bigint NOT NULL
@@ -30,7 +31,48 @@ table spike_projects
   column name text NOT NULL
   column created_at timestamp with time zone NOT NULL DEFAULT now()
   constraint spike_projects_organization_id_id_unique UNIQUE (organization_id, id)
+  constraint spike_projects_organization_id_name_unique UNIQUE (organization_id, name)
   constraint spike_projects_organization_id_spike_organizations_id_fk FOREIGN KEY (organization_id) REFERENCES spike_organizations(id)
   constraint spike_projects_pkey PRIMARY KEY (id)
   index CREATE UNIQUE INDEX spike_projects_organization_id_id_unique ON public.spike_projects USING btree (organization_id, id)
+  index CREATE UNIQUE INDEX spike_projects_organization_id_name_unique ON public.spike_projects USING btree (organization_id, name)
   index CREATE UNIQUE INDEX spike_projects_pkey ON public.spike_projects USING btree (id)
+table spike_task_notes
+  column id uuid NOT NULL DEFAULT gen_random_uuid()
+  column organization_id uuid NOT NULL
+  column task_id uuid NOT NULL
+  column body text NOT NULL
+  constraint spike_task_notes_organization_id_spike_organizations_id_fk FOREIGN KEY (organization_id) REFERENCES spike_organizations(id)
+  constraint spike_task_notes_pkey PRIMARY KEY (id)
+  constraint spike_task_notes_task_fk FOREIGN KEY (organization_id, task_id) REFERENCES spike_tasks(organization_id, id)
+  index CREATE UNIQUE INDEX spike_task_notes_pkey ON public.spike_task_notes USING btree (id)
+table spike_tasks
+  column id uuid NOT NULL DEFAULT gen_random_uuid()
+  column organization_id uuid NOT NULL
+  column project_id uuid NOT NULL
+  column title text NOT NULL
+  column status text NOT NULL DEFAULT 'open'::text
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint spike_tasks_organization_id_id_unique UNIQUE (organization_id, id)
+  constraint spike_tasks_organization_id_spike_organizations_id_fk FOREIGN KEY (organization_id) REFERENCES spike_organizations(id)
+  constraint spike_tasks_pkey PRIMARY KEY (id)
+  constraint spike_tasks_project_fk FOREIGN KEY (organization_id, project_id) REFERENCES spike_projects(organization_id, id)
+  constraint spike_tasks_status_check CHECK ((status = ANY (ARRAY['open'::text, 'done'::text])))
+  index CREATE UNIQUE INDEX spike_tasks_open_title_unique ON public.spike_tasks USING btree (organization_id, project_id, title) WHERE (status = 'open'::text)
+  index CREATE UNIQUE INDEX spike_tasks_organization_id_id_unique ON public.spike_tasks USING btree (organization_id, id)
+  index CREATE UNIQUE INDEX spike_tasks_pkey ON public.spike_tasks USING btree (id)
+table spike_users_citext
+  column id uuid NOT NULL DEFAULT gen_random_uuid()
+  column email citext NOT NULL
+  column name text NOT NULL
+  constraint spike_users_citext_email_unique UNIQUE (email)
+  constraint spike_users_citext_pkey PRIMARY KEY (id)
+  index CREATE UNIQUE INDEX spike_users_citext_email_unique ON public.spike_users_citext USING btree (email)
+  index CREATE UNIQUE INDEX spike_users_citext_pkey ON public.spike_users_citext USING btree (id)
+table spike_users_lower
+  column id uuid NOT NULL DEFAULT gen_random_uuid()
+  column email text NOT NULL
+  column name text NOT NULL
+  constraint spike_users_lower_pkey PRIMARY KEY (id)
+  index CREATE UNIQUE INDEX spike_users_lower_email_unique ON public.spike_users_lower USING btree (lower(email))
+  index CREATE UNIQUE INDEX spike_users_lower_pkey ON public.spike_users_lower USING btree (id)

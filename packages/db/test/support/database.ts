@@ -99,7 +99,9 @@ export interface ThrowawayDatabase {
 /** Creates an empty database that exists only for one test file, and returns the way to drop it. */
 export async function createThrowawayDatabase(): Promise<ThrowawayDatabase> {
   await requireDatabase();
-  const name = `${SPIKE_DATABASE_PREFIX}${randomBytes(6).toString("hex")}`;
+  await sweepOnce();
+  // The creation time is part of the name (base 36), so a database left behind by a killed run can be recognised as stale.
+  const name = `${SPIKE_DATABASE_PREFIX}${Date.now().toString(36)}_${randomBytes(4).toString("hex")}`;
   assertSpikeDatabaseName(name);
   const admin = new pg.Client({ connectionString: adminUrl() });
   await admin.connect();
@@ -144,4 +146,94 @@ export async function databaseExists(name: string): Promise<boolean> {
   } finally {
     await admin.end();
   }
+}
+
+/** How many client connections are open to a database right now (the admin connection is not counted). */
+export async function openConnections(name: string): Promise<number> {
+  const admin = new pg.Client({ connectionString: adminUrl() });
+  await admin.connect();
+  try {
+    const result = await admin.query(
+      "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1 AND backend_type = 'client backend' AND pid <> pg_backend_pid()",
+      [name],
+    );
+    return result.rows[0].n as number;
+  } finally {
+    await admin.end();
+  }
+}
+
+/**
+ * The throwaway databases of one test file. `finish()` first checks that no connection to any of them is
+ * still open, then drops them (even when the check fails). Dropping with FORCE would hide a leaked
+ * connection, so the check comes first: "no leaked connections after the tests" is a test, not a hope.
+ */
+export function trackThrowawayDatabases() {
+  const created: ThrowawayDatabase[] = [];
+  return {
+    async create(): Promise<ThrowawayDatabase> {
+      const database = await createThrowawayDatabase();
+      created.push(database);
+      return database;
+    },
+    async finish(): Promise<void> {
+      try {
+        const leaks: string[] = [];
+        for (const database of created) {
+          const open = await openConnections(database.name);
+          if (open > 0) leaks.push(`${database.name}: ${open} open connection(s)`);
+        }
+        if (leaks.length > 0)
+          throw new Error(`Leaked connections after the tests: ${leaks.join("; ")}`);
+      } finally {
+        await Promise.all(created.map((database) => database.drop()));
+      }
+    },
+  };
+}
+
+/** When a throwaway database was created, read back from its name, or undefined for any other name. */
+export function createdAt(name: string): number | undefined {
+  const match = new RegExp(`^${SPIKE_DATABASE_PREFIX}([a-z0-9]+)_[0-9a-f]{8}$`).exec(name);
+  if (!match) return undefined;
+  const time = Number.parseInt(match[1]!, 36);
+  return Number.isFinite(time) ? time : undefined;
+}
+
+/**
+ * Drops throwaway databases that a killed or hung run left behind: older than `maxAgeMs`, and with no open
+ * session. A database whose age cannot be read, or that anyone is connected to, is never touched.
+ * Returns the names it dropped.
+ */
+export async function dropStaleThrowawayDatabases(
+  maxAgeMs = 60 * 60 * 1000,
+  now = Date.now(),
+): Promise<string[]> {
+  const admin = new pg.Client({ connectionString: adminUrl() });
+  await admin.connect();
+  const dropped: string[] = [];
+  try {
+    const listed = await admin.query<{ datname: string; sessions: number }>(
+      `SELECT d.datname, (SELECT count(*)::int FROM pg_stat_activity a WHERE a.datname = d.datname) AS sessions
+         FROM pg_database d WHERE d.datname ~ '^spike_'`,
+    );
+    for (const { datname, sessions } of listed.rows) {
+      const created = createdAt(datname);
+      if (created === undefined || sessions > 0 || now - created < maxAgeMs) continue;
+      assertSpikeDatabaseName(datname);
+      await admin.query(`DROP DATABASE IF EXISTS ${datname} WITH (FORCE)`);
+      dropped.push(datname);
+    }
+  } finally {
+    await admin.end();
+  }
+  return dropped;
+}
+
+let swept = false;
+/** Once per test process, so the first database a test file creates also cleans up after earlier runs. */
+async function sweepOnce(): Promise<void> {
+  if (swept) return;
+  swept = true;
+  await dropStaleThrowawayDatabases();
 }

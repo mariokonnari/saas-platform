@@ -27,7 +27,11 @@ export async function dumpCatalog(client: pg.Client): Promise<string> {
      WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
      ORDER BY c.relname COLLATE "C"`);
 
-  const lines: string[] = [];
+  // Hand-written migrations install extensions (drizzle-kit cannot), so the dump lists them. No version: it differs by PostgreSQL major.
+  const extensions = await client.query<{ extname: string }>(
+    "SELECT extname FROM pg_extension WHERE extname <> 'plpgsql' ORDER BY extname COLLATE \"C\"",
+  );
+  const lines: string[] = extensions.rows.map((row) => `extension ${row.extname}`);
   for (const table of tables.rows) {
     const kind = table.relkind === "p" ? "partitioned table" : "table";
     lines.push(`${kind} ${table.relname}`);
