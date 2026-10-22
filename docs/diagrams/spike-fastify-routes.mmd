@@ -1,0 +1,45 @@
+sequenceDiagram
+    %% Runnable spike, sub-step E: the route registry, the organization group and the webhook raw body.
+    %% Source of the diagram embedded in docs/project-brief.md (decision note N67). Keep the two in sync.
+    autonumber
+    participant Boot as Startup (buildApp)
+    participant F as Fastify
+    participant Reg as Registry (root onRoute hook)
+    participant Grp as Organization group (plain plugin)
+    participant WH as Webhook plugin (its own parser)
+    participant C as Client
+
+    Note over Boot,WH: Startup, before any request. The registry hook is installed FIRST: a route registered before it is never seen.
+    Boot->>F: addHook onRoute (the registry)
+    Boot->>F: register routes, the group and the webhook plugin
+    F->>Reg: onRoute for every route (GET also gives a HEAD route, all() gives a list of methods)
+    Reg->>Reg: throw if config.policy is missing or malformed
+    F->>Grp: onRoute inside the group (the root hook ran before this one)
+    Grp->>Grp: mark the route "through the group", refuse a route that is not organization-scoped
+    Note over Reg: In an async plugin a throw makes ready() reject. At root level it throws from app.get(). In a callback-style plugin it is an uncaught exception.
+
+    Note over C,WH: A request to an organization route
+    C->>F: GET or DELETE /organizations/ORG/projects/ID
+    F->>Grp: onRequest hook, before the body is read or validated
+    Grp->>Grp: one membership lookup for (user, ORG)
+    alt no user
+        Grp-->>C: 401
+    else not a member, or the organization does not exist (one code path)
+        Grp-->>C: 404, identical body and headers in both cases
+    else a member
+        Grp->>F: request.organization = the verified context, built from the membership row
+        F-->>C: the handler runs and answers
+    end
+
+    Note over C,WH: A webhook request, and any other route
+    C->>F: POST /webhooks/stripe (raw bytes, stripe-signature)
+    F->>WH: the parser of this plugin hands the body over as a Buffer
+    WH->>WH: verify the signature on the exact bytes, with a fake secret in tests
+    alt valid
+        WH-->>C: 200
+    else tampered, missing header, old timestamp, wrong secret
+        WH->>WH: log a fixed message only, never the SDK error (it holds the signature and the payload)
+        WH-->>C: 400, the same generic body for every reason
+    end
+    C->>F: POST /spike/echo (JSON)
+    F-->>C: parsed normally, the webhook parser does not reach this route
