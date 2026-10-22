@@ -87,7 +87,7 @@ docker compose down -v     # also deletes the database volume: a fresh, empty da
 ## Running the apps
 
 ```powershell
-docker compose up -d --wait   # optional for now: nothing uses the database yet
+docker compose up -d --wait   # needed by the database tests, not by pnpm dev itself
 pnpm dev
 ```
 
@@ -147,7 +147,7 @@ Windows: Ctrl+C reaches the handlers, but `taskkill` and `process.kill("SIGTERM"
 
 ## Checks
 
-Run from the repository root. The services do not need to be running yet (no test uses the database until step c).
+Run from the repository root. `pnpm test` includes the `packages/db` tests, which use a real PostgreSQL: start it first with `docker compose up -d --wait`. They create and drop their own throwaway `spike_*` databases with the `MIGRATION_DATABASE_URL` of your `.env`, and when the database is down they fail with a message that says so. They never skip.
 
 | Command | What it does |
 |---|---|

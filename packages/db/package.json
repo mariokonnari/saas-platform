@@ -4,18 +4,26 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "vitest run"
+    "test": "vitest run",
+    "spike:migrate": "tsc -b && node dist/test/support/migrate-cli.js",
+    "spike:generate": "drizzle-kit generate --config spike/drizzle.config.ts"
   },
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
     }
   },
   "dependencies": {
-    "@saas/shared": "workspace:*"
+    "@saas/shared": "workspace:*",
+    "drizzle-orm": "0.45.4",
+    "pg": "8.23.1",
+    "pg-boss": "12.38.0"
   },
   "devDependencies": {
-    "vitest": "5.0.5"
+    "@types/pg": "8.23.1",
+    "drizzle-kit": "0.31.11",
+    "vitest": "5.0.5",
+    "@types/node": "24.19.2"
   }
 }

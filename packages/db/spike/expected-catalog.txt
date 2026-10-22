@@ -1,0 +1,36 @@
+partitioned table spike_audit_like
+  partition by RANGE (occurred_at)
+  column id bigint NOT NULL
+  column occurred_at timestamp with time zone NOT NULL
+  column organization_id uuid NOT NULL
+  column action text NOT NULL
+  constraint spike_audit_like_pk PRIMARY KEY (id, occurred_at)
+  index CREATE UNIQUE INDEX spike_audit_like_pk ON ONLY public.spike_audit_like USING btree (id, occurred_at)
+table spike_audit_like_2026_10
+  partition of spike_audit_like FOR VALUES FROM ('2026-10-01 00:00:00+00') TO ('2026-11-01 00:00:00+00')
+  column id bigint NOT NULL
+  column occurred_at timestamp with time zone NOT NULL
+  column organization_id uuid NOT NULL
+  column action text NOT NULL
+table spike_audit_like_default
+  partition of spike_audit_like DEFAULT
+  column id bigint NOT NULL
+  column occurred_at timestamp with time zone NOT NULL
+  column organization_id uuid NOT NULL
+  column action text NOT NULL
+table spike_organizations
+  column id uuid NOT NULL DEFAULT gen_random_uuid()
+  column name text NOT NULL
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint spike_organizations_pkey PRIMARY KEY (id)
+  index CREATE UNIQUE INDEX spike_organizations_pkey ON public.spike_organizations USING btree (id)
+table spike_projects
+  column id uuid NOT NULL DEFAULT gen_random_uuid()
+  column organization_id uuid NOT NULL
+  column name text NOT NULL
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint spike_projects_organization_id_id_unique UNIQUE (organization_id, id)
+  constraint spike_projects_organization_id_spike_organizations_id_fk FOREIGN KEY (organization_id) REFERENCES spike_organizations(id)
+  constraint spike_projects_pkey PRIMARY KEY (id)
+  index CREATE UNIQUE INDEX spike_projects_organization_id_id_unique ON public.spike_projects USING btree (organization_id, id)
+  index CREATE UNIQUE INDEX spike_projects_pkey ON public.spike_projects USING btree (id)
