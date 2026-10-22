@@ -148,6 +148,63 @@ export async function databaseExists(name: string): Promise<boolean> {
   }
 }
 
+/** Prefix of every role the spike creates. Roles belong to the whole server, not to one database. */
+export const SPIKE_ROLE_PREFIX = "spike_role_";
+
+export function assertSpikeRoleName(name: string | undefined): asserts name is string {
+  if (name === undefined || !new RegExp(`^${SPIKE_ROLE_PREFIX}[a-z0-9]+_[0-9a-f]{8}$`).test(name)) {
+    throw new Error(
+      `Refusing role "${name ?? ""}": only ${SPIKE_ROLE_PREFIX}* roles are throwaway.`,
+    );
+  }
+}
+
+export interface ThrowawayRole {
+  name: string;
+  /** The connection string of this role for a database. The password is fake and only ever local. */
+  urlFor(database: ThrowawayDatabase): string;
+}
+
+/**
+ * Creates a login role that stands in for a restricted runtime role: not a superuser, no CREATEDB, no
+ * CREATEROLE, and no privilege on anything until a test grants it. The real roles arrive in step c2.
+ */
+export async function createThrowawayRole(): Promise<ThrowawayRole> {
+  const name = `${SPIKE_ROLE_PREFIX}${Date.now().toString(36)}_${randomBytes(4).toString("hex")}`;
+  assertSpikeRoleName(name);
+  const password = "fake-not-a-secret";
+  const admin = new pg.Client({ connectionString: adminUrl() });
+  await admin.connect();
+  try {
+    await admin.query(
+      `CREATE ROLE ${name} LOGIN PASSWORD '${password}' NOSUPERUSER NOCREATEDB NOCREATEROLE`,
+    );
+  } finally {
+    await admin.end();
+  }
+  return {
+    name,
+    urlFor(database) {
+      const url = new URL(database.url);
+      url.username = name;
+      url.password = password;
+      return url.toString();
+    },
+  };
+}
+
+/** Drops a throwaway role. The databases it has privileges in must be dropped first. */
+export async function dropRole(name: string): Promise<void> {
+  assertSpikeRoleName(name);
+  const admin = new pg.Client({ connectionString: adminUrl() });
+  await admin.connect();
+  try {
+    await admin.query(`DROP ROLE IF EXISTS ${name}`);
+  } finally {
+    await admin.end();
+  }
+}
+
 /** How many client connections are open to a database right now (the admin connection is not counted). */
 export async function openConnections(name: string): Promise<number> {
   const admin = new pg.Client({ connectionString: adminUrl() });
@@ -170,11 +227,18 @@ export async function openConnections(name: string): Promise<number> {
  */
 export function trackThrowawayDatabases() {
   const created: ThrowawayDatabase[] = [];
+  const roles: ThrowawayRole[] = [];
   return {
     async create(): Promise<ThrowawayDatabase> {
       const database = await createThrowawayDatabase();
       created.push(database);
       return database;
+    },
+    /** A throwaway role, dropped by `finish()` after the databases it has privileges in. */
+    async createRole(): Promise<ThrowawayRole> {
+      const role = await createThrowawayRole();
+      roles.push(role);
+      return role;
     },
     async finish(): Promise<void> {
       try {
@@ -187,6 +251,7 @@ export function trackThrowawayDatabases() {
           throw new Error(`Leaked connections after the tests: ${leaks.join("; ")}`);
       } finally {
         await Promise.all(created.map((database) => database.drop()));
+        await Promise.all(roles.map((role) => dropRole(role.name)));
       }
     },
   };
@@ -236,4 +301,37 @@ async function sweepOnce(): Promise<void> {
   if (swept) return;
   swept = true;
   await dropStaleThrowawayDatabases();
+  await dropStaleThrowawayRoles();
+}
+
+/**
+ * Drops throwaway roles that a killed run left behind, older than `maxAgeMs`. A role that still has
+ * privileges in a database that exists cannot be dropped, and is left alone. Returns the names it dropped.
+ */
+export async function dropStaleThrowawayRoles(
+  maxAgeMs = 60 * 60 * 1000,
+  now = Date.now(),
+): Promise<string[]> {
+  const admin = new pg.Client({ connectionString: adminUrl() });
+  await admin.connect();
+  const dropped: string[] = [];
+  try {
+    const listed = await admin.query<{ rolname: string }>(
+      `SELECT rolname FROM pg_roles WHERE rolname ~ '^${SPIKE_ROLE_PREFIX}'`,
+    );
+    for (const { rolname } of listed.rows) {
+      const match = new RegExp(`^${SPIKE_ROLE_PREFIX}([a-z0-9]+)_[0-9a-f]{8}$`).exec(rolname);
+      const created = match ? Number.parseInt(match[1]!, 36) : Number.NaN;
+      if (!Number.isFinite(created) || now - created < maxAgeMs) continue;
+      try {
+        await admin.query(`DROP ROLE IF EXISTS ${rolname}`);
+        dropped.push(rolname);
+      } catch {
+        // Still referenced by a database that exists: its own database will be swept first next time.
+      }
+    }
+  } finally {
+    await admin.end();
+  }
+  return dropped;
 }
