@@ -18,7 +18,7 @@ A multi-tenant B2B SaaS, built as a **portfolio project to prepare for interview
 | Lint and test guardrails | Built | Import-boundary rules proven by fixtures that must fail; a two-layer skipped-test guard; Vitest in every workspace |
 | API, worker, ops, web shells | Built | Fastify `GET /health` only, redacting logger, generic error handler, graceful shutdown; worker and ops entry points that do nothing yet; a React placeholder page behind a dev proxy |
 | CI | Built | GitHub Actions: `check`, `guard` and `signals` jobs, actions pinned to commits |
-| Runnable spike (Drizzle, pg-boss, route registry) | In progress | Done so far, on a real PostgreSQL: Drizzle migrations with a drift check and a hand-written partitioned table; composite foreign keys, CHECK, per-organization and partial unique constraints; case-insensitive email two ways; advisory locks. Still to run: pg-boss in one transaction, Fastify route checks. Results are recorded when the step ends |
+| Runnable spike (Drizzle, pg-boss, route registry) | In progress | Done so far, on a real PostgreSQL: Drizzle migrations with a drift check and a hand-written partitioned table; composite foreign keys, CHECK, per-organization and partial unique constraints; case-insensitive email two ways; advisory locks; pg-boss and Drizzle sharing one transaction (a rolled-back transaction leaves no job, a committed one leaves exactly one), tested as a restricted role. Still to run: Fastify route checks. Results are recorded when the step ends |
 | Test harness and database roles | Planned | Real PostgreSQL in tests, least-privilege roles |
 | Design foundation | Planned | Tokens, base components, design principles |
 | Tenant data layer (users, organizations, memberships, projects) | Planned | The first tables and the cross-tenant leak tests |
@@ -51,8 +51,8 @@ pnpm guard       # after pnpm test: fails if a protected test was skipped
 pnpm build
 ```
 
-- Unit and in-process tests cover the shells. Meta-tests prove that each lint rule and the skipped-test guard **fail** on deliberately violating fixtures. The tests in `packages/db` use a real PostgreSQL (throwaway `spike_*` databases, created and dropped by the tests): they need `docker compose up -d --wait` and **fail, never skip,** when it is down. CI does not supply the database to them yet; that is a later commit of the runnable-spike pull request.
-- CI (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests. `check` runs lint, typecheck, build and tests next to a PostgreSQL 18 service; `guard` is the skipped-test guard as its own job; `signals` sends a real SIGTERM to the compiled API and worker and needs Linux. Every action is pinned to a commit. A Playwright job is planned and deliberately absent.
+- Unit and in-process tests cover the shells. Meta-tests prove that each lint rule and the skipped-test guard **fail** on deliberately violating fixtures. The tests in `packages/db` use a real PostgreSQL (throwaway `spike_*` databases, created and dropped by the tests): they need `docker compose up -d --wait` and **fail, never skip,** when it is down. In CI, the `check` and `guard` jobs each run a PostgreSQL 18.6 service container with fake credentials and pass its URL to the step that runs the tests.
+- CI (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests. `check` runs lint, typecheck, build and tests next to a PostgreSQL 18 service; `guard` is the skipped-test guard as its own job, with the same PostgreSQL service because it runs the same tests; `signals` sends a real SIGTERM to the compiled API and worker and needs Linux. Every action is pinned to a commit. A Playwright job is planned and deliberately absent.
 - Whether a red job blocks a merge is a GitHub repository setting, not something in this code.
 
 ## Architecture
