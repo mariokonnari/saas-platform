@@ -201,7 +201,7 @@ describe("ADR 0008: the CI workflow, PostgreSQL service and Playwright", () => {
     const composeTag = /^\s+image: (postgres:\S+)$/m.exec(read("compose.yaml"))![1]!;
     expect(composeTag).toMatch(/^postgres:\d+\.\d+-\w+$/); // exact: no latest, no bare major
     const mentions = [...code.matchAll(/postgres:[\w.-]+/g)].map((match) => match[0]);
-    expect(mentions.length).toBeGreaterThanOrEqual(2); // the service image and the docker filter
+    expect(mentions.length).toBeGreaterThanOrEqual(3); // the service image of check and of guard, and the docker filter
     for (const mention of mentions) expect(mention).toBe(composeTag);
   });
 
@@ -212,7 +212,6 @@ describe("ADR 0008: the CI workflow, PostgreSQL service and Playwright", () => {
     expect(check).toContain("SHOW server_version_num");
     expect(check).toContain("SELECT version()");
     expect(check).toMatch(/18\?\?\?\?\) ;;/);
-    expect(jobs().get("guard")!.join("\n")).not.toContain("services:");
   });
 
   it("has no Playwright job: a placeholder job with a skip condition would look like a pass", () => {
@@ -222,5 +221,155 @@ describe("ADR 0008: the CI workflow, PostgreSQL service and Playwright", () => {
     expect(
       allLines.some((line) => line.trim().startsWith("#") && line.includes("PLAYWRIGHT")),
     ).toBe(true);
+  });
+});
+
+// The database in CI (sub-step D of the runnable spike). The tests of packages/db need a real PostgreSQL, so
+// the two jobs that run them, check and guard, get the same service. These rules are a function of the
+// workflow text so that each one can be shown to fail on a copy with one deliberate change.
+function databasePolicyProblems(workflowText: string): string[] {
+  const lines = workflowText
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .filter((line) => line.trim() !== "" && !line.trim().startsWith("#"));
+  const perJob = new Map<string, string[]>();
+  let current: string[] | undefined;
+  for (const line of lines.slice(lines.indexOf("jobs:") + 1)) {
+    const header = /^ {2}([a-z][a-z0-9-]*):\s*$/.exec(line);
+    if (header) perJob.set(header[1]!, (current = []));
+    else current?.push(line);
+  }
+
+  const problems: string[] = [];
+  const serviceOf = (job: string) => {
+    const body = perJob.get(job) ?? [];
+    const at = body.indexOf("    services:");
+    if (at === -1) return undefined;
+    const end = body.findIndex((line, index) => index > at && /^ {4}\S/.test(line));
+    return body.slice(at, end === -1 ? undefined : end).join("\n");
+  };
+
+  const checkService = serviceOf("check");
+  const guardService = serviceOf("guard");
+  if (checkService === undefined) problems.push("check has no postgres service");
+  if (guardService === undefined) problems.push("guard has no postgres service");
+  if (checkService !== undefined && guardService !== undefined && checkService !== guardService) {
+    problems.push("check and guard do not have the same postgres service");
+  }
+  if (serviceOf("signals") !== undefined) problems.push("signals has a service it does not need");
+
+  const field = (name: string) =>
+    new RegExp(`^\\s+${name}: (\\S+)$`, "m").exec(checkService ?? "")?.[1];
+  const user = field("POSTGRES_USER");
+  const password = field("POSTGRES_PASSWORD");
+  const database = field("POSTGRES_DB");
+  if (!/^\s+ports:\n\s+- 5432:5432$/m.test(checkService ?? "")) {
+    problems.push("the service does not publish 5432:5432");
+  }
+
+  // The URL appears exactly twice, once in the step that runs the tests of check and once in that of guard,
+  // and nowhere else: not job-wide, not in signals, not in a step that has nothing to do with the database.
+  const expectedUrl = `postgres://${user}:${password}@127.0.0.1:5432/${database}`;
+  const urls: Array<{ job: string; line: string; step: string }> = [];
+  for (const [job, body] of perJob) {
+    body.forEach((line, index) => {
+      if (!line.includes("MIGRATION_DATABASE_URL")) return;
+      const before = body.slice(0, index);
+      const stepStart = before.map((entry) => entry.startsWith("      - name:")).lastIndexOf(true);
+      urls.push({ job, line: line.trim(), step: before.slice(stepStart).join("\n") });
+    });
+  }
+  if (urls.length !== 2)
+    problems.push(`MIGRATION_DATABASE_URL appears ${urls.length} times, expected 2`);
+  for (const url of urls) {
+    if (!["check", "guard"].includes(url.job))
+      problems.push(`the database URL is in the ${url.job} job`);
+    if (url.line !== `MIGRATION_DATABASE_URL: ${expectedUrl}`) {
+      problems.push(`the URL in ${url.job} does not match the service`);
+    }
+    if (!/run: pnpm test$/m.test(url.step)) {
+      problems.push(`the URL in ${url.job} is not in the step that runs the tests`);
+    }
+  }
+  if (!urls.some((url) => url.job === "check")) problems.push("check passes no database URL");
+  if (!urls.some((url) => url.job === "guard")) problems.push("guard passes no database URL");
+  if (/^ {4}env:/m.test([...perJob.values()].flat().join("\n"))) {
+    problems.push("a job-level env block exists");
+  }
+  return problems;
+}
+
+describe("ADR 0008: the database in CI (sub-step D)", () => {
+  it("check and guard have the same service, only they receive the database URL, and it matches the service", () => {
+    expect(databasePolicyProblems(workflow)).toEqual([]);
+  });
+
+  it("the URL carries the fake credentials of the service and no secret", () => {
+    const url = /MIGRATION_DATABASE_URL: (\S+)/.exec(code)![1]!;
+    expect(url).toBe("postgres://ci:ci-only-not-a-secret@127.0.0.1:5432/ci");
+    expect(code).not.toContain("secrets.");
+  });
+
+  const SIGNALS_STEP =
+    "      - name: Send real SIGTERM and SIGINT to the compiled api and worker\n        run: pnpm signals";
+  const LINT_STEP = "      - name: Lint and format check\n        run: pnpm lint";
+  const URL_ENV =
+    "        env:\n          MIGRATION_DATABASE_URL: postgres://ci:ci-only-not-a-secret@127.0.0.1:5432/ci";
+
+  it.each([
+    [
+      "guard without its service",
+      (text: string) =>
+        text.replace(/( {2}guard:[\s\S]*?) {4}services:[\s\S]*? {4}steps:/, "$1    steps:"),
+      "guard has no postgres service",
+    ],
+    [
+      "a different password in the guard service",
+      (text: string) =>
+        text.replace(
+          /( {2}guard:[\s\S]*?POSTGRES_PASSWORD: )ci-only-not-a-secret/,
+          "$1another-fake",
+        ),
+      "do not have the same postgres service",
+    ],
+    [
+      "a different image tag in the guard service",
+      (text: string) =>
+        text.replace(/( {2}guard:[\s\S]*?image: )postgres:18\.6-trixie/, "$1postgres:17.5-trixie"),
+      "do not have the same postgres service",
+    ],
+    [
+      "a wrong password in the URL of check",
+      (text: string) => text.replace("ci:ci-only-not-a-secret@127.0.0.1", "ci:wrong@127.0.0.1"),
+      "does not match the service",
+    ],
+    [
+      "the URL in the signals job",
+      (text: string) => text.replace(SIGNALS_STEP, `${SIGNALS_STEP}\n${URL_ENV}`),
+      "the database URL is in the signals job",
+    ],
+    [
+      "a job-level env block",
+      (text: string) =>
+        text.replace(
+          "    timeout-minutes: 10\n",
+          "    timeout-minutes: 10\n    env:\n      X: y\n",
+        ),
+      "a job-level env block exists",
+    ],
+    [
+      "the URL in a step that has nothing to do with the database (lint)",
+      (text: string) => text.replace(LINT_STEP, `${LINT_STEP}\n${URL_ENV}`),
+      "MIGRATION_DATABASE_URL appears 3 times",
+    ],
+    [
+      "the port not published",
+      (text: string) => text.split("        ports:\n          - 5432:5432\n").join(""),
+      "does not publish 5432:5432",
+    ],
+  ])("negative control: %s is rejected", (_name, mutate, expected) => {
+    const changed = mutate(workflow);
+    expect(changed).not.toBe(workflow); // the change really happened
+    expect(databasePolicyProblems(changed).join("\n")).toContain(expected);
   });
 });
