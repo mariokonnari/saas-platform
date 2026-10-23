@@ -1,0 +1,42 @@
+sequenceDiagram
+    %% ADR 0011, amended 2026-10-23 (candidate amendment A14): the membership check is a Fastify onRequest hook.
+    %% Source of the diagram embedded in the Amendments section of docs/adr/0011-active-organization-selection.md.
+    %% The original diagram, 0011-request-sequence.mmd, is unchanged. Keep this one and its embedded copy in sync.
+    autonumber
+    actor User as Browser
+    participant API
+    participant Hook as Membership hook (onRequest)
+    participant DB as PostgreSQL
+    participant Body as Body parsing and validation
+    participant H as Handler and scoped data layer
+
+    User->>API: POST /organizations/ORG_ID/projects (body, valid or malformed)
+    API->>DB: Resolve the session to a user (ADR 0003)
+    Note over API,DB: This also has to finish at the onRequest stage, before the hook. Not tested with real sessions.
+    alt No valid session
+        API-->>User: 401 Unauthorized
+    else Valid session
+        API->>Hook: Run the membership hook for this organization-scoped route, before the body is read
+        Hook->>DB: One query for the membership of this user in ORG_ID
+        DB-->>Hook: Membership with role, or no row
+        alt No membership row, an unknown organization or a non-member
+            Hook-->>User: 404 Not Found, identical for both cases, whatever the body contains
+        else Member
+            Hook->>Body: Verified organization context, built from the membership row, never from the path parameter
+            alt The body is malformed or invalid
+                Body-->>User: 400 Bad Request, only ever seen by members
+            else The body is valid
+                Body->>H: Verified organization context and the parsed body
+                H->>H: Authorize the route permission (ADR 0004)
+                alt The role lacks the permission
+                    H-->>User: 403 Forbidden
+                else Allowed
+                    H->>DB: Write or read by the context organization and the resource id
+                    DB-->>H: Row, or no row
+                    H-->>User: 200 OK, or 404 when the resource belongs to another organization
+                end
+            end
+        end
+    end
+
+    Note over User,H: Control, a stranger at the preHandler stage: the body is parsed and validated first, so a stranger who sends malformed JSON gets 400, not 404, and learns that the organization exists

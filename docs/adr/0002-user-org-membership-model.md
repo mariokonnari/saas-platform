@@ -228,3 +228,12 @@ sequenceDiagram
 - **What changed:** rule 8, the removal test, the removal sequence diagram and the ER diagram describe a `membership.removed` event written to the audit log "with a snapshot of the person's email and role" (the ER diagram shows an `AUDIT_LOGS.payload` holding the email, with a uuid id). ADR 0010 decides that the audit log holds ids, event types and roles only, and that emails and display names are written, in the same transaction, to the separate `audit_subjects` table with its own retention and erasure path. The audit log also has a bigint id and is partitioned by `occurred_at`. The atomic write and the rollback when the audit write fails (rule 8) are unchanged.
 - **Caused by:** ADR 0010 and the consistency review finding S-01.
 - **The original text and the diagrams above are unchanged.**
+
+### 2026-10-23: case-insensitive email is a unique index on `lower(email)` (A13)
+
+- **Original rule refined:** rule 1 ("Email is **globally unique and case-insensitive**, enforced by the database (for example `citext` or a unique index on `lower(email)`; the exact mechanism follows the ORM choice in ADR 7)").
+- **What changed:** The mechanism is a **unique index on `lower(email)`** on a plain `text` column, accepted by the owner on 2026-10-22. The rule itself is unchanged: email is globally unique and case-insensitive, and `A@x.com` conflicts with `a@x.com`. The stored case is kept as typed. Every lookup is written `lower(email) = lower(input)`, and one data-layer function owns the email lookup and the upsert; the mechanism and its costs are in the amendment of the same date to ADR 0007. The ER diagram line "globally unique, case-insensitive" stays true.
+- **Evidence:** decision notes N58 and N66 and `packages/db/test/capabilities.test.ts` (5a, 5b): `ann@example.COM` is rejected after `Ann@Example.com` (23505), a different address is accepted, and the stored case is kept; a plain equality lookup on the column finds nothing for a different case (shown), which is why one function owns the lookup. **Not tested:** the real `users` table (the data-and-tenancy step creates it).
+- **What the spike showed:** Two ways of ignoring capital letters in emails both work; we picked the one that needs no database add-on, and a test with mixed-case input will guard the lookup.
+- **Caused by:** candidate amendment A13 of the project brief, status "ready to apply" after the runnable spike (sub-step G), applied in the amendments pass of 2026-10-23.
+- **The original text above is unchanged.**

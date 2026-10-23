@@ -186,3 +186,61 @@ flowchart TD
 "A user can belong to several organizations, so every request has to say which one it acts on. I put the organization id in the URL path, `/organizations/:organizationId/...`, rather than in a header or in server-side session state. That keeps the session identity-only, it's safe when someone has two tabs open on two organizations, and it makes 'organization-scoped route' something CI can check structurally. A single pre-handler on those routes verifies the membership on every request and produces a verified context; after that the data layer only ever sees that context, never the raw path parameter, and nested resources are looked up by both the organization and the resource id, so a project id from another organization simply isn't found. A non-member gets the same 404 as for an organization that doesn't exist, so the response can't be used to probe which organizations exist, and a member without permission gets a 403. The ids are UUIDs, but I'm explicit that an unguessable id is not authorization; the membership check is. The cost is that every request carries a user-controlled id, which is exactly why the verification lives in one place and is enforced by types and a CI check."
 
 **Περίληψη:** Επιλέξαμε το organization id να βρίσκεται στο URL (`/organizations/:organizationId/...`), με UUID μόνο. Ένας κεντρικός pre-handler ελέγχει το membership σε κάθε αίτημα και δίνει στους handlers και στο data layer μόνο το επαληθευμένο context, ποτέ την ωμή παράμετρο. Ο μη-μέλος παίρνει το ίδιο 404 με ένα άγνωστο organization, ενώ ένα μέλος χωρίς δικαίωμα παίρνει 403. Το route registry σημαδεύει τα org-scoped routes και το CI αποτυγχάνει αν λείπει ο pre-handler. Το slug είναι stretch και δεν πρέπει να είναι authoritative. Αυτό αλλάζει το 403 των ADR 2, 3 και 4 σε 404 για τον μη-μέλος, μέσω Amendments.
+
+## Amendments
+
+### 2026-10-23: the membership check is an `onRequest` hook, not a `preHandler` (A14)
+
+- **Original rule refined:** rule 2 ("A single pre-handler applied to every organization-scoped route verifies the user's membership ... on each request and sets the organization context"), rule 5 (CI fails if an organization-scoped route lacks the pre-handler), rule 4 (a non-member gets the same 404; an unauthenticated request gets 401 first) and the request sequence diagram.
+- **What changed:** "Pre-handler" in these rules means **one Fastify `onRequest` hook** on the organization group's plugin (a plain plugin with the prefix `/organizations/:organizationId`), **not Fastify's `preHandler` stage**. The `onRequest` stage runs **before the request body is parsed and validated**, so a non-member gets the identical 404 whatever the body contains. At the `preHandler` stage the body is parsed and validated first, so a stranger who sends malformed JSON gets a **400** instead of the 404 and learns that the organization exists, which breaks rule 4. Everything else in rules 2 to 5 is unchanged: the verified context is built from the membership row and never from the path parameter, there is one membership lookup and no existence query, a member without the permission still gets 403, and the registry still marks each route as organization-scoped. **One consequence, not tested:** the session has to be resolved at or before the same stage, so that the 401 of rule 4 still comes before the membership lookup; the spike used a stub user, so this is shown only once real sessions exist (the auth step). The amended sequence is below. The original diagram above is unchanged and still shows the stage-neutral flow.
+- **Evidence:** decision note N68 and `apps/api/test/spike/organization-group.test.ts` ("the hook runs before the body is parsed, which is why it is an onRequest hook"), on Fastify 5.12.7: a stranger sending malformed JSON or an invalid body gets the 404 at `onRequest` and a 400 at `preHandler`. The same file shows, with controls, that one hook covers GET, DELETE and PATCH on one path and POST beside them without a duplicate-route error (Fastify issue #1333 does not reproduce), that a non-member, a member of another organization, an unknown id and a malformed id get an identical response after exactly one lookup, and that a route registered outside the group really is unprotected and is flagged by the registry. **Mutation:** moving the hook to `preHandler` turned 2 tests red. Limits: membership and authentication were stubs, and the lint rule against casting to the verified-context type is not built.
+- **What the spike showed:** The door check has to happen before the request body is opened, or a stranger who sends broken data gets a different answer from one who sends good data, and can tell that the organization exists.
+- **Amended diagram** (source: [docs/diagrams/0011-request-sequence-amended.mmd](../diagrams/0011-request-sequence-amended.mmd)). Rendered with mermaid-cli 11.4.2 (offline) and viewed on 2026-10-23. The original diagram above is not edited:
+
+```mermaid
+sequenceDiagram
+    %% ADR 0011, amended 2026-10-23 (candidate amendment A14): the membership check is a Fastify onRequest hook.
+    %% Source of the diagram embedded in the Amendments section of docs/adr/0011-active-organization-selection.md.
+    %% The original diagram, 0011-request-sequence.mmd, is unchanged. Keep this one and its embedded copy in sync.
+    autonumber
+    actor User as Browser
+    participant API
+    participant Hook as Membership hook (onRequest)
+    participant DB as PostgreSQL
+    participant Body as Body parsing and validation
+    participant H as Handler and scoped data layer
+
+    User->>API: POST /organizations/ORG_ID/projects (body, valid or malformed)
+    API->>DB: Resolve the session to a user (ADR 0003)
+    Note over API,DB: This also has to finish at the onRequest stage, before the hook. Not tested with real sessions.
+    alt No valid session
+        API-->>User: 401 Unauthorized
+    else Valid session
+        API->>Hook: Run the membership hook for this organization-scoped route, before the body is read
+        Hook->>DB: One query for the membership of this user in ORG_ID
+        DB-->>Hook: Membership with role, or no row
+        alt No membership row, an unknown organization or a non-member
+            Hook-->>User: 404 Not Found, identical for both cases, whatever the body contains
+        else Member
+            Hook->>Body: Verified organization context, built from the membership row, never from the path parameter
+            alt The body is malformed or invalid
+                Body-->>User: 400 Bad Request, only ever seen by members
+            else The body is valid
+                Body->>H: Verified organization context and the parsed body
+                H->>H: Authorize the route permission (ADR 0004)
+                alt The role lacks the permission
+                    H-->>User: 403 Forbidden
+                else Allowed
+                    H->>DB: Write or read by the context organization and the resource id
+                    DB-->>H: Row, or no row
+                    H-->>User: 200 OK, or 404 when the resource belongs to another organization
+                end
+            end
+        end
+    end
+
+    Note over User,H: Control, a stranger at the preHandler stage: the body is parsed and validated first, so a stranger who sends malformed JSON gets 400, not 404, and learns that the organization exists
+```
+
+- **Caused by:** candidate amendment A14 of the project brief, status "ready to apply" after the runnable spike (sub-step G), applied in the amendments pass of 2026-10-23.
+- **The original text and the original sequence diagram above are unchanged.**
