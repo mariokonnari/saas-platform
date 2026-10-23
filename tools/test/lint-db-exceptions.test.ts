@@ -1,0 +1,137 @@
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { ESLint } from "eslint";
+import { beforeAll, describe, expect, it } from "vitest";
+
+// Decision note N26 and N71: an exception to the in-package raw-SQL boundaries is a scoped block in
+// eslint.config.js for one exact file, with a reason and a row in the exceptions register of the brief.
+// This test reads the table the config builds those blocks from (DB_EXCEPTIONS) and checks it against
+// the repository, so an exception cannot be widened, left stale or added without its register row.
+//
+// What it does NOT check: that a new file under packages/db/src which needs an exception gets one (the
+// normal lint run fails on it), or that the register row's wording is a good reason (review does that).
+
+const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
+const IN_PACKAGE_TAGS = ["boundary:raw-sql", "boundary:connection", "boundary:raw-call"];
+
+interface DbException {
+  file: string;
+  lifts: string[];
+  register: number;
+  reason: string;
+}
+
+let exceptions: DbException[];
+let register: Map<number, string>;
+let eslint: ESLint;
+
+/** The rows of the exceptions register table in the brief, keyed by their number. */
+function registerRows(brief: string): Map<number, string> {
+  const start = brief.indexOf("## Exceptions register");
+  const end = brief.indexOf("## ADR index");
+  expect(start).toBeGreaterThan(-1);
+  expect(end).toBeGreaterThan(start);
+  const rows = new Map<number, string>();
+  for (const line of brief.slice(start, end).split("\n")) {
+    const match = /^\|\s*(\d+)\s*\|/.exec(line);
+    if (match) rows.set(Number(match[1]), line);
+  }
+  return rows;
+}
+
+beforeAll(async () => {
+  const config = (await import(pathToFileURL(path.join(repoRoot, "eslint.config.js")).href)) as {
+    DB_EXCEPTIONS: DbException[];
+  };
+  exceptions = config.DB_EXCEPTIONS;
+  register = registerRows(readFileSync(path.join(repoRoot, "docs", "project-brief.md"), "utf8"));
+  eslint = new ESLint({ cwd: repoRoot });
+}, 60_000);
+
+describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
+  it("has the three registered modules", () => {
+    expect(exceptions.map((e) => e.file).sort()).toEqual([
+      "packages/db/src/jobs/enqueue.ts",
+      "packages/db/src/jobs/install.ts",
+      "packages/db/src/migrate.ts",
+    ]);
+  });
+
+  it("names every file exactly: no glob, no folder, one entry per file", () => {
+    for (const { file } of exceptions) {
+      expect(file, file).toMatch(/^packages\/db\/src\/[\w./-]+\.ts$/);
+      expect(file, file).not.toMatch(/[*?{}[\]!]/);
+      expect(existsSync(path.join(repoRoot, file)), `${file} exists`).toBe(true);
+    }
+    expect(new Set(exceptions.map((e) => e.file)).size).toBe(exceptions.length);
+  });
+
+  it("gives every exception a reason, lifts only known rules, and never lifts them all", () => {
+    for (const { file, lifts, reason } of exceptions) {
+      expect(reason.trim().length, `${file} reason`).toBeGreaterThan(20);
+      expect(lifts.length, `${file} lifts something`).toBeGreaterThan(0);
+      for (const tag of lifts) expect(IN_PACKAGE_TAGS, `${file}: ${tag}`).toContain(tag);
+      expect(new Set(lifts).size, `${file} lifts distinct rules`).toBe(lifts.length);
+      expect(lifts.length, `${file} must leave at least one rule on`).toBeLessThan(
+        IN_PACKAGE_TAGS.length,
+      );
+    }
+  });
+
+  it.each([13, 14, 15, 16, 17, 18])("the register has a row #%i", (row) => {
+    expect(register.has(row), `row ${row}`).toBe(true);
+  });
+
+  it("links every exception to a register row that names its file", () => {
+    for (const { file, register: row } of exceptions) {
+      const text = register.get(row);
+      expect(text, `${file}: row #${row} exists`).toBeDefined();
+      expect(text, `${file}: row #${row} names the file`).toContain(file);
+    }
+    expect(new Set(exceptions.map((e) => e.register)).size).toBe(exceptions.length);
+  });
+
+  it("row #18 records the createJobs gap that the surface test and the lint rule point at", () => {
+    const text = register.get(18)!;
+    expect(text).toContain("createJobs");
+    expect(text).toContain("executeSql");
+  });
+
+  // Necessary and sufficient: the real file, linted as if it were an unregistered file, trips exactly
+  // the rules the exception lifts. A lift the file no longer needs fails here, and so does a use the
+  // exception does not cover (which would mean the real file is not clean under its own block).
+  it.each([
+    "packages/db/src/migrate.ts",
+    "packages/db/src/jobs/install.ts",
+    "packages/db/src/jobs/enqueue.ts",
+  ])("%s trips exactly the rules its exception lifts", async (file) => {
+    const entry = exceptions.find((e) => e.file === file)!;
+    const source = readFileSync(path.join(repoRoot, file), "utf8");
+    const unregistered = path.join(repoRoot, "packages", "db", "src", "unregistered", "copy.ts");
+    const [result] = await eslint.lintText(source, { filePath: unregistered });
+    const tripped = new Set(
+      result!.messages
+        .map((m) => /\[([\w:-]+)\]/.exec(m.message)?.[1])
+        .filter((tag): tag is string => tag !== undefined && IN_PACKAGE_TAGS.includes(tag)),
+    );
+    expect([...tripped].sort()).toEqual([...entry.lifts].sort());
+  });
+
+  it("each exception has a fixture at its exact path, and the real file is clean under its block", async () => {
+    for (const { file } of exceptions) {
+      expect(existsSync(path.join(repoRoot, "tools", "lint-fixtures", file)), file).toBe(true);
+      const [result] = await eslint.lintFiles([path.join(repoRoot, file)]);
+      expect(result!.messages, file).toEqual([]);
+    }
+  });
+
+  it("an unregistered sibling in the same folder gets no exception", async () => {
+    const [result] = await eslint.lintText(
+      'import pg from "pg";\nimport { sql } from "drizzle-orm";\nexport const a = [pg, sql];\n',
+      { filePath: path.join(repoRoot, "packages", "db", "src", "jobs", "sibling.ts") },
+    );
+    const tags = result!.messages.map((m) => /\[([\w:-]+)\]/.exec(m.message)?.[1]);
+    expect(tags.sort()).toEqual(["boundary:connection", "boundary:raw-sql"]);
+  });
+});

@@ -104,16 +104,83 @@ describe("ADR 0007 and ADR 0008: lint fixtures that must fail", () => {
 
   describe("coverage: every boundary is proven in every required form", () => {
     const required = ["static", "type-only", "dynamic", "reexport", "require", "relative"];
-    const boundaries = ["boundary:driver", "boundary:web-db", "boundary:ops", "boundary:tools"];
+    // The forms a by-name or in-package boundary must be proven in. `relative` is not one of them: a
+    // module path inside the package is not reached by a relative import from outside.
+    const requiredByName = [
+      "static",
+      "alias",
+      "type-only",
+      "inline-type",
+      "reexport",
+      "dynamic",
+      "dynamic-template",
+      "require",
+      "import-equals",
+    ];
+    const requiredDeep = [
+      ...required,
+      "inline-type",
+      "dynamic-template",
+      "import-equals",
+      "import-type",
+      "node-modules",
+      "trailing-slash",
+      "relative-package-folder",
+      "relative-backslash",
+      "relative-type-only",
+      "relative-dynamic",
+      "relative-require",
+      "relative-reexport",
+      "relative-import-type",
+    ];
+    const requiredByTag: Record<string, string[]> = {
+      "boundary:driver": required,
+      "boundary:web-db": required,
+      "boundary:ops": required,
+      "boundary:tools": required,
+      // Raw SQL and the public surface of @saas/db (decision note N71).
+      "boundary:db-deep": requiredDeep,
+      "boundary:db-createjobs": [...requiredByName, "namespace"],
+      "boundary:raw-sql": [
+        ...requiredByName,
+        "namespace",
+        "among-others",
+        "subpath",
+        "deep-subpath",
+        "reexport-all",
+        "dynamic-subpath",
+        "require-template",
+        "new-sql",
+      ],
+      "boundary:connection": [
+        ...requiredByName.filter((form) => form !== "alias"),
+        "named",
+        "namespace",
+        "other-driver",
+        "subpath",
+        "node-modules",
+        "reexport-all",
+        "import-type",
+      ],
+      "boundary:raw-call": [
+        "execute",
+        "query",
+        "computed",
+        "optional-chain",
+        "optional-call",
+        "client",
+        "computed-client",
+      ],
+    };
     const all = fixtures.flatMap((fixture) =>
       parseExpectations(readFileSync(path.join(fixturesDir, fixture), "utf8")),
     );
 
-    it.each(boundaries)("%s has a fixture for each required form", (tag) => {
+    it.each(Object.keys(requiredByTag))("%s has a fixture for each required form", (tag) => {
       const forms = new Set(
         all.filter((finding) => finding.tag === tag).map((finding) => finding.form),
       );
-      expect([...required].filter((form) => !forms.has(form))).toEqual([]);
+      expect([...new Set(requiredByTag[tag]!)].filter((form) => !forms.has(form))).toEqual([]);
     });
 
     it("the skipped-test rule has a fixture for focus, skip, todo and the x-prefixed forms", () => {
@@ -140,11 +207,24 @@ describe("ADR 0007 and ADR 0008: lint fixtures that must fail", () => {
     it.each([
       "apps/ops/src/allowed-imports.ts",
       "apps/api/src/allowed-imports.ts",
-      "packages/db/src/allowed-driver.ts",
+      "packages/db/test/allowed-driver.ts",
+      "packages/db/test/uses-sql-and-driver.ts",
+      "packages/db/spike/uses-sql-and-driver.ts",
+      "packages/db/src/allowed-in-src.ts",
+      "apps/api/src/db-public-entry-allowed.ts",
       "apps/web/src/allowed-imports.ts",
       "apps/api/src/clean.test.ts",
       "apps/api/src/not-a-test.ts",
     ])("%s produces no boundary or skipped-test message", (fixture) => {
+      expect(fixtures).toContain(fixture);
+      expect(parseExpectations(sources.get(fixture)!)).toEqual([]);
+      expect(actualFindings(fixture)).toEqual([]);
+    });
+  });
+
+  describe("known gaps (each has a second guard or a later rule)", () => {
+    it("a sibling-folder path into packages/db is not caught (decision note N18, data foundation)", () => {
+      const fixture = "packages/shared/src/db-deep-known-gap.ts";
       expect(fixtures).toContain(fixture);
       expect(parseExpectations(sources.get(fixture)!)).toEqual([]);
       expect(actualFindings(fixture)).toEqual([]);

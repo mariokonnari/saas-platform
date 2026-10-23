@@ -1,0 +1,31 @@
+flowchart TD
+    %% Runnable spike, sub-step F: what stops raw SQL and connection primitives (decision note N71).
+    %% Source of the diagram embedded in docs/project-brief.md. Keep the two in sync.
+    %% Green = stopped by lint and proven by a fixture that must fail. Blue = stopped by the type-level
+    %% surface test. Amber = a second guard. Red = a known gap that is registered and temporary.
+    start(["Code that could run SQL or reach a connection"]) --> where{"Where does it live?"}
+
+    where -->|"apps, packages/shared, tools"| app{"How does it reach the database?"}
+    where -->|"packages/db/src"| src{"Is the file in the<br/>exceptions register?"}
+    where -->|"packages/db/test, spike"| tests["Outside the in-package rules<br/>(not reachable through exports)<br/>revisit in the data foundation"]
+
+    app -->|"import pg, drizzle-orm"| driver["boundary:driver"]
+    app -->|"import @saas/db/subpath<br/>or ../packages/db/..."| deep["boundary:db-deep<br/>second guard: package.json exports,<br/>ERR_PACKAGE_PATH_NOT_EXPORTED"]
+    app -->|"a sibling-folder path<br/>../../db/src/..."| gap2["not caught:<br/>the general rule of note N18<br/>(data foundation)"]
+    app -->|"createJobs from @saas/db"| jobs["boundary:db-createjobs<br/>until register row 18 is closed"]
+    app -->|"a public export that returns a Pool,<br/>an SQL object or a PgBoss"| surface["db-public-surface test<br/>reads the types of the entry"]
+    app -->|"a public data-layer function"| ok["allowed"]
+
+    src -->|"no"| banned["boundary:raw-sql: sql, new SQL()<br/>boundary:connection: pg<br/>boundary:raw-call: .execute .query .$client"]
+    src -->|"yes: migrate.ts, jobs/install.ts,<br/>jobs/enqueue.ts"| lifted["One block per file:<br/>only the listed rule is lifted,<br/>the others stay on"]
+
+    jobs -.->|"the leak it hides"| gap1["createJobs returns a PgBoss;<br/>getDb().executeSql runs raw SQL.<br/>Listed as the one known gap in the surface test"]
+
+    classDef lint fill:#d1fae5,stroke:#047857,color:#1f2937
+    classDef types fill:#dbeafe,stroke:#1d4ed8,color:#1f2937
+    classDef second fill:#fde68a,stroke:#b45309,color:#1f2937
+    classDef gap fill:#fecaca,stroke:#b91c1c,color:#1f2937
+    class driver,deep,jobs,banned,lifted lint
+    class surface types
+    class tests second
+    class gap1,gap2 gap
