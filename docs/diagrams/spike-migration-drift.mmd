@@ -1,0 +1,37 @@
+sequenceDiagram
+    %% Runnable spike, sub-step B: how the migration drift check and the PARTITION BY exclusion work.
+    %% Source of the diagram embedded in docs/project-brief.md (decision note N55). Keep the two in sync.
+    autonumber
+    participant T as Test (Vitest)
+    participant K as drizzle-kit
+    participant F as Committed schema.ts and migrations
+    participant P as Throwaway PostgreSQL 18 database
+
+    Note over T,P: Prong 1, generate never connects: schema.ts against the migration snapshots
+    T->>F: copy the migrations folder to a scratch folder
+    T->>K: generate, with the scratch folder as its output
+    K->>F: read schema.ts and the latest snapshot
+    alt they agree
+        K-->>T: "No schema changes", no new file
+    else schema.ts changed and no migration was written
+        K-->>T: a new migration appears in the copy, the check fails
+    end
+
+    Note over T,P: Prong 2, the SQL really applied, against an expected catalog
+    T->>P: CREATE DATABASE spike_random
+    T->>P: runMigrations (reviewed SQL, in journal order)
+    T->>P: read tables, columns, constraints and indexes from the catalog
+    alt the dump equals spike/expected-catalog.txt
+        Note over T,P: pass
+    else a migration was edited by hand
+        Note over T,P: fail, and generate could not have seen it
+    end
+
+    Note over T,P: The hand-written PARTITION BY table (not in schema.ts)
+    T->>K: push with tablesFilter "!spike_audit_like*"
+    K->>P: read the tables, ignoring the filtered ones
+    K-->>T: "No changes detected", the table and its row stay
+    T->>K: negative control, push without the filter
+    K->>P: DROP TABLE of each partition
+    K-->>T: partitions and their rows are gone
+    T->>P: DROP DATABASE spike_random WITH (FORCE)

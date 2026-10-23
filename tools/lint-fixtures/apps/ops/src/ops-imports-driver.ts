@@ -25,13 +25,18 @@ export const h = require("pg");
 import i = require("pg");
 // expect: no-restricted-syntax boundary:driver import-type
 export type J = import("pg").K;
+// expect: no-restricted-imports boundary:db-deep relative
 // expect: no-restricted-imports boundary:driver relative
 import l from "../../../packages/db/node_modules/pg/lib/index.js";
+// expect: no-restricted-syntax boundary:db-deep relative-dynamic
 // expect: no-restricted-syntax boundary:driver relative-dynamic
 export const m = await import("../../../packages/db/node_modules/pg/lib/index.js");
+// expect: no-restricted-syntax boundary:db-deep relative-require
 // expect: no-restricted-syntax boundary:driver relative-require
 export const n = require("../../../packages/db/node_modules/pg/lib/index.js");
+// expect: no-restricted-imports boundary:db-deep relative-reexport
 // expect: no-restricted-imports boundary:driver relative-reexport
 export * from "../../../packages/db/node_modules/pg/lib/index.js";
+// expect: no-restricted-syntax boundary:db-deep relative-import-type
 // expect: no-restricted-syntax boundary:driver relative-import-type
 export type O = import("../../../packages/db/node_modules/pg/lib/index.js").P;

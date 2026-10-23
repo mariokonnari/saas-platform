@@ -24,13 +24,26 @@ import tseslint from "typescript-eslint";
 //   Second guard: `tsc -b`, but only for a workspace the importing project does NOT reference
 //   (`rootDir: "src"` plus an explicit file list gives TS6059 and TS6307; shown for apps/api to
 //   apps/ops and apps/worker to tools, in both shapes).
-// - NOT guarded at all: a relative path into a workspace the project DOES reference, for example
-//   apps/api to packages/shared or packages/db source. TypeScript accepts it as part of the
-//   referenced project, and no rule here bans it, so it bypasses the package's `exports`. This
-//   matters once the data layer exists (ADR 0001: the API must use only the public surface of
-//   @saas/db). Decided: a general "no relative import across workspaces" rule is built, with fixtures, in the first sub-step of the data foundation, before any data-layer code.
+// - Only partly guarded: a relative path into a workspace the project DOES reference. TypeScript
+//   accepts it as part of the referenced project, so it bypasses the package's `exports`. Since the
+//   raw-SQL sub-step, `boundary:db-deep` bans it for packages/db only (and `@saas/db/<subpath>` for
+//   everyone). Every other workspace pair (api to packages/shared, a sibling folder) is still open.
+//   Decided: a general "no relative import across workspaces" rule is built, with fixtures, in the
+//   first sub-step of the data foundation, before any data-layer code, and it replaces that slice.
 // - `// eslint-disable` comments: `noInlineConfig` below makes them inert and ESLint warns about
 //   each one, and `--max-warnings 0` turns the warning into a failure.
+//
+// Raw SQL and the public surface of @saas/db (decision note N71):
+// - `boundary:db-deep`: only the public entry of @saas/db may be imported, never a subpath.
+// - `boundary:db-createjobs`: `createJobs` is banned by name in api, worker and ops until
+//   exceptions-register row #18 is closed (it returns a PgBoss, whose `getDb().executeSql` runs raw SQL).
+// - Inside packages/db/src: `boundary:raw-sql` (`sql` from drizzle-orm, `new SQL()`), `boundary:connection`
+//   (`pg`) and `boundary:raw-call` (`.execute()`, `.query()`, `.$client`). The last is name-based: there
+//   is no type information (note N23), so a renamed method escapes it. Each file that legitimately needs
+//   one of them has its own block at the bottom (DB_EXCEPTIONS), with a reason and a register row.
+// - The tests and the spike under packages/db are outside this scope on purpose (note N71).
+// - What no rule here can see: a function in packages/db that returns a connection or an SQL object
+//   to an app. That is the job of tools/test/db-public-surface.test.ts, which reads the types.
 // ---------------------------------------------------------------------------------------------
 
 // A path separator, written without "/" so the same source works inside an ESLint selector
@@ -40,7 +53,12 @@ const SEP = "[^\\w.@-]";
 // "../" repeated, then anything, then the named folder.
 const REACH = `^(?:\\.\\.${SEP})+(?:.*${SEP})?`;
 
-/** @typedef {{ tag: string, message: string, regex: string }} Boundary */
+/**
+ * `regex` bans a module path. With `importNames` it bans only those names from it (and then the forms
+ * that cannot be checked by name, `import()` and `require()`, ban the whole module). `selectors` are
+ * extra `no-restricted-syntax` selectors, for a boundary that is about syntax and not about a module.
+ * @typedef {{ tag: string, message: string, regex?: string, importNames?: string[], selectors?: string[] }} Boundary
+ */
 
 /** @type {Boundary} */
 const DRIVER = {
@@ -76,6 +94,58 @@ const TOOLS = {
   regex: `^@saas${SEP}tools(?:${SEP}|$)|${REACH}tools(?:${SEP}|$)`,
 };
 
+/** @type {Boundary} */
+const DB_DEEP = {
+  tag: "boundary:db-deep",
+  message:
+    "Import @saas/db only through its public entry, never a subpath or a relative path into packages/db (ADR 0001 rule 7, ADR 0007 rule 1). A deep import bypasses the package's `exports`.",
+  regex:
+    `^@saas${SEP}db${SEP}` +
+    `|(?:^|${SEP})node_modules${SEP}@saas${SEP}db${SEP}` +
+    `|${REACH}packages${SEP}db(?:${SEP}|$)`,
+};
+
+/** @type {Boundary} */
+const DB_CREATE_JOBS = {
+  tag: "boundary:db-createjobs",
+  message:
+    "createJobs is banned in apps until exceptions-register row #18 is closed: it returns a PgBoss, and getDb().executeSql runs raw SQL. import() and require() of @saas/db are banned with it, because they cannot be checked by name.",
+  regex: `^@saas${SEP}db$`,
+  importNames: ["createJobs"],
+};
+
+/** @type {Boundary} */
+const RAW_SQL = {
+  tag: "boundary:raw-sql",
+  message:
+    "No raw SQL in packages/db/src outside the registered modules (note N71, exceptions register). Use the query builder and the scoping helpers. `sql` from drizzle-orm, `new SQL()`, and import() or require() of drizzle-orm are banned here.",
+  regex: `^drizzle-orm(?:${SEP}|$)`,
+  importNames: ["sql"],
+  selectors: ["NewExpression[callee.name='SQL']"],
+};
+
+/** @type {Boundary} */
+const DB_CONNECTION = {
+  tag: "boundary:connection",
+  message:
+    "No database connection primitives (pg, postgres) in packages/db/src outside the registered modules (note N71, exceptions register).",
+  regex:
+    `^(?:pg|postgres)(?:${SEP}|$)` + `|(?:^|${SEP})node_modules${SEP}(?:pg|postgres)(?:${SEP}|$)`,
+};
+
+/** @type {Boundary} */
+const RAW_CALL = {
+  tag: "boundary:raw-call",
+  message:
+    "No .execute(), .query() or .$client in packages/db/src outside the registered modules (note N71, exceptions register). They run SQL text or expose the connection. This check is by name only, without types.",
+  selectors: [
+    "CallExpression[callee.computed=false][callee.property.name=/^(?:execute|query)$/]",
+    "CallExpression[callee.computed=true][callee.property.value=/^(?:execute|query)$/]",
+    "MemberExpression[computed=false][property.name='$client']",
+    "MemberExpression[computed=true][property.value='$client']",
+  ],
+};
+
 // The skipped-test rule, layer (a) of the guard. Layer (b) reads Vitest's JSON report (tools/).
 const SKIP_NAMES = "^(?:only|skip|todo|skipIf|runIf)$";
 const SKIP_MESSAGE =
@@ -86,21 +156,30 @@ const SKIP_SELECTORS = [
   "Identifier[name=/^(?:xit|xtest|xdescribe|fit|fdescribe)$/]",
 ].map((selector) => ({ selector, message: SKIP_MESSAGE }));
 
-/** @param {Boundary} boundary */
-function importPattern({ tag, message, regex }) {
-  return { regex, message: `[${tag}] ${message}` };
+/** @param {Boundary & { regex: string }} boundary */
+function importPattern({ tag, message, regex, importNames }) {
+  return { regex, ...(importNames ? { importNames } : {}), message: `[${tag}] ${message}` };
 }
 
 /** @param {Boundary} boundary */
-function syntaxSelectors({ tag, message, regex }) {
+function syntaxSelectors({ tag, message, regex, importNames, selectors = [] }) {
   const text = `[${tag}] ${message}`;
-  return [
-    `ImportExpression[source.value=/${regex}/]`,
-    `ImportExpression > TemplateLiteral[expressions.length=0][quasis.0.value.cooked=/${regex}/]`,
-    `CallExpression[callee.name='require'][arguments.0.value=/${regex}/]`,
-    `CallExpression[callee.name='require'] > TemplateLiteral[expressions.length=0][quasis.0.value.cooked=/${regex}/]`,
-    `TSImportType[source.value=/${regex}/]`,
-  ].map((selector) => ({ selector, message: text }));
+  const forms =
+    regex === undefined
+      ? []
+      : [
+          `ImportExpression[source.value=/${regex}/]`,
+          `ImportExpression > TemplateLiteral[expressions.length=0][quasis.0.value.cooked=/${regex}/]`,
+          `CallExpression[callee.name='require'][arguments.0.value=/${regex}/]`,
+          `CallExpression[callee.name='require'] > TemplateLiteral[expressions.length=0][quasis.0.value.cooked=/${regex}/]`,
+          // `import("x").Type` is a type and cannot call anything, so a by-name boundary leaves it.
+          // `import x = require("x")` is not checked by name by no-restricted-imports, so for a
+          // by-name boundary it is banned whole, like import() and require().
+          ...(importNames
+            ? [`TSImportEqualsDeclaration > TSExternalModuleReference[expression.value=/${regex}/]`]
+            : [`TSImportType[source.value=/${regex}/]`]),
+        ];
+  return [...forms, ...selectors].map((selector) => ({ selector, message: text }));
 }
 
 /**
@@ -111,7 +190,16 @@ function syntaxSelectors({ tag, message, regex }) {
  */
 function boundaryRules(boundaries, { tests }) {
   return {
-    "no-restricted-imports": ["error", { patterns: boundaries.map(importPattern) }],
+    "no-restricted-imports": [
+      "error",
+      {
+        patterns: boundaries.flatMap((boundary) =>
+          boundary.regex === undefined
+            ? []
+            : [importPattern({ ...boundary, regex: boundary.regex })],
+        ),
+      },
+    ],
     "no-restricted-syntax": [
       "error",
       ...boundaries.flatMap(syntaxSelectors),
@@ -123,29 +211,89 @@ function boundaryRules(boundaries, { tests }) {
 const CODE_FILES = ["**/*.{js,mjs,cjs,ts,tsx}"];
 const TEST_FILES = ["**/*.test.{ts,tsx}", "**/test/**/*.{ts,tsx}"];
 
-/** Who may import what. The first profile covers everything not matched by a later one. */
-const PROFILES = [
-  { name: "default", scope: null, boundaries: [DRIVER, OPS, TOOLS] },
-  // packages/db is the only place that may import the driver and the ORM.
-  { name: "packages-db", scope: "packages/db", boundaries: [OPS, TOOLS] },
-  // apps/web may not import @saas/db. apps/ops may import db and shared, so it needs no extra rule.
-  { name: "apps-web", scope: "apps/web", boundaries: [DRIVER, OPS, TOOLS, WEB_DB] },
-];
-const SCOPES = PROFILES.flatMap((profile) => (profile.scope ? [profile.scope] : []));
+// What packages/db/src may not do (note N71). The tests and the spike under packages/db are outside
+// this list on purpose: they are not reachable through the package's `exports`.
+const SRC_BOUNDARIES = [OPS, TOOLS, RAW_SQL, DB_CONNECTION, RAW_CALL];
 
-const boundaryBlocks = PROFILES.flatMap(({ name, scope, boundaries }) => [
+/**
+ * Who may import what. The first profile covers everything not matched by a later one. A later
+ * profile replaces the earlier ones for its files, so it lists every boundary that applies to them.
+ */
+const PROFILES = [
+  { name: "default", scopes: null, boundaries: [DRIVER, OPS, TOOLS, DB_DEEP] },
+  // packages/db is the only place that may import the driver and the ORM, and may reach itself by
+  // any path, so it has no DB_DEEP.
+  { name: "packages-db", scopes: ["packages/db"], boundaries: [OPS, TOOLS] },
+  // Inside packages/db the production source is stricter than the tests and the spike.
+  { name: "packages-db-src", scopes: ["packages/db/src"], boundaries: SRC_BOUNDARIES },
+  // apps/web may not import @saas/db at all, and that pattern already covers every deep form.
+  { name: "apps-web", scopes: ["apps/web"], boundaries: [DRIVER, OPS, TOOLS, WEB_DB] },
+  // api, worker and ops may import the public entry of @saas/db, but not createJobs (row #18).
+  {
+    name: "apps-services",
+    scopes: ["apps/api", "apps/worker", "apps/ops"],
+    boundaries: [DRIVER, OPS, TOOLS, DB_DEEP, DB_CREATE_JOBS],
+  },
+];
+const SCOPES = PROFILES.flatMap((profile) => profile.scopes ?? []);
+
+const boundaryBlocks = PROFILES.flatMap(({ name, scopes, boundaries }) => [
   {
     name: `boundaries/${name}`,
-    files: scope ? [`${scope}/**`] : CODE_FILES,
+    files: scopes ? scopes.map((scope) => `${scope}/**`) : CODE_FILES,
     rules: boundaryRules(boundaries, { tests: false }),
   },
   {
     name: `boundaries/${name}/tests`,
-    files: scope ? TEST_FILES.map((glob) => glob.replace(/^\*\*\//, `${scope}/**/`)) : TEST_FILES,
-    ignores: scope ? [] : SCOPES.map((other) => `${other}/**`),
+    files: scopes
+      ? scopes.flatMap((scope) => TEST_FILES.map((glob) => glob.replace(/^\*\*\//, `${scope}/**/`)))
+      : TEST_FILES,
+    ignores: scopes ? [] : SCOPES.map((other) => `${other}/**`),
     rules: boundaryRules(boundaries, { tests: true }),
   },
 ]);
+
+/**
+ * The files of packages/db/src that legitimately use something the in-package boundaries ban
+ * (decision note N71). One block per file, naming the exact path (no glob), lifting only what the
+ * file needs, and each carries its row in the exceptions register of the brief. Rows #16 and #17
+ * (the lock module and the email lookup and upsert) are Proposed: their blocks are added together
+ * with their files, because a block for a file that does not exist is an exception granted in
+ * advance. tools/test/lint-db-exceptions.test.ts checks every entry.
+ * @type {{ file: string, lifts: string[], register: number, reason: string }[]}
+ */
+export const DB_EXCEPTIONS = [
+  {
+    file: "packages/db/src/migrate.ts",
+    lifts: [DB_CONNECTION.tag],
+    register: 13,
+    reason:
+      "runMigrations opens its own single-connection pool to apply the reviewed SQL migrations under the migration role.",
+  },
+  {
+    file: "packages/db/src/jobs/install.ts",
+    lifts: [DB_CONNECTION.tag, RAW_CALL.tag],
+    register: 14,
+    reason:
+      "installJobsSchema runs pg-boss's published construction SQL on its own client under the migration role.",
+  },
+  {
+    file: "packages/db/src/jobs/enqueue.ts",
+    lifts: [RAW_SQL.tag],
+    register: 15,
+    reason:
+      "enqueue hands the caller's Drizzle transaction to pg-boss with fromDrizzle(tx, sql), which needs the sql tag.",
+  },
+];
+
+const exceptionBlocks = DB_EXCEPTIONS.map(({ file, lifts }) => ({
+  name: `exceptions/${file}`,
+  files: [file],
+  rules: boundaryRules(
+    SRC_BOUNDARIES.filter((boundary) => !lifts.includes(boundary.tag)),
+    { tests: false },
+  ),
+}));
 
 export default defineConfig([
   {
@@ -172,4 +320,6 @@ export default defineConfig([
     linterOptions: { noInlineConfig: true, reportUnusedDisableDirectives: "error" },
   },
   ...boundaryBlocks,
+  // Last, so that they replace the packages-db-src block for their one file (see boundaryRules).
+  ...exceptionBlocks,
 ]);

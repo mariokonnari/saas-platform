@@ -1,11 +1,12 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "rootDir": "src",
+    "rootDir": ".",
     "outDir": "dist",
+    "types": ["node"],
     "tsBuildInfoFile": "dist/.tsbuildinfo"
   },
-  "files": [],
+  "include": ["src", "spike", "test"],
   "references": [
     {
       "path": "../shared"

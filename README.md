@@ -15,10 +15,10 @@ A multi-tenant B2B SaaS, built as a **portfolio project to prepare for interview
 | Decisions | Built | 11 ADRs (tenancy, data model, auth, RBAC, jobs, Stripe, stack, testing, styling, audit log, organization selection), a project brief, and a check of the official documentation behind the blocking assumptions |
 | Workspace and toolchain | Built | pnpm workspaces (4 apps, 2 packages, a tools workspace), Node 24.22.0, pnpm 12.14.0, strict TypeScript |
 | Local services | Built | PostgreSQL 18.6 and Mailpit in Docker Compose; typed environment loading per app |
-| Lint and test guardrails | Built | Import-boundary rules proven by fixtures that must fail; a two-layer skipped-test guard; Vitest in every workspace |
+| Lint and test guardrails | Built | Import-boundary rules proven by fixtures that must fail; a two-layer skipped-test guard; Vitest in every workspace; a raw-SQL ban inside `packages/db/src` (registered files only) and a ban on deep imports of `@saas/db`, proven by fixtures and by mutations of the real config; a type-level test of the public surface of `@saas/db` (one known gap, recorded and fenced) |
 | API, worker, ops, web shells | Built | Fastify `GET /health` only, redacting logger, generic error handler, graceful shutdown; worker and ops entry points that do nothing yet; a React placeholder page behind a dev proxy |
 | CI | Built | GitHub Actions: `check`, `guard` and `signals` jobs, actions pinned to commits |
-| Runnable spike (Drizzle, pg-boss, route registry) | Planned | Next. It decides whether the chosen ORM and job queue work together |
+| Runnable spike (Drizzle, pg-boss, route registry) | Done, pending merge | Experiments on a real PostgreSQL, each shown to fail when its protection is removed. Proven: a job enqueued in a database transaction exists exactly once, or not at all if the transaction fails (also when the commit itself fails, and with ten at once); database constraints that stop one organization's rows from pointing at another's; advisory locks, including how they leak on a pooled connection; a Fastify route registry that refuses a route with no policy; one membership check for a whole organization area, with identical 404s for strangers; webhook signature checking on the raw body; migration drift checks. Also built: a raw-SQL ban (lint rules and a test of the public types of the data package). Nothing failed. Found and recorded: four limits of the database toolkit, one hole in the public surface (a job-queue handle that can run SQL, fenced until the jobs step), and seven amendments to the decisions that are ready to apply (none applied yet). Some parts are only partly proven and owned by later steps (retries and scheduling of jobs, real database roles, a request with a real database), and three experiments were not run (audit-log partitioning, the design toolkit, Stripe). CI is reported green by the maintainer on the draft pull request; it has not been shown to fail a real violation. Results: [the brief](docs/project-brief.md#assumption-status-after-the-spike-sub-step-g-2026-10-23) |
 | Test harness and database roles | Planned | Real PostgreSQL in tests, least-privilege roles |
 | Design foundation | Planned | Tokens, base components, design principles |
 | Tenant data layer (users, organizations, memberships, projects) | Planned | The first tables and the cross-tenant leak tests |
@@ -35,7 +35,7 @@ You need **Node 24.22.0**, **pnpm 12.14.0** (pnpm refuses an older Node) and **D
 ```powershell
 Copy-Item .env.example .env       # local settings, git-ignored, fake values
 pnpm install
-docker compose up -d --wait       # PostgreSQL and Mailpit; nothing uses the database yet
+docker compose up -d --wait       # PostgreSQL and Mailpit; the database tests in packages/db need it
 pnpm dev                          # then open http://127.0.0.1:5180
 ```
 
@@ -51,8 +51,8 @@ pnpm guard       # after pnpm test: fails if a protected test was skipped
 pnpm build
 ```
 
-- Unit and in-process tests cover the shells. Meta-tests prove that each lint rule and the skipped-test guard **fail** on deliberately violating fixtures. **No test uses the database yet**; ADR 0008 plans integration tests against a real PostgreSQL.
-- CI (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests. `check` runs lint, typecheck, build and tests next to a PostgreSQL 18 service; `guard` is the skipped-test guard as its own job; `signals` sends a real SIGTERM to the compiled API and worker and needs Linux. Every action is pinned to a commit. A Playwright job is planned and deliberately absent.
+- Unit and in-process tests cover the shells. Meta-tests prove that each lint rule and the skipped-test guard **fail** on deliberately violating fixtures. The tests in `packages/db` use a real PostgreSQL (throwaway `spike_*` databases, created and dropped by the tests): they need `docker compose up -d --wait` and **fail, never skip,** when it is down. In CI, the `check` and `guard` jobs each run a PostgreSQL 18.6 service container with fake credentials and pass its URL to the step that runs the tests.
+- CI (`.github/workflows/ci.yml`) runs on pushes to `main` and on pull requests. `check` runs lint, typecheck, build and tests next to a PostgreSQL 18 service; `guard` is the skipped-test guard as its own job, with the same PostgreSQL service because it runs the same tests; `signals` sends a real SIGTERM to the compiled API and worker and needs Linux. Every action is pinned to a commit. A Playwright job is planned and deliberately absent.
 - Whether a red job blocks a merge is a GitHub repository setting, not something in this code.
 
 ## Architecture

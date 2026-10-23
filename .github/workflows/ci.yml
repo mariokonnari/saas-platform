@@ -30,8 +30,8 @@ jobs:
     name: check
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # The same image tag as compose.yaml (a test compares them). No test uses the database yet, so
-    # this only proves that the pinned major version starts. Fake credentials.
+    # The same image tag as compose.yaml (a test compares them). The database tests of packages/db use
+    # it, through MIGRATION_DATABASE_URL in the Test step below. Fake credentials, no secret.
     services:
       postgres:
         image: postgres:18.6-trixie
@@ -39,6 +39,9 @@ jobs:
           POSTGRES_USER: ci
           POSTGRES_PASSWORD: ci-only-not-a-secret
           POSTGRES_DB: ci
+        # Published on the runner so the test steps reach it at 127.0.0.1:5432.
+        ports:
+          - 5432:5432
         options: >-
           --health-cmd "pg_isready -U ci -d ci"
           --health-interval 5s
@@ -88,14 +91,32 @@ jobs:
 
       - name: Test
         run: pnpm test
+        env:
+          # The role that may create databases: the tests create and drop throwaway spike_* databases.
+          MIGRATION_DATABASE_URL: postgres://ci:ci-only-not-a-secret@127.0.0.1:5432/ci
 
   # The skipped-test guard (ADR 0008 rule 5) as its own job, so a skipped protected test is a red job
   # of its own. It runs the tests, which write one JSON report per workspace, then reads the reports.
-  # When tests start using the database, this job gets the same postgres service as "check".
+  # It runs the same tests as "check", so it has the same postgres service: the database tests fail
+  # loudly when no database is reachable, and a failed test is a red job here too.
   guard:
     name: guard
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18.6-trixie
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci-only-not-a-secret
+          POSTGRES_DB: ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -116,6 +137,8 @@ jobs:
 
       - name: Run the tests (writes the JSON reports)
         run: pnpm test
+        env:
+          MIGRATION_DATABASE_URL: postgres://ci:ci-only-not-a-secret@127.0.0.1:5432/ci
 
       - name: Check that no protected test was skipped
         run: pnpm guard

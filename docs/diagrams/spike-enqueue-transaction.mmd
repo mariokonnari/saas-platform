@@ -1,0 +1,34 @@
+sequenceDiagram
+    %% Runnable spike, sub-step D: a job enqueued in the same transaction as the business write (ADR 0005 rule 1).
+    %% Source of the diagram embedded in docs/project-brief.md (decision note N61). Keep the two in sync.
+    autonumber
+    participant API as API handler
+    participant Tx as Drizzle transaction (connection A)
+    participant PG as PostgreSQL
+    participant Boss as pg-boss (its own pool, connection B)
+    participant W as Worker (connection C)
+
+    API->>Tx: db.transaction(callback)
+    Tx->>PG: BEGIN
+    API->>Tx: insert the business row
+    Tx->>PG: INSERT INTO business
+    API->>Boss: enqueue(boss, tx, queue, payload)
+    Note over Boss,Tx: boss.send(..., db: fromDrizzle(tx, sql)) runs its SQL through tx.execute, so it uses connection A
+    Boss->>Tx: executeSql for the job insert
+    Tx->>PG: INSERT INTO pgboss.job
+    W->>PG: fetch(queue) on connection C
+    PG-->>W: nothing, the job is not committed yet
+
+    alt the callback returns and COMMIT succeeds
+        Tx->>PG: COMMIT
+        W->>PG: fetch(queue)
+        PG-->>W: the job, exactly once
+        W->>PG: complete(queue, id)
+        PG-->>W: affected 1, state completed
+    else the callback throws, tx.rollback() is called, a statement fails, or COMMIT itself fails
+        Tx->>PG: ROLLBACK
+        W->>PG: fetch(queue)
+        PG-->>W: nothing, there is no job and no business row
+    end
+
+    Note over Boss,PG: Control: boss.send WITHOUT the db option uses connection B and commits at once, so the job survives a rollback and is visible before the commit

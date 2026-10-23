@@ -1,0 +1,33 @@
+sequenceDiagram
+    %% Runnable spike, sub-step C: how the advisory-lock tests coordinate two connections without sleeping.
+    %% Source of the diagram embedded in docs/project-brief.md (decision note N59). Keep the two in sync.
+    autonumber
+    participant T1 as Transaction 1 (connection A)
+    participant PG as PostgreSQL
+    participant T2 as Transaction 2 (connection B)
+    participant P as Probe (connection C)
+
+    T1->>PG: BEGIN, select pg_advisory_xact_lock(key)
+    PG-->>T1: granted
+    Note over T1: barrier "t1 holds the lock" is resolved
+    T2->>PG: BEGIN, select pg_backend_pid()
+    T2->>PG: select pg_advisory_xact_lock(key)
+    Note over T2,PG: T2 waits inside PostgreSQL, not in the test
+    loop until the server says so (a bounded count, no timer)
+        P->>PG: is a backend waiting for an advisory lock it was not granted? (pg_locks)
+    end
+    PG-->>P: yes, T2's pid
+    P->>PG: BEGIN, pg_try_advisory_xact_lock(key), ROLLBACK
+    PG-->>P: false, the key is held by another connection
+    Note over T1: barrier "t1 may end" is resolved
+    alt T1 commits, rolls back, or fails with an error
+        T1->>PG: COMMIT or ROLLBACK
+        PG-->>T2: granted, the lock went with T1's transaction
+    end
+    T2->>PG: COMMIT
+    P->>PG: pg_try_advisory_xact_lock(key)
+    PG-->>P: true, nothing is held
+
+    Note over T1,P: A separate scenario with lock_timeout, T1 holds the key again
+    T2->>PG: set local lock_timeout = '150ms', then pg_advisory_xact_lock(key) while T1 holds it
+    PG-->>T2: error 55P03, lock timeout, and T1 is untouched

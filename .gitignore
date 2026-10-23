@@ -44,3 +44,6 @@ Desktop.ini
 # Test output
 reports/
 tools/.tmp-guard/
+
+# Temporary files of the packages/db tests (drizzle-kit configs and migration copies)
+packages/db/.tmp/

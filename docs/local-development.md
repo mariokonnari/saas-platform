@@ -87,7 +87,7 @@ docker compose down -v     # also deletes the database volume: a fresh, empty da
 ## Running the apps
 
 ```powershell
-docker compose up -d --wait   # optional for now: nothing uses the database yet
+docker compose up -d --wait   # needed by the database tests, not by pnpm dev itself
 pnpm dev
 ```
 
@@ -147,7 +147,7 @@ Windows: Ctrl+C reaches the handlers, but `taskkill` and `process.kill("SIGTERM"
 
 ## Checks
 
-Run from the repository root. The services do not need to be running yet (no test uses the database until step c).
+Run from the repository root. `pnpm test` includes the `packages/db` tests, which use a real PostgreSQL: start it first with `docker compose up -d --wait`. They create and drop their own throwaway `spike_*` databases with the `MIGRATION_DATABASE_URL` of your `.env`, and when the database is down they fail with a message that says so. They never skip.
 
 | Command | What it does |
 |---|---|
@@ -169,8 +169,8 @@ The workflow is [.github/workflows/ci.yml](../.github/workflows/ci.yml); the dec
 
 | Job | What it runs |
 |---|---|
-| `check` | A `postgres:18.6-trixie` service (the tag of `compose.yaml`; the log must show 18.x), then frozen install, `pnpm lint`, `pnpm typecheck`, `pnpm build`, `pnpm test`. |
-| `guard` | Frozen install, `pnpm test` (writes the JSON reports), then `pnpm guard`. Its own job, so a skipped protected test is a red job. |
+| `check` | A `postgres:18.6-trixie` service (the tag of `compose.yaml`; the log must show 18.x), then frozen install, `pnpm lint`, `pnpm typecheck`, `pnpm build`, `pnpm test`. The service is published on port 5432, and `MIGRATION_DATABASE_URL` (fake credentials) reaches only the `pnpm test` step. |
+| `guard` | The same PostgreSQL service as `check` (it runs the same tests), frozen install, `pnpm test` (writes the JSON reports), then `pnpm guard`. Its own job, so a skipped protected test is a red job. |
 | `signals` | Frozen install, then `pnpm signals`: a real SIGTERM and SIGINT to the compiled api and worker, and a bad configuration that must exit 78. |
 
 Playwright has no job yet, deliberately: a placeholder job would look like a pass (note N43).
