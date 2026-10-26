@@ -1,42 +1,53 @@
 import { sql } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { runMigrations } from "../src/index.js";
-import {
-  openConnections,
-  trackThrowawayDatabases,
-  type ThrowawayDatabase,
-} from "./support/database.js";
-import { spikeMigrations } from "./support/kit.js";
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
+import { ROLE_NAMES } from "../src/roles/names.js";
+import { openConnections } from "./support/database.js";
+import { trackClones, type CloneDatabase } from "./support/harness.js";
 
 // Runnable spike, sub-step C, item 6 and 7: PostgreSQL advisory locks through SQL inside a Drizzle
 // transaction (assumption 12, checklist S7; ADR 0006 rule 4), and no leaked connections.
+//
+// Since step c2, sub-step 3, this runs on the harness as the REAL runtime role (saas_runtime): the pool, the
+// probe and the locks are the runtime role's, on a clone of the migrated template. The one table it needs is
+// made by the migration role, which then grants the runtime role exactly data access on it, as a migration of
+// the data foundation will.
 //
 // No sleeps. Two real connections are coordinated with barriers (promises that one side resolves when it
 // reaches a known point). "Blocked" is not inferred from silence: the test asks the server, through
 // pg_locks, whether the other backend is waiting for an advisory lock it has not been granted. The query is
 // repeated until the answer is yes, and that loop is bounded by a count, not by time.
 
-const databases = trackThrowawayDatabases();
-let database: ThrowawayDatabase;
+const template = inject("saasTemplate");
+const clones = trackClones(template);
+let database: CloneDatabase;
 let pool: pg.Pool;
 let db: NodePgDatabase;
 let probe: pg.Client;
 
 beforeAll(async () => {
-  database = await databases.create();
-  await runMigrations({ connectionString: database.url, migrationsFolder: spikeMigrations });
-  pool = new pg.Pool({ connectionString: database.url, max: 4 });
+  database = await clones.create();
+  const owner = await database.connect("migration");
+  try {
+    await owner.query("CREATE TABLE ctl_counter (id int PRIMARY KEY, n int NOT NULL)");
+    await owner.query(
+      `GRANT SELECT, INSERT, UPDATE, DELETE ON ctl_counter TO ${ROLE_NAMES.runtime}`,
+    );
+  } finally {
+    await owner.end();
+  }
+  pool = clones.pool(database, "runtime", 4);
   db = drizzle({ client: pool });
-  probe = await database.connect(); // a third connection that only observes
+  probe = await database.connect(); // a third connection that only observes, as the runtime role
+  clones.reserve(1, "the probe");
 }, 120_000);
 
 afterAll(async () => {
   await probe?.end();
   await pool?.end();
-  await databases.finish(); // fails if any connection is still open
-});
+  await clones.finish(); // fails if any connection is still open
+}, 120_000);
 
 interface Deferred<T = void> {
   promise: Promise<T>;
@@ -173,7 +184,6 @@ describe("6. advisory lock taken through SQL inside a Drizzle transaction", () =
   });
 
   it("mutual exclusion protects a read-modify-write: two concurrent increments end at 2", async () => {
-    await probe.query("CREATE TABLE ctl_counter (id int PRIMARY KEY, n int NOT NULL)");
     await probe.query("INSERT INTO ctl_counter VALUES (1, 0)");
     const key = newKey();
     const t1HasRead = deferred();
@@ -227,7 +237,7 @@ describe("6. advisory lock taken through SQL inside a Drizzle transaction", () =
   });
 
   it("no lock survives a transaction on a pooled connection (the lock is transaction-level)", async () => {
-    const oneConnection = new pg.Pool({ connectionString: database.url, max: 1 });
+    const oneConnection = clones.pool(database, "runtime", 1);
     try {
       const key = newKey();
       const local = drizzle({ client: oneConnection });
@@ -244,7 +254,7 @@ describe("6. advisory lock taken through SQL inside a Drizzle transaction", () =
   });
 
   it("CONTROL: a SESSION-level lock taken in a transaction outlives it and sticks to the pooled connection", async () => {
-    const oneConnection = new pg.Pool({ connectionString: database.url, max: 1 });
+    const oneConnection = clones.pool(database, "runtime", 1);
     const key = newKey();
     try {
       const local = drizzle({ client: oneConnection });
@@ -295,7 +305,7 @@ describe("6b. lock_timeout on a waiting advisory lock (ADR 0006 wants a short ti
   });
 
   it("SET LOCAL is gone after the transaction, so the next user of the pooled connection waits normally", async () => {
-    const oneConnection = new pg.Pool({ connectionString: database.url, max: 1 });
+    const oneConnection = clones.pool(database, "runtime", 1);
     try {
       const local = drizzle({ client: oneConnection });
       await local.transaction(async (tx) => {
@@ -309,7 +319,7 @@ describe("6b. lock_timeout on a waiting advisory lock (ADR 0006 wants a short ti
   });
 
   it("CONTROL: a plain SET (session level) leaks to the next user of the pooled connection", async () => {
-    const oneConnection = new pg.Pool({ connectionString: database.url, max: 1 });
+    const oneConnection = clones.pool(database, "runtime", 1);
     try {
       const local = drizzle({ client: oneConnection });
       await local.transaction(async (tx) => {
@@ -327,7 +337,7 @@ describe("6b. lock_timeout on a waiting advisory lock (ADR 0006 wants a short ti
 // so this group gets the same generous timeout as the other groups that create databases.
 describe("7. no leaked connections", { timeout: 120_000 }, () => {
   it("a pool that ran failing and rolled-back transactions has no checked-out client afterwards", async () => {
-    const local = new pg.Pool({ connectionString: database.url, max: 2 });
+    const local = clones.pool(database, "runtime", 2);
     const drizzleLocal = drizzle({ client: local });
     try {
       await drizzleLocal.transaction(async (tx) => tx.execute(sql`select 1`));
@@ -353,7 +363,7 @@ describe("7. no leaked connections", { timeout: 120_000 }, () => {
   });
 
   it("after a pool is ended, the server shows no connection from it", async () => {
-    const local = new pg.Pool({ connectionString: database.url, max: 3 });
+    const local = clones.pool(database, "runtime", 3);
     await Promise.all([1, 2, 3].map((n) => local.query("select $1::int", [n])));
     const opened = local.totalCount; // how many connections this pool really holds
     expect(opened).toBeGreaterThan(0);
@@ -364,7 +374,7 @@ describe("7. no leaked connections", { timeout: 120_000 }, () => {
   });
 
   it("CONTROL: a client that is never ended is reported as a leak, and the helper that finishes the tests fails", async () => {
-    const tracker = trackThrowawayDatabases();
+    const tracker = trackClones(template);
     const throwaway = await tracker.create();
     const leaked = await throwaway.connect();
     leaked.on("error", () => undefined); // dropping the database later ends this connection by force

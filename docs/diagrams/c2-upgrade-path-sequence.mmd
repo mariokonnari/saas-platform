@@ -1,0 +1,23 @@
+sequenceDiagram
+    %% Step c2, sub-step 3: the pg-boss upgrade path with the real roles (assumptions 3 and 17).
+    %% Source of the diagram embedded in docs/project-brief.md (decision notes N88 to N91). Keep the two in sync.
+    autonumber
+    participant T as test, on a clone
+    participant R as runtime path, saas_runtime, migrate false
+    participant M as ops migrate, saas_migration
+    participant PG as PostgreSQL
+
+    T->>PG: as the migration role: pg-boss's own rollback plan takes the schema back one version
+    T->>R: start pg-boss with migrating off
+    R->>PG: read the schema version
+    R-->>T: refused, "pg-boss database requires migrations", nothing changed
+    T->>M: run the real command with MIGRATION_DATABASE_URL
+    M->>PG: the reviewed SQL migrations, each once
+    M->>PG: start pg-boss with migrating on: upgrade the schema by one version, under its own advisory lock
+    M->>PG: take back and grant again: USAGE on the schema, SELECT, INSERT, UPDATE, DELETE on every table
+    M-->>T: upgraded from version N-1 to N, exit 0
+    T->>R: start pg-boss with migrating off
+    R-->>T: starts, the schema version matches
+    T->>PG: read the catalog and compare it with the grants manifest
+    PG-->>T: identical, so the runtime role has exactly data access again
+    Note over T,PG: Limit: this one-version step adds no table, so a table a newer pg-boss might add is simulated, and the re-grant gives it exactly data access

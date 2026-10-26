@@ -18,7 +18,7 @@ flowchart LR
         web["apps/web, Vite dev server<br/>127.0.0.1:5180<br/>WEB_PORT, API_HOST, API_PORT"]
         api["apps/api, Fastify<br/>127.0.0.1:3100, GET /health<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>API_HOST, API_PORT, SHUTDOWN_TIMEOUT_MS"]
         worker["apps/worker, waits for jobs<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>SHUTDOWN_TIMEOUT_MS"]
-        ops["apps/ops, command line<br/>migrate: MIGRATION_DATABASE_URL<br/>erasure: ERASURE_DATABASE_URL"]
+        ops["apps/ops, command line<br/>bootstrap: ADMIN_DATABASE_URL and the 3 role URLs<br/>migrate: MIGRATION_DATABASE_URL<br/>erasure: ERASURE_DATABASE_URL (not built)"]
     end
 
     subgraph compose["Docker Desktop, compose.yaml (ports bound to 127.0.0.1 only)"]
@@ -38,10 +38,10 @@ flowchart LR
 
     api -.->|"later: data layer, step c onward"| pg
     worker -.->|"later"| pg
-    ops -.->|"later: migrate command"| pg
+    ops -->|"bootstrap once, then migrate (step c2)"| pg
     worker -.->|"later: jobs and email step"| mp
 
-    note["Until step c2 all three database URLs<br/>point at the same dev user.<br/>The three roles do not exist yet."]
+    note["ADMIN_DATABASE_URL is the compose superuser:<br/>only ops bootstrap and the test harness read it.<br/>The API and the worker use saas_runtime only."]
     note -.- envfile
 ```
 
@@ -68,7 +68,13 @@ pnpm test
 # 4. Start the services and wait until both report healthy.
 docker compose up -d --wait
 docker compose ps
+# 5. Create the three database roles and apply the migrations. Both are safe to repeat.
+pnpm build
+pnpm --filter @saas/ops bootstrap
+pnpm --filter @saas/ops migrate
 ```
+
+Step 5 needs the four database lines of `.env.example` in your `.env` (`ADMIN_DATABASE_URL` and the three role URLs). If your `.env` was made before step c2, copy those four lines in; a test or command that lacks one names the missing variable.
 
 Check that it works:
 
@@ -147,7 +153,7 @@ Windows: Ctrl+C reaches the handlers, but `taskkill` and `process.kill("SIGTERM"
 
 ## Checks
 
-Run from the repository root. `pnpm test` includes the `packages/db` tests, which use a real PostgreSQL: start it first with `docker compose up -d --wait`. They create and drop their own throwaway `spike_*` databases with the `MIGRATION_DATABASE_URL` of your `.env`, and when the database is down they fail with a message that says so. They never skip.
+Run from the repository root. `pnpm test` includes the `packages/db` tests, which use a real PostgreSQL: start it first with `docker compose up -d --wait`. They create and drop their own throwaway `spike_*` databases with the `ADMIN_DATABASE_URL` of your `.env` (the server's superuser), and some of them run the real `ops` command line against those databases with the three role URLs, so `apps/ops` has to be built: `pnpm test` builds first, and a test run by hand refuses to go on, with the command that fixes it, when TypeScript says the build is out of date. When the database is down they fail with a message that says so. They never skip.
 
 | Command | What it does |
 |---|---|
@@ -161,6 +167,16 @@ Run from the repository root. `pnpm test` includes the `packages/db` tests, whic
 
 Packages are compiled (`tsc -b`), so an app sees `packages/shared` only after it is built. `pnpm dev` and `pnpm test` both build first.
 
+### Test databases (step c2)
+
+A `packages/db` test run builds **one template database** (`saas_tpl_<run id>`) with the real `ops migrate`, and every test file makes **its own clone** of it (`saas_test_<run id>_<random>`). Tests connect as `saas_runtime`, and setup that changes the schema connects as `saas_migration`. Everything is dropped at the end of the run. Nothing of this touches `saas_dev`.
+
+- **How many files run at once** is computed from the server, not fixed: `K = floor((max_connections - superuser_reserved - reserved - 10) / 20)`, which is 4 on the compose server (`max_connections` 100). A server too small for even one file stops the run with a message that names `max_connections`. A test file may hold at most 20 connections; `trackClones(...).pool` refuses a bigger pool.
+- **Run one test run at a time per server.** The cap is per run, so two runs together (for example `pnpm test` in two terminals) can exceed `max_connections` and fail with "too many clients". A server-wide semaphore is planned for the data foundation (landing table of the brief).
+- **A killed run** leaves its template and clones behind. The next run drops harness databases that are older than an hour and have no session. To remove them by hand: `docker compose exec postgres psql -U saas_dev -d postgres -c "\l saas_*"` lists them, and `DROP DATABASE <name> WITH (FORCE)` removes one.
+- **The grants manifest:** `packages/db/grants-manifest.txt` lists every schema, table, sequence and function of the migrated database with its owner and the privileges of everyone but the owner. `grants-manifest.test.ts` compares it with a clone, in both directions, so **a migration that adds a table (or changes a grant) fails that test until the manifest is updated in the same commit.** To regenerate it: `GRANTS_MANIFEST_WRITE=1 pnpm --filter @saas/db exec vitest run test/grants-manifest.test.ts`. The test rewrites the file and then **fails on purpose**; read `git diff` (the lines are the access review), commit the file with the migration, and run the tests again without the variable.
+- **The build guard:** the harness spawns the compiled `ops`, so it stops, with the command that fixes it, when TypeScript says the build is out of date. After editing a test file in `packages/db`, run `pnpm build` (or use `pnpm test`, which does) before running Vitest by hand.
+
 The lint rules and the guard are proven by fixtures in `tools/` (see `docs/project-brief.md`, decision notes N16 to N27 (b3), N28 to N38 (b4) and N39 to N46 (b5)). Do not add an `eslint-disable` comment: it has no effect and fails the lint run. A real exception is a scoped override in `eslint.config.js` with its exceptions-register row (decision note N26).
 
 ## Continuous integration
@@ -169,7 +185,7 @@ The workflow is [.github/workflows/ci.yml](../.github/workflows/ci.yml); the dec
 
 | Job | What it runs |
 |---|---|
-| `check` | A `postgres:18.6-trixie` service (the tag of `compose.yaml`; the log must show 18.x), then frozen install, `pnpm lint`, `pnpm typecheck`, `pnpm build`, `pnpm test`. The service is published on port 5432, and `MIGRATION_DATABASE_URL` (fake credentials) reaches only the `pnpm test` step. |
+| `check` | A `postgres:18.6-trixie` service (the tag of `compose.yaml`; the log must show 18.x), then frozen install, `pnpm lint`, `pnpm typecheck`, `pnpm build`, `pnpm test`. The service is published on port 5432, and the four database URLs (fake credentials: the service's own user as the admin, and the three roles) reach only the `pnpm test` step. |
 | `guard` | The same PostgreSQL service as `check` (it runs the same tests), frozen install, `pnpm test` (writes the JSON reports), then `pnpm guard`. Its own job, so a skipped protected test is a red job. |
 | `signals` | Frozen install, then `pnpm signals`: a real SIGTERM and SIGINT to the compiled api and worker, and a bad configuration that must exit 78. |
 
@@ -197,7 +213,7 @@ All ports are bound to `127.0.0.1`, so nothing is reachable from your network. T
 | API | **3100** | `API_PORT` (and `API_HOST`, default `127.0.0.1`) |
 | Web dev server | **5180** | `WEB_PORT` |
 
-If you change `POSTGRES_PORT`, also change the port inside the three `*_DATABASE_URL` values. A test in `apps/ops` fails if the URLs in `.env.example` disagree with the compose settings.
+If you change `POSTGRES_PORT`, also change the port inside the four `*_DATABASE_URL` values. A test in `apps/ops` fails if the URLs in `.env.example` disagree with the compose settings.
 
 ## Environment variables
 
@@ -212,10 +228,26 @@ If you change `POSTGRES_PORT`, also change the port inside the three `*_DATABASE
 | `apps/api` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL`, `API_HOST`, `API_PORT`, `SHUTDOWN_TIMEOUT_MS` |
 | `apps/worker` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL`, `SHUTDOWN_TIMEOUT_MS` |
 | `apps/web` (the Vite dev server, in `vite.config.ts`) | `WEB_PORT`, `API_HOST`, `API_PORT`. Never a database URL. |
-| `apps/ops` migrate and partition maintenance | `MIGRATION_DATABASE_URL`, `LOG_LEVEL` (not read yet: the commands are not implemented) |
-| `apps/ops` erasure | `ERASURE_DATABASE_URL`, `LOG_LEVEL` (not read yet) |
+| `apps/ops` bootstrap | `ADMIN_DATABASE_URL`, `RUNTIME_DATABASE_URL`, `MIGRATION_DATABASE_URL`, `ERASURE_DATABASE_URL`, `LOG_LEVEL`. The only command that reads the admin credential, because it creates the three roles |
+| `apps/ops` migrate | `MIGRATION_DATABASE_URL`, `LOG_LEVEL`. The user in the URL must be `saas_migration` |
+| `apps/ops` partition maintenance | `MIGRATION_DATABASE_URL`, `LOG_LEVEL` (not read yet: the command is not implemented) |
+| `apps/ops` erasure | `ERASURE_DATABASE_URL`, `LOG_LEVEL` (not read yet: the command is not implemented) |
 
-**Known gap:** the runtime, migration and erasure roles do not exist yet (step c2). Until then all three URLs in `.env.example` point at the same development user, which owns everything. The separation of variables is real, the separation of privileges is not, and nothing here proves least privilege.
+### The database roles (step c2)
+
+There are four database credentials, and they are four different users of the one server:
+
+| Variable | User | What it may do | Who reads it |
+|---|---|---|---|
+| `ADMIN_DATABASE_URL` | `saas_dev` (the compose superuser) | create roles and databases | `ops bootstrap` and the test harness, nobody else |
+| `RUNTIME_DATABASE_URL` | `saas_runtime` | data access only, no DDL | the API and the worker |
+| `MIGRATION_DATABASE_URL` | `saas_migration` | owns every table, changes the schema | `ops migrate` (and the partition command later) |
+| `ERASURE_DATABASE_URL` | `saas_erasure` | connect, and nothing else yet | the erasure command, later |
+
+- **`ops bootstrap`** creates the three roles once per server and database, with the passwords in the three role URLs, and sets who may connect and use the `public` schema. Running it again is safe: it puts a changed role back and reports nothing created.
+- **`ops migrate`** applies the reviewed SQL migrations, installs or upgrades the pg-boss schema, and gives `saas_runtime` data access on the pg-boss tables. It refuses a URL whose user is not `saas_migration`, and it stops before changing anything if the roles do not exist yet.
+- The user names are fixed, because the migrations name them. No command prints a URL or a password.
+- **Limits, stated so they are not assumed away:** the passwords are fake values and are sent in `CREATE ROLE` statements, which a server that logs DDL would log, so a real host needs another way (the hosting step); the admin on a managed host usually is not a superuser (a `CREATEROLE` admin that owns the database works on PostgreSQL 18.6, shown in `packages/db/test/roles.test.ts`, and the hosting step has the final word); nothing here is tested on PostgreSQL 17.
 
 ## PostgreSQL version and image tags
 

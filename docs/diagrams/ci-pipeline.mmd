@@ -4,12 +4,12 @@ flowchart LR
 
     subgraph check["job: check (ubuntu-24.04, 15 min)"]
         direction TB
-        pg["postgres:18.6-trixie service<br/>health check, must report 18.x<br/>published on 5432, fake credentials"] --> c1["pnpm install --frozen-lockfile"] --> c2["pnpm lint<br/>ESLint + Prettier check"] --> c3["pnpm typecheck"] --> c4["pnpm build"] --> c5["pnpm test<br/>includes the lint-fixture meta-tests and the database tests<br/>MIGRATION_DATABASE_URL in this step only"]
+        pg["postgres:18.6-trixie service<br/>health check, must report 18.x<br/>published on 5432, fake credentials"] --> c1["pnpm install --frozen-lockfile"] --> c2["pnpm lint<br/>ESLint + Prettier check"] --> c3["pnpm typecheck"] --> c4["pnpm build"] --> c5["pnpm test<br/>includes the lint-fixture meta-tests and the database tests<br/>the four database URLs in this step only"]
     end
 
     subgraph guard["job: guard (its own job)"]
         direction TB
-        gpg["the same postgres service as check"] --> g1["pnpm install --frozen-lockfile"] --> g2["pnpm test<br/>writes the JSON reports<br/>MIGRATION_DATABASE_URL in this step only"] --> g3["pnpm guard<br/>no protected test skipped"]
+        gpg["the same postgres service as check"] --> g1["pnpm install --frozen-lockfile"] --> g2["pnpm test<br/>writes the JSON reports<br/>the four database URLs in this step only"] --> g3["pnpm guard<br/>no protected test skipped"]
     end
 
     subgraph signals["job: signals (Linux only, no skip)"]

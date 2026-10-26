@@ -1,6 +1,12 @@
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
+import { applyJobsGrants, assertRolesExist, migrateJobsSchema } from "./jobs/install.js";
+import type { MigrateJobsResult } from "./jobs/install.js";
+import { ROLE_NAMES } from "./roles/names.js";
 
 export interface MigrateOptions {
   /** A connection string for a role that may change the schema. The caller reads it, never this package. */
@@ -25,4 +31,60 @@ export async function runMigrations({
   } finally {
     await pool.end();
   }
+}
+
+/** packages/db: the first folder above this file whose package.json is @saas/db (works from src and from dist). */
+function packageRoot(): string {
+  let dir = path.dirname(fileURLToPath(import.meta.url));
+  for (;;) {
+    const manifest = path.join(dir, "package.json");
+    if (existsSync(manifest)) {
+      const { name } = JSON.parse(readFileSync(manifest, "utf8")) as { name?: string };
+      if (name === "@saas/db") return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) throw new Error("the @saas/db package folder was not found");
+    dir = parent;
+  }
+}
+
+/** The reviewed SQL migrations of this package: `packages/db/drizzle`, with its `meta/_journal.json`. */
+export function defaultMigrationsFolder(): string {
+  return path.join(packageRoot(), "drizzle");
+}
+
+export interface MigrateDatabaseOptions {
+  /** A connection string for the migration role (it owns every table). The caller reads it. */
+  connectionString: string;
+  /** Defaults to `packages/db/drizzle`. */
+  migrationsFolder?: string;
+  /** The role that gets data access on the pg-boss tables. Defaults to the runtime role. */
+  runtimeRole?: string;
+}
+
+export interface MigrateDatabaseResult {
+  /** The pg-boss schema version before and after: they differ when it was installed or upgraded. */
+  jobsSchema: MigrateJobsResult;
+  /** How many pg-boss tables the runtime role was granted data access on. */
+  grantedJobTables: number;
+}
+
+/**
+ * The migrate command (ADR 0007, step c2): everything that changes the schema, in the order the deploy
+ * pipeline runs it, under the migration role. Safe to repeat. **Nothing is changed if the runtime role does
+ * not exist** (`ops bootstrap` has to run first), because that is checked before the first statement.
+ *   1. the reviewed SQL migrations (Drizzle), each once;
+ *   2. the pg-boss schema, installed or upgraded by pg-boss itself;
+ *   3. the grants of the runtime role on the pg-boss tables, which must follow step 2 every time.
+ */
+export async function migrateDatabase({
+  connectionString,
+  migrationsFolder = defaultMigrationsFolder(),
+  runtimeRole = ROLE_NAMES.runtime,
+}: MigrateDatabaseOptions): Promise<MigrateDatabaseResult> {
+  await assertRolesExist(connectionString, [runtimeRole]);
+  await runMigrations({ connectionString, migrationsFolder });
+  const jobsSchema = await migrateJobsSchema({ connectionString });
+  const grantedJobTables = await applyJobsGrants({ connectionString, runtimeRole });
+  return { jobsSchema, grantedJobTables };
 }

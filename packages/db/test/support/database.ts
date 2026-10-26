@@ -8,7 +8,7 @@ import pg from "pg";
 // Tests that need PostgreSQL call these helpers and FAIL LOUDLY when the database is unreachable.
 // There is no skip and no fallback, because a skipped database test looks like a pass (ADR 0008 rule 5).
 
-const ENV_VARIABLE = "MIGRATION_DATABASE_URL";
+const ENV_VARIABLE = "ADMIN_DATABASE_URL";
 
 /** The repository root: the first folder above this file that holds pnpm-workspace.yaml (works from src and dist). */
 function findRepoRoot(): string {
@@ -26,8 +26,9 @@ const repoRoot = findRepoRoot();
 export const SPIKE_DATABASE_PREFIX = "spike_";
 
 /**
- * The URL of the role that may create and drop databases and change schemas. Until step c2 creates the
- * real roles this is the development user from `.env` (see .env.example). In CI it comes from the workflow.
+ * The URL of the admin credential: the role that may create and drop databases and roles (register row 20).
+ * It is the server's superuser from `.env` locally (see .env.example) and the service's user in CI, where it
+ * comes from the workflow. Only test support and `ops bootstrap` read it; the roles of the application do not.
  */
 export function adminUrl(): string {
   if (!process.env[ENV_VARIABLE]) {
@@ -41,7 +42,8 @@ export function adminUrl(): string {
   if (!url) {
     throw new Error(
       `${ENV_VARIABLE} is not set and no .env file was found at the repository root. ` +
-        "Copy .env.example to .env (see docs/local-development.md). These tests need a real PostgreSQL and do not skip.",
+        "Copy .env.example to .env, or add its ADMIN_DATABASE_URL and role URLs to your existing .env (see docs/local-development.md). " +
+        "These tests need a real PostgreSQL and do not skip.",
     );
   }
   return url;
@@ -162,7 +164,7 @@ export function assertSpikeRoleName(name: string | undefined): asserts name is s
 export interface ThrowawayRole {
   name: string;
   /** The connection string of this role for a database. The password is fake and only ever local. */
-  urlFor(database: ThrowawayDatabase): string;
+  urlFor(database: Pick<ThrowawayDatabase, "url">): string;
 }
 
 /**
@@ -240,6 +242,20 @@ export function trackThrowawayDatabases() {
       roles.push(role);
       return role;
     },
+    /**
+     * Three names for the roles of one bootstrap, none of them created yet. The roles that exist by then are
+     * dropped by `finish()`, after the databases. The real names (saas_runtime and so on) are never used
+     * where a test changes a role: a test that did would disturb every other test and the development server.
+     */
+    roleNames(): { runtime: string; migration: string; erasure: string } {
+      const make = () => {
+        const name = `${SPIKE_ROLE_PREFIX}${Date.now().toString(36)}_${randomBytes(4).toString("hex")}`;
+        assertSpikeRoleName(name);
+        roles.push({ name, urlFor: () => "" });
+        return name;
+      };
+      return { runtime: make(), migration: make(), erasure: make() };
+    },
     async finish(): Promise<void> {
       try {
         const leaks: string[] = [];
@@ -251,7 +267,8 @@ export function trackThrowawayDatabases() {
           throw new Error(`Leaked connections after the tests: ${leaks.join("; ")}`);
       } finally {
         await Promise.all(created.map((database) => database.drop()));
-        await Promise.all(roles.map((role) => dropRole(role.name)));
+        // One at a time: dropping several roles at once makes PostgreSQL fail with "tuple concurrently deleted".
+        for (const role of roles) await dropRole(role.name);
       }
     },
   };

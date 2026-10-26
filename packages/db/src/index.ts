@@ -1,5 +1,9 @@
-export { runMigrations } from "./migrate.js";
-export type { MigrateOptions } from "./migrate.js";
+export { migrateDatabase, runMigrations } from "./migrate.js";
+export type { MigrateDatabaseOptions, MigrateDatabaseResult, MigrateOptions } from "./migrate.js";
+export { bootstrapRoles, BootstrapError } from "./roles/bootstrap.js";
+export type { BootstrapOptions, BootstrapResult } from "./roles/bootstrap.js";
+export { ROLE_NAMES } from "./roles/names.js";
+export type { RoleKind } from "./roles/names.js";
 export { installJobsSchema, JOBS_SCHEMA } from "./jobs/install.js";
 export type { InstallJobsOptions } from "./jobs/install.js";
 export { createJobs } from "./jobs/runtime.js";

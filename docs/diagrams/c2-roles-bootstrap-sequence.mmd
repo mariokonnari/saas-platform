@@ -1,0 +1,33 @@
+sequenceDiagram
+    %% Step c2, sub-step 1: how the three roles are created and how the migrate command runs.
+    %% Source of the diagram embedded in docs/project-brief.md (decision notes N81 and N82). Keep the two in sync.
+    autonumber
+    actor Op as Operator, holds the admin credential
+    participant B as ops bootstrap
+    participant M as ops migrate
+    participant PG as PostgreSQL
+
+    Note over Op,PG: Once per server and database, and safe to repeat
+    Op->>B: run with ADMIN_DATABASE_URL and the three role URLs
+    B->>B: check the user names are fixed, the passwords differ, the database is the same
+    B->>PG: BEGIN as the admin
+    B->>PG: create or correct saas_runtime, saas_migration and saas_erasure, LOGIN and nothing else
+    B->>PG: CONNECT for the three, CREATE on the database for migration only, nothing left to PUBLIC
+    B->>PG: USAGE on schema public for runtime, USAGE and CREATE for migration, nothing left to PUBLIC
+    B->>PG: verify the access that really results, with has_privilege checks
+    alt the access is not what was set, for example the admin does not own the database
+        B->>PG: ROLLBACK, so no role is created
+        B-->>Op: exit 1, a message with no URL and no password
+    else as expected
+        B->>PG: COMMIT
+        B-->>Op: role names and the database, exit 0
+    end
+
+    Note over Op,PG: Deploy pipeline and test harness: the migration role, never the admin
+    Op->>M: run with MIGRATION_DATABASE_URL only
+    M->>M: refuse any user but saas_migration
+    M->>PG: check that saas_runtime exists, or stop with nothing changed
+    M->>PG: Drizzle migrations, reviewed SQL, each once
+    M->>PG: install or upgrade the pg-boss schema, pg-boss's own migration under its advisory lock
+    M->>PG: re-grant saas_runtime on every pg-boss table, USAGE, SELECT, INSERT, UPDATE and DELETE only
+    M-->>Op: schema versions and table count, exit 0

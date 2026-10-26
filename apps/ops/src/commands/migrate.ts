@@ -1,0 +1,59 @@
+import { migrateDatabase, ROLE_NAMES } from "@saas/db";
+import { EnvError, loadMigrationEnv } from "../env.js";
+import { EXIT_CONFIG, EXIT_FAILURE, EXIT_OK, type CommandContext } from "../io.js";
+import { describeFailure, secretsOf } from "./safe.js";
+
+export interface MigrateDeps {
+  migrateDatabase: typeof migrateDatabase;
+}
+
+/**
+ * `ops migrate`: the reviewed SQL migrations, then the pg-boss schema, then the runtime role's grants on it,
+ * under the migration role (ADR 0007, ADR 0008 rule 6). It reads only `MIGRATION_DATABASE_URL`. The URL must
+ * use the migration role's user name: running it as the admin or as another role would make that role the
+ * owner of every table, which is the one thing the roles exist to prevent.
+ */
+export async function runMigrate(
+  { io, env }: CommandContext,
+  deps: MigrateDeps = { migrateDatabase },
+): Promise<number> {
+  let config;
+  try {
+    config = loadMigrationEnv(env);
+  } catch (error) {
+    if (error instanceof EnvError) {
+      io.err(`ops migrate: ${error.message}`);
+      return EXIT_CONFIG;
+    }
+    throw error;
+  }
+  const secrets = secretsOf(config, ["MIGRATION_DATABASE_URL"]);
+
+  const user = decodeURIComponent(new URL(config.MIGRATION_DATABASE_URL).username);
+  if (user !== ROLE_NAMES.migration) {
+    io.err(
+      `ops migrate: MIGRATION_DATABASE_URL must use the user ${ROLE_NAMES.migration} (the migration role owns every table). Nothing was changed.`,
+    );
+    return EXIT_CONFIG;
+  }
+
+  try {
+    const result = await deps.migrateDatabase({ connectionString: config.MIGRATION_DATABASE_URL });
+    const { before, after } = result.jobsSchema;
+    const jobs =
+      before === null
+        ? `installed (version ${after})`
+        : before === after
+          ? `already at version ${after}`
+          : `upgraded from version ${before} to ${after}`;
+    io.out("ops migrate: the reviewed SQL migrations are applied.");
+    io.out(`ops migrate: the pg-boss schema is ${jobs}.`);
+    io.out(
+      `ops migrate: ${ROLE_NAMES.runtime} has data access on ${result.grantedJobTables} pg-boss tables.`,
+    );
+    return EXIT_OK;
+  } catch (error) {
+    io.err(`ops migrate: failed. ${describeFailure(error, secrets)}`);
+    return EXIT_FAILURE;
+  }
+}

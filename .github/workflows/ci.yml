@@ -31,7 +31,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # The same image tag as compose.yaml (a test compares them). The database tests of packages/db use
-    # it, through MIGRATION_DATABASE_URL in the Test step below. Fake credentials, no secret.
+    # it, through the four database URLs of the Test step below (the service's own superuser as the admin,
+    # and the three roles of the brief). Fake credentials, no secret.
     services:
       postgres:
         image: postgres:18.6-trixie
@@ -92,8 +93,13 @@ jobs:
       - name: Test
         run: pnpm test
         env:
-          # The role that may create databases: the tests create and drop throwaway spike_* databases.
-          MIGRATION_DATABASE_URL: postgres://ci:ci-only-not-a-secret@127.0.0.1:5432/ci
+          # The service's own user is the server's superuser. Only the test harness and `ops bootstrap` read
+          # it: it creates the roles below and the throwaway databases (register row 20 of the brief).
+          ADMIN_DATABASE_URL: postgres://ci:ci-only-not-a-secret@127.0.0.1:5432/ci
+          # The three roles, with their fixed user names and three different fake passwords.
+          RUNTIME_DATABASE_URL: postgres://saas_runtime:ci-runtime-not-a-secret@127.0.0.1:5432/ci
+          MIGRATION_DATABASE_URL: postgres://saas_migration:ci-migration-not-a-secret@127.0.0.1:5432/ci
+          ERASURE_DATABASE_URL: postgres://saas_erasure:ci-erasure-not-a-secret@127.0.0.1:5432/ci
 
   # The skipped-test guard (ADR 0008 rule 5) as its own job, so a skipped protected test is a red job
   # of its own. It runs the tests, which write one JSON report per workspace, then reads the reports.
@@ -138,7 +144,10 @@ jobs:
       - name: Run the tests (writes the JSON reports)
         run: pnpm test
         env:
-          MIGRATION_DATABASE_URL: postgres://ci:ci-only-not-a-secret@127.0.0.1:5432/ci
+          ADMIN_DATABASE_URL: postgres://ci:ci-only-not-a-secret@127.0.0.1:5432/ci
+          RUNTIME_DATABASE_URL: postgres://saas_runtime:ci-runtime-not-a-secret@127.0.0.1:5432/ci
+          MIGRATION_DATABASE_URL: postgres://saas_migration:ci-migration-not-a-secret@127.0.0.1:5432/ci
+          ERASURE_DATABASE_URL: postgres://saas_erasure:ci-erasure-not-a-secret@127.0.0.1:5432/ci
 
       - name: Check that no protected test was skipped
         run: pnpm guard

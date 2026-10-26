@@ -224,9 +224,19 @@ describe("ADR 0008: the CI workflow, PostgreSQL service and Playwright", () => {
   });
 });
 
-// The database in CI (sub-step D of the runnable spike). The tests of packages/db need a real PostgreSQL, so
-// the two jobs that run them, check and guard, get the same service. These rules are a function of the
-// workflow text so that each one can be shown to fail on a copy with one deliberate change.
+// The database in CI (sub-step D of the runnable spike, reworked in step c2). The tests of packages/db need a
+// real PostgreSQL, so the two jobs that run them, check and guard, get the same service. Since step c2 each of
+// those two test steps receives FOUR credentials (register row 20): the admin, which is the service's own
+// superuser, and the three roles of the brief's "Database roles" section, with their fixed user names and
+// three different fake passwords. These rules are a function of the workflow text so that each one can be
+// shown to fail on a copy with one deliberate change.
+const ROLE_USERS = {
+  RUNTIME_DATABASE_URL: "saas_runtime",
+  MIGRATION_DATABASE_URL: "saas_migration",
+  ERASURE_DATABASE_URL: "saas_erasure",
+} as const;
+const CREDENTIAL_VARIABLES = ["ADMIN_DATABASE_URL", ...Object.keys(ROLE_USERS)];
+
 function databasePolicyProblems(workflowText: string): string[] {
   const lines = workflowText
     .replace(/\r\n/g, "\n")
@@ -267,54 +277,108 @@ function databasePolicyProblems(workflowText: string): string[] {
     problems.push("the service does not publish 5432:5432");
   }
 
-  // The URL appears exactly twice, once in the step that runs the tests of check and once in that of guard,
-  // and nowhere else: not job-wide, not in signals, not in a step that has nothing to do with the database.
-  const expectedUrl = `postgres://${user}:${password}@127.0.0.1:5432/${database}`;
-  const urls: Array<{ job: string; line: string; step: string }> = [];
+  // Each credential appears exactly twice, once in the step that runs the tests of check and once in that of
+  // guard, and nowhere else: not job-wide, not in signals, not in a step that has nothing to do with the database.
+  const expectedAdmin = `postgres://${user}:${password}@127.0.0.1:5432/${database}`;
+  const found: Array<{ job: string; name: string; value: string; step: string }> = [];
   for (const [job, body] of perJob) {
     body.forEach((line, index) => {
-      if (!line.includes("MIGRATION_DATABASE_URL")) return;
+      const match = new RegExp(`^\\s+(${CREDENTIAL_VARIABLES.join("|")}): (\\S+)$`).exec(line);
+      if (!match) return;
       const before = body.slice(0, index);
       const stepStart = before.map((entry) => entry.startsWith("      - name:")).lastIndexOf(true);
-      urls.push({ job, line: line.trim(), step: before.slice(stepStart).join("\n") });
+      found.push({
+        job,
+        name: match[1]!,
+        value: match[2]!,
+        step: before.slice(stepStart).join("\n"),
+      });
     });
   }
-  if (urls.length !== 2)
-    problems.push(`MIGRATION_DATABASE_URL appears ${urls.length} times, expected 2`);
-  for (const url of urls) {
-    if (!["check", "guard"].includes(url.job))
-      problems.push(`the database URL is in the ${url.job} job`);
-    if (url.line !== `MIGRATION_DATABASE_URL: ${expectedUrl}`) {
-      problems.push(`the URL in ${url.job} does not match the service`);
+  for (const name of CREDENTIAL_VARIABLES) {
+    const count = found.filter((entry) => entry.name === name).length;
+    if (count !== 2) problems.push(`${name} appears ${count} times, expected 2`);
+  }
+  for (const entry of found) {
+    if (!["check", "guard"].includes(entry.job)) {
+      problems.push(`the database URL ${entry.name} is in the ${entry.job} job`);
     }
-    if (!/run: pnpm test$/m.test(url.step)) {
-      problems.push(`the URL in ${url.job} is not in the step that runs the tests`);
+    if (!/run: pnpm test$/m.test(entry.step)) {
+      problems.push(`the ${entry.name} in ${entry.job} is not in the step that runs the tests`);
     }
   }
-  if (!urls.some((url) => url.job === "check")) problems.push("check passes no database URL");
-  if (!urls.some((url) => url.job === "guard")) problems.push("guard passes no database URL");
+  for (const job of ["check", "guard"]) {
+    const names = new Set(found.filter((entry) => entry.job === job).map((entry) => entry.name));
+    for (const name of CREDENTIAL_VARIABLES) {
+      if (!names.has(name)) problems.push(`${job} passes no ${name}`);
+    }
+    const mine = found.filter((entry) => entry.job === job);
+    const admin = mine.find((entry) => entry.name === "ADMIN_DATABASE_URL");
+    if (admin && admin.value !== expectedAdmin) {
+      problems.push(`the ADMIN_DATABASE_URL in ${job} does not match the service`);
+    }
+    // The three roles: their fixed user names, the same server and database as the service, and three
+    // different passwords that are not the service's own.
+    const passwords = new Map<string, string>();
+    if (password !== undefined) passwords.set("service", password);
+    for (const [name, role] of Object.entries(ROLE_USERS)) {
+      const entry = mine.find((candidate) => candidate.name === name);
+      if (!entry) continue;
+      let parsed: URL;
+      try {
+        parsed = new URL(entry.value);
+      } catch {
+        problems.push(`the ${name} in ${job} is not a URL`);
+        continue;
+      }
+      if (decodeURIComponent(parsed.username) !== role) {
+        problems.push(`the ${name} in ${job} must use the user ${role}`);
+      }
+      if (
+        parsed.hostname !== "127.0.0.1" ||
+        parsed.port !== "5432" ||
+        parsed.pathname !== `/${database}`
+      ) {
+        problems.push(`the ${name} in ${job} does not point at the service's server and database`);
+      }
+      const secret = decodeURIComponent(parsed.password);
+      if (secret === "") problems.push(`the ${name} in ${job} has no password`);
+      if (secret === password)
+        problems.push(`the ${name} password in ${job} is the password of the service`);
+      if ([...passwords.values()].includes(secret) && secret !== password) {
+        problems.push(`two credentials in ${job} share a password`);
+      }
+      passwords.set(name, secret);
+    }
+  }
   if (/^ {4}env:/m.test([...perJob.values()].flat().join("\n"))) {
     problems.push("a job-level env block exists");
   }
   return problems;
 }
 
-describe("ADR 0008: the database in CI (sub-step D)", () => {
-  it("check and guard have the same service, only they receive the database URL, and it matches the service", () => {
+describe("ADR 0008: the database in CI (sub-step D, reworked in step c2)", () => {
+  it("check and guard have the same service, only they receive the four credentials, and each is what it should be", () => {
     expect(databasePolicyProblems(workflow)).toEqual([]);
   });
 
-  it("the URL carries the fake credentials of the service and no secret", () => {
-    const url = /MIGRATION_DATABASE_URL: (\S+)/.exec(code)![1]!;
-    expect(url).toBe("postgres://ci:ci-only-not-a-secret@127.0.0.1:5432/ci");
+  it("the credentials are fake, the admin is the service's own user, and the three roles are three different roles", () => {
+    expect(/ADMIN_DATABASE_URL: (\S+)/.exec(code)![1]).toBe(
+      "postgres://ci:ci-only-not-a-secret@127.0.0.1:5432/ci",
+    );
+    for (const [name, role] of Object.entries(ROLE_USERS)) {
+      const url = new URL(new RegExp(`${name}: (\\S+)`).exec(code)![1]!);
+      expect(url.username, name).toBe(role);
+      expect(decodeURIComponent(url.password), name).toMatch(/^ci-[a-z]+-not-a-secret$/);
+    }
     expect(code).not.toContain("secrets.");
   });
 
   const SIGNALS_STEP =
     "      - name: Send real SIGTERM and SIGINT to the compiled api and worker\n        run: pnpm signals";
   const LINT_STEP = "      - name: Lint and format check\n        run: pnpm lint";
-  const URL_ENV =
-    "        env:\n          MIGRATION_DATABASE_URL: postgres://ci:ci-only-not-a-secret@127.0.0.1:5432/ci";
+  const ADMIN_ENV =
+    "        env:\n          ADMIN_DATABASE_URL: postgres://ci:ci-only-not-a-secret@127.0.0.1:5432/ci";
 
   it.each([
     [
@@ -339,14 +403,14 @@ describe("ADR 0008: the database in CI (sub-step D)", () => {
       "do not have the same postgres service",
     ],
     [
-      "a wrong password in the URL of check",
+      "a wrong password in the admin URL of check",
       (text: string) => text.replace("ci:ci-only-not-a-secret@127.0.0.1", "ci:wrong@127.0.0.1"),
-      "does not match the service",
+      "ADMIN_DATABASE_URL in check does not match the service",
     ],
     [
-      "the URL in the signals job",
-      (text: string) => text.replace(SIGNALS_STEP, `${SIGNALS_STEP}\n${URL_ENV}`),
-      "the database URL is in the signals job",
+      "the admin URL in the signals job",
+      (text: string) => text.replace(SIGNALS_STEP, `${SIGNALS_STEP}\n${ADMIN_ENV}`),
+      "the database URL ADMIN_DATABASE_URL is in the signals job",
     ],
     [
       "a job-level env block",
@@ -358,14 +422,52 @@ describe("ADR 0008: the database in CI (sub-step D)", () => {
       "a job-level env block exists",
     ],
     [
-      "the URL in a step that has nothing to do with the database (lint)",
-      (text: string) => text.replace(LINT_STEP, `${LINT_STEP}\n${URL_ENV}`),
-      "MIGRATION_DATABASE_URL appears 3 times",
+      "the admin URL in a step that has nothing to do with the database (lint)",
+      (text: string) => text.replace(LINT_STEP, `${LINT_STEP}\n${ADMIN_ENV}`),
+      "ADMIN_DATABASE_URL appears 3 times",
     ],
     [
       "the port not published",
       (text: string) => text.split("        ports:\n          - 5432:5432\n").join(""),
       "does not publish 5432:5432",
+    ],
+    [
+      "the migration role pointing at the service's superuser",
+      (text: string) =>
+        text.replace(
+          "MIGRATION_DATABASE_URL: postgres://saas_migration:",
+          "MIGRATION_DATABASE_URL: postgres://ci:",
+        ),
+      "must use the user saas_migration",
+    ],
+    [
+      "two roles with the same password",
+      (text: string) =>
+        text.replace(
+          "saas_runtime:ci-runtime-not-a-secret@",
+          "saas_runtime:ci-migration-not-a-secret@",
+        ),
+      "share a password",
+    ],
+    [
+      "a role with the service's own password",
+      (text: string) =>
+        text.replace("saas_erasure:ci-erasure-not-a-secret@", "saas_erasure:ci-only-not-a-secret@"),
+      "is the password of the service",
+    ],
+    [
+      "a role on another database",
+      (text: string) =>
+        text.replace(
+          "saas_runtime:ci-runtime-not-a-secret@127.0.0.1:5432/ci",
+          "saas_runtime:ci-runtime-not-a-secret@127.0.0.1:5432/other",
+        ),
+      "does not point at the service's server and database",
+    ],
+    [
+      "the erasure URL missing from the guard",
+      (text: string) => text.replace(/( {2}guard:[\s\S]*?)\n {10}ERASURE_DATABASE_URL: \S+/, "$1"),
+      "ERASURE_DATABASE_URL appears 1 times",
     ],
   ])("negative control: %s is rejected", (_name, mutate, expected) => {
     const changed = mutate(workflow);

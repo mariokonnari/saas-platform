@@ -79,7 +79,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await pool?.end();
   await databases.finish();
-});
+}, 120_000);
 
 let counter = 0;
 const fresh = (prefix: string) =>

@@ -1,0 +1,33 @@
+# The grants manifest of packages/db (step c2, note N81 decision D2): every schema, table, sequence and
+# function outside the system schemas of the migrated database, with its owner and the privileges that
+# anyone but the owner holds. The owner's own privileges (all of them) are not listed.
+# It is compared with the catalog of a freshly migrated clone by test/grants-manifest.test.ts, in both
+# directions. A migration that adds or changes an object changes this file in the same commit: review the
+# lines, they ARE the access review. Regenerate with GRANTS_MANIFEST_WRITE=1 (the test then fails once, on
+# purpose, so a rewrite can never pass by itself), and read the diff.
+# Known limit (note N83): PostgreSQL gives every role EXECUTE on a new function, so each pg-boss function
+# below is granted to PUBLIC. A role still needs USAGE on schema pgboss to call one, and only the runtime
+# and migration roles have it.
+function pgboss.create_queue(queue_name text, options jsonb) owner=saas_migration grants: PUBLIC=EXECUTE
+function pgboss.delete_queue(queue_name text) owner=saas_migration grants: PUBLIC=EXECUTE
+function pgboss.job_now() owner=saas_migration grants: PUBLIC=EXECUTE
+function pgboss.job_table_format(command text, table_name text) owner=saas_migration grants: PUBLIC=EXECUTE
+function pgboss.job_table_run(command text, tbl_name text, queue_name text) owner=saas_migration grants: PUBLIC=EXECUTE
+function pgboss.job_table_run_async(command_name text, version integer, command text, tbl_name text, queue_name text) owner=saas_migration grants: PUBLIC=EXECUTE
+partitioned-table pgboss.job owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
+partitioned-table pgboss.queue_stats owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
+schema drizzle owner=saas_migration grants: none
+schema pgboss owner=saas_migration grants: saas_runtime=USAGE
+schema public owner=pg_database_owner grants: saas_migration=CREATE,USAGE saas_runtime=USAGE
+sequence drizzle.__drizzle_migrations_id_seq owner=saas_migration grants: none
+table drizzle.__drizzle_migrations owner=saas_migration grants: none
+table pgboss.bam owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
+table pgboss.instance owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
+table pgboss.job_common owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
+table pgboss.job_dependency owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
+table pgboss.queue owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
+table pgboss.queue_stats_YYYYMMDD owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
+table pgboss.schedule owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
+table pgboss.subscription owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
+table pgboss.version owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
+table pgboss.warning owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE

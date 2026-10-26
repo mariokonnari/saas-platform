@@ -7,7 +7,7 @@ flowchart LR
         web["apps/web, Vite dev server<br/>127.0.0.1:5180<br/>WEB_PORT, API_HOST, API_PORT"]
         api["apps/api, Fastify<br/>127.0.0.1:3100, GET /health<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>API_HOST, API_PORT, SHUTDOWN_TIMEOUT_MS"]
         worker["apps/worker, waits for jobs<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>SHUTDOWN_TIMEOUT_MS"]
-        ops["apps/ops, command line<br/>migrate: MIGRATION_DATABASE_URL<br/>erasure: ERASURE_DATABASE_URL"]
+        ops["apps/ops, command line<br/>bootstrap: ADMIN_DATABASE_URL and the 3 role URLs<br/>migrate: MIGRATION_DATABASE_URL<br/>erasure: ERASURE_DATABASE_URL (not built)"]
     end
 
     subgraph compose["Docker Desktop, compose.yaml (ports bound to 127.0.0.1 only)"]
@@ -27,8 +27,8 @@ flowchart LR
 
     api -.->|"later: data layer, step c onward"| pg
     worker -.->|"later"| pg
-    ops -.->|"later: migrate command"| pg
+    ops -->|"bootstrap once, then migrate (step c2)"| pg
     worker -.->|"later: jobs and email step"| mp
 
-    note["Until step c2 all three database URLs<br/>point at the same dev user.<br/>The three roles do not exist yet."]
+    note["ADMIN_DATABASE_URL is the compose superuser:<br/>only ops bootstrap and the test harness read it.<br/>The API and the worker use saas_runtime only."]
     note -.- envfile

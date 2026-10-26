@@ -284,6 +284,13 @@ export const DB_EXCEPTIONS = [
     reason:
       "enqueue hands the caller's Drizzle transaction to pg-boss with fromDrizzle(tx, sql), which needs the sql tag.",
   },
+  {
+    file: "packages/db/src/roles/bootstrap.ts",
+    lifts: [DB_CONNECTION.tag, RAW_CALL.tag],
+    register: 19,
+    reason:
+      "bootstrapRoles creates the three database roles and sets the database- and schema-level access: CREATE ROLE, GRANT and REVOKE are SQL text, run as the admin on its own client.",
+  },
 ];
 
 const exceptionBlocks = DB_EXCEPTIONS.map(({ file, lifts }) => ({
