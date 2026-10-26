@@ -222,12 +222,106 @@ export async function openConnections(name: string): Promise<number> {
   }
 }
 
+/** How many times the leak check looks before it calls a session a leak. A count, never a sleep. */
+export const LEAK_POLLS = 100;
+
+export interface LeakCheckOptions {
+  /** At most this many looks (default `LEAK_POLLS`). */
+  polls?: number;
+  /**
+   * Called after a look that still found a session and before the next look, with the number of that look
+   * (1 for the first). A test uses it to end a client at a known poll, so the check can be shown to wait for a
+   * session that goes away and to give up on one that does not, without a clock.
+   */
+  onPoll?: (poll: number) => void | Promise<void>;
+}
+
+interface Session {
+  pid: number;
+  state: string | null;
+  applicationName: string;
+  lastQuery: string;
+  clientPort: number | null;
+  ageMs: number | null;
+  inStateMs: number | null;
+}
+
+/** The client sessions of these databases as the server lists them, from one short-lived admin connection. */
+async function listSessions(names: string[]): Promise<Map<string, Session[]>> {
+  const admin = new pg.Client({ connectionString: adminUrl() });
+  await admin.connect();
+  try {
+    const result = await admin.query(
+      `SELECT datname, pid, state, application_name, left(query, 120) AS last_query, client_port,
+              round(extract(epoch FROM now() - backend_start) * 1000)::int AS age_ms,
+              round(extract(epoch FROM now() - state_change) * 1000)::int AS in_state_ms
+         FROM pg_stat_activity
+        WHERE datname = ANY($1::text[]) AND backend_type = 'client backend' AND pid <> pg_backend_pid()
+        ORDER BY datname, pid`,
+      [names],
+    );
+    const byDatabase = new Map<string, Session[]>();
+    for (const row of result.rows) {
+      const session: Session = {
+        pid: row.pid,
+        state: row.state,
+        applicationName: row.application_name,
+        lastQuery: row.last_query,
+        clientPort: row.client_port,
+        ageMs: row.age_ms,
+        inStateMs: row.in_state_ms,
+      };
+      byDatabase.set(row.datname, [...(byDatabase.get(row.datname) ?? []), session]);
+    }
+    return byDatabase;
+  } finally {
+    await admin.end();
+  }
+}
+
+const describeSession = (s: Session): string =>
+  `pid ${s.pid}, state ${s.state ?? "unknown"}, application_name "${s.applicationName}", last query "${s.lastQuery}", ` +
+  `backend age ${s.ageMs ?? "?"} ms, ${s.inStateMs ?? "?"} ms in this state, client port ${s.clientPort ?? "?"}`;
+
+/**
+ * The shared leak check of the harness and of the spike tracker: one line per database that still has a client
+ * session, or an empty list. A client that has closed its socket is not gone from the server the same instant
+ * (the backend is still on its way out for a few milliseconds, and for longer when the server is busy), so a
+ * session found on the first look is looked for again, at most `polls` times in all, and is a leak only if it is
+ * still listed after the last look. Each line says what the session is, so a failure explains itself. When a
+ * session needed more than one look and then went away, a warning says so, which keeps the race visible.
+ */
+export async function findLeaks(
+  names: string[],
+  options: LeakCheckOptions = {},
+): Promise<string[]> {
+  const polls = options.polls ?? LEAK_POLLS;
+  if (names.length === 0) return [];
+  let sessions = new Map<string, Session[]>();
+  for (let poll = 1; poll <= polls; poll++) {
+    sessions = await listSessions(names);
+    if (sessions.size === 0) {
+      if (poll > 1) {
+        console.warn(
+          `harness: a session was still listed on look ${poll - 1} and was gone on look ${poll}: the server had not finished closing a connection the client had already closed (a teardown race, note N94).`,
+        );
+      }
+      return [];
+    }
+    if (poll < polls) await options.onPoll?.(poll);
+  }
+  return [...sessions].map(
+    ([name, rows]) =>
+      `${name}: ${rows.length} open connection(s), still listed after ${polls} look(s): ${rows.map(describeSession).join("; ")}`,
+  );
+}
+
 /**
  * The throwaway databases of one test file. `finish()` first checks that no connection to any of them is
  * still open, then drops them (even when the check fails). Dropping with FORCE would hide a leaked
  * connection, so the check comes first: "no leaked connections after the tests" is a test, not a hope.
  */
-export function trackThrowawayDatabases() {
+export function trackThrowawayDatabases(options: LeakCheckOptions = {}) {
   const created: ThrowawayDatabase[] = [];
   const roles: ThrowawayRole[] = [];
   return {
@@ -258,11 +352,10 @@ export function trackThrowawayDatabases() {
     },
     async finish(): Promise<void> {
       try {
-        const leaks: string[] = [];
-        for (const database of created) {
-          const open = await openConnections(database.name);
-          if (open > 0) leaks.push(`${database.name}: ${open} open connection(s)`);
-        }
+        const leaks = await findLeaks(
+          created.map((database) => database.name),
+          options,
+        );
         if (leaks.length > 0)
           throw new Error(`Leaked connections after the tests: ${leaks.join("; ")}`);
       } finally {

@@ -3,7 +3,7 @@ import pg from "pg";
 import { bootstrapRoles, applyDatabaseAccess } from "../../src/roles/bootstrap.js";
 import { ROLE_NAMES } from "../../src/roles/names.js";
 import { HarnessError, PER_FILE_CONNECTIONS } from "./budget.js";
-import { adminUrl, openConnections, urlForDatabase } from "./database.js";
+import { adminUrl, findLeaks, urlForDatabase, type LeakCheckOptions } from "./database.js";
 import { requireBuiltOps, roleUrlsFor, runOps } from "./ops-cli.js";
 
 // The test database harness of ADR 0008 (step c2, decisions D3 to D5). In words:
@@ -216,8 +216,9 @@ export async function dropRunDatabases(runId: string): Promise<string[]> {
 
 /**
  * The clones of one test file. `finish()` first closes the pools it handed out, then checks that no connection
- * to any clone is still open, then drops the clones (even when the check fails). Dropping with FORCE would hide
- * a leaked connection, so the check comes first: "no leaked connections after the tests" is a test, not a hope.
+ * to any clone is still open (the shared check of database.ts, which looks again for a session that is still on
+ * its way out), then drops the clones (even when the check fails). Dropping with FORCE would hide a leaked
+ * connection, so the check comes first: "no leaked connections after the tests" is a test, not a hope.
  *
  * A file may hold at most PER_FILE_CONNECTIONS connections at once: this is what the cap of the harness
  * (`maxWorkers`, computed in budget.ts) multiplies. `pool` and `reserve` enforce it, so a test that opens a
@@ -225,7 +226,7 @@ export async function dropRunDatabases(runId: string): Promise<string[]> {
  * held AT ONCE: `reserve` returns the function that gives its share back (a pool gives it back when it is
  * ended), so a file whose tests each open and close their pools is not charged for all of them together.
  */
-export function trackClones(template: TemplateInfo) {
+export function trackClones(template: TemplateInfo, options: LeakCheckOptions = {}) {
   const clones: CloneDatabase[] = [];
   const pools: pg.Pool[] = [];
   // The clone's admin connection while it is made, and the leak check, are short but real.
@@ -259,9 +260,22 @@ export function trackClones(template: TemplateInfo) {
       const give = reserve(max, `a pool of ${max}`);
       const pool = new pg.Pool({ connectionString: clone.url[role], max });
       const end = pool.end.bind(pool) as () => Promise<void>;
-      pool.end = (() => {
+      pool.end = (async () => {
         give();
-        return end();
+        // pg's Pool.end() resolves as soon as it has asked every client to close: it drops them from its list and
+        // calls client.end() without waiting, so the sockets are still open and the server still lists the sessions
+        // (measured: with a pool of 12, in most rounds, for up to about 60 ms). The pool emits "remove" once per
+        // client when that client's socket has closed, so end() here resolves when all of them have.
+        let pending = pool.totalCount;
+        const closed = new Promise<void>((resolve) => {
+          if (pending === 0) resolve();
+          pool.on("remove", () => {
+            pending -= 1;
+            if (pending <= 0) resolve();
+          });
+        });
+        await end();
+        await closed;
       }) as typeof pool.end;
       pools.push(pool);
       return pool;
@@ -269,11 +283,10 @@ export function trackClones(template: TemplateInfo) {
     async finish(): Promise<void> {
       try {
         await Promise.all(pools.splice(0).map((pool) => pool.end().catch(() => undefined)));
-        const leaks: string[] = [];
-        for (const clone of clones) {
-          const open = await openConnections(clone.name);
-          if (open > 0) leaks.push(`${clone.name}: ${open} open connection(s)`);
-        }
+        const leaks = await findLeaks(
+          clones.map((clone) => clone.name),
+          options,
+        );
         if (leaks.length > 0)
           throw new Error(`Leaked connections after the tests: ${leaks.join("; ")}`);
       } finally {
