@@ -343,20 +343,23 @@ describe("a hand-written PARTITION BY table survives drizzle-kit (A1, 16f)", SLO
   it("FINDING (16g, issue #6256): on a database that matches the schema, push proposes to drop and re-create the composite foreign keys", async () => {
     const database = await migratedWithRow();
     const result = await push(database, filter);
-    expect(result.output).toContain('DROP CONSTRAINT "spike_tasks_project_fk"');
-    expect(result.output).toContain(
-      'ADD CONSTRAINT "spike_tasks_project_fk" FOREIGN KEY ("organization_id","project_id")',
-    );
-    // In this run PostgreSQL refused the first statement (2BP01, other objects depend on it), so nothing
-    // changed. That is the luck of the statement order, not a safeguard: the constraints that keep one
-    // organization's rows away from another's were on the list to be dropped.
-    expect(result.output).toContain("cannot drop constraint");
-    expect(
-      await scalar<number>(
-        database,
-        "SELECT count(*)::int FROM pg_constraint WHERE conname = 'spike_tasks_project_fk'",
-      ),
-    ).toBe(1);
+    // The stable finding: both composite foreign keys, the ones that keep one organization's rows away from
+    // another's, are on the list to be dropped and added again, with their exact names and columns.
+    for (const [name, columns] of [
+      ["spike_tasks_project_fk", '"organization_id","project_id"'],
+      ["spike_task_notes_task_fk", '"organization_id","task_id"'],
+    ] as const) {
+      expect(result.output).toContain(`DROP CONSTRAINT "${name}"`);
+      expect(result.output).toContain(`ADD CONSTRAINT "${name}" FOREIGN KEY (${columns})`);
+    }
+    // What push does with that list is NOT asserted: it depends on the server, not on the schema. drizzle-kit
+    // reads the columns of a unique constraint from an unordered catalog join, and the order that join returns
+    // follows the OID of the constraint. On a server with a high OID counter (a long-lived development
+    // database) the order is reversed, push also proposes the unique constraints, and PostgreSQL refuses the
+    // first statement (2BP01, "cannot drop constraint"), so nothing changes. On a fresh server (CI) it proposes
+    // only the foreign keys and APPLIES them. Neither is a safeguard. The guard below only says that push ended
+    // in one of those two known ways, not in a third one nobody has looked at.
+    expect(result.output).toMatch(/cannot drop constraint|Changes applied/);
   });
 
   it("negative control: push WITHOUT the tablesFilter drops the partitions and the row with them", async () => {
