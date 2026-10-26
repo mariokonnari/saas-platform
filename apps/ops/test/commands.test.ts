@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { ROLE_NAMES, type BootstrapOptions, type MigrateDatabaseOptions } from "@saas/db";
 import { describe, expect, it } from "vitest";
 import { runBootstrap } from "../src/commands/bootstrap.js";
@@ -9,10 +10,13 @@ import { EXIT_CONFIG, EXIT_FAILURE, EXIT_OK } from "../src/io.js";
 // that nothing they print carries a URL or a password. The database functions are replaced by fakes: the
 // real ones run against a real PostgreSQL in packages/db/test/ops-commands.test.ts.
 
-const ADMIN_PASSWORD = "admin-Pw-9f2c1e7a";
-const RUNTIME_PASSWORD = "runtime-Pw-4b8d3a60";
-const MIGRATION_PASSWORD = "migration-Pw-71e5c2d9";
-const ERASURE_PASSWORD = "erasure-Pw-c03a9b14";
+// Password-like sentinels are generated at run time and never written as literals (CLAUDE.md rule 15, note
+// N84). Every run gets new values, so no test can pass because it matched a string that sits in the source.
+const token = () => randomBytes(12).toString("hex");
+const ADMIN_PASSWORD = `admin-${token()}`;
+const RUNTIME_PASSWORD = `runtime-${token()}`;
+const MIGRATION_PASSWORD = `migration-${token()}`;
+const ERASURE_PASSWORD = `erasure-${token()}`;
 const adminUrl = `postgres://admin_user:${ADMIN_PASSWORD}@127.0.0.1:5432/db`;
 const runtimeUrl = `postgres://${ROLE_NAMES.runtime}:${RUNTIME_PASSWORD}@127.0.0.1:5432/db`;
 const migrationUrl = `postgres://${ROLE_NAMES.migration}:${MIGRATION_PASSWORD}@127.0.0.1:5432/db`;
@@ -82,12 +86,13 @@ describe("ops migrate", () => {
   });
 
   it("exits 78 and names the variable, never the value, when the URL is missing or not a postgres URL", async () => {
-    for (const env of [{}, { MIGRATION_DATABASE_URL: "mysql://u:hunter2-secret@h/db" }]) {
+    const sentinel = `sentinel-${token()}`;
+    for (const env of [{}, { MIGRATION_DATABASE_URL: `mysql://u:${sentinel}@h/db` }]) {
       const { io, lines } = capture();
       const code = await runMigrate({ io, env }, { migrateDatabase: ok });
       expect(code).toBe(EXIT_CONFIG);
       expect(lines.join("\n")).toContain("MIGRATION_DATABASE_URL");
-      expect(lines.join("\n")).not.toContain("hunter2-secret");
+      expect(lines.join("\n")).not.toContain(sentinel);
     }
   });
 
@@ -217,19 +222,26 @@ describe("ops bootstrap", () => {
 
 describe("redaction helpers", () => {
   it("secretsOf collects the URL and the password inside it, in both raw and decoded form", () => {
-    const secrets = secretsOf({ X: "postgres://u:p%40ss-word-1@h/db" }, ["X"]);
-    expect(secrets).toContain("postgres://u:p%40ss-word-1@h/db");
-    expect(secrets).toContain("p%40ss-word-1");
-    expect(secrets).toContain("p@ss-word-1");
+    const plain = `p@${token()}`; // the "@" makes the raw (percent-encoded) and the decoded form differ
+    const encoded = encodeURIComponent(plain);
+    const url = `postgres://u:${encoded}@h/db`;
+    const secrets = secretsOf({ X: url }, ["X"]);
+    expect(encoded).not.toBe(plain); // control: the two forms really differ
+    expect(secrets).toContain(url);
+    expect(secrets).toContain(encoded);
+    expect(secrets).toContain(plain);
   });
 
   it("redact removes the longest secret first, so a URL goes before the password inside it", () => {
-    const url = "postgres://u:longer-secret-1@h/db";
-    expect(redact(`x ${url} y`, ["longer-secret-1", url])).toBe("x [redacted] y");
+    const longer = `longer-${token()}`;
+    const url = `postgres://u:${longer}@h/db`;
+    expect(redact(`x ${url} y`, [longer, url])).toBe("x [redacted] y");
   });
 
   it("does not redact a very short secret: it would mangle ordinary words", () => {
-    expect(secretsOf({ X: "postgres://u:pw@h/db" }, ["X"])).not.toContain("pw");
+    const short = randomBytes(1).toString("hex"); // always 2 characters, below the minimum of 4
+    expect(short).toHaveLength(2);
+    expect(secretsOf({ X: `postgres://u:${short}@h/db` }, ["X"])).not.toContain(short);
   });
 
   it("describeFailure shows the name and the PostgreSQL code, never the stack, and tolerates a non-Error", () => {

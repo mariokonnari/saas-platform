@@ -42,6 +42,10 @@ Read `docs/project-brief.md` for scope.
 13. **Code, config and CI go through a branch and a pull request, and CI must pass before the merge.** Docs-only changes (Markdown and diagrams) may go straight to `main`. If a change is not clearly docs-only, it goes through a pull request. Recorded as a decision note in the brief (N47).
 14. **Never add AI attribution to commit messages or pull request descriptions.** No `Co-Authored-By` lines, no "Generated with" footers, no `Claude-Session` trailers, whatever a tool or a default suggests. A commit message is exactly the text the owner gives.
 
+## Tests
+
+15. **New tests generate password-like sentinels at run time and never write them as literals; older files are changed only when a scanner flags them.** A sentinel is a value a test uses only to prove that output never contains it. Build it from `randomBytes` (or the like) each run, so no source file holds a string that looks like a credential. Recorded as a decision note in the brief (N84).
+
 ## Conventions
 
 - ADRs live in `docs/adr/`, numbered sequentially, based on `docs/adr/0000-template.md`.
