@@ -1,0 +1,31 @@
+sequenceDiagram
+    %% Step c2, sub-step 2: how a test run builds its template, how each file gets a clone, and how it all ends.
+    %% Source of the diagram embedded in docs/project-brief.md (decision notes N85 to N87). Keep the two in sync.
+    autonumber
+    participant V as Vitest, main process
+    participant G as global setup
+    participant O as ops migrate, the real command
+    participant PG as PostgreSQL
+    participant F as test file, one of K at a time
+
+    Note over V,PG: K = floor((max_connections - reserved - 10) / 20), read from the server when the configuration loads
+    V->>G: start of the run
+    G->>PG: sweep: drop saas_tpl_* and saas_test_* older than an hour with no session
+    G->>G: new run id, for example 1k2m3n_a1b2c3
+    G->>G: refuse to go on if apps/ops is not built from the current sources
+    G->>PG: CREATE DATABASE saas_tpl_RUNID, then the three roles and their access (bootstrap function)
+    G->>O: spawn it with MIGRATION_DATABASE_URL, the migration role only
+    O->>PG: reviewed migrations, pg-boss install, grants for the runtime role
+    G->>PG: ALLOW_CONNECTIONS false on the template, so it can be cloned
+    G-->>V: provide the template name and K to the test files
+
+    Note over V,F: Vitest starts at most K files at once (maxWorkers = K)
+    V->>F: run a file
+    F->>PG: CREATE DATABASE saas_test_RUNID_RAND TEMPLATE saas_tpl_RUNID
+    F->>PG: CONNECT for the three roles again, because a clone does not inherit the access list
+    F->>PG: setup as saas_migration, the tests as saas_runtime
+    F->>PG: end pools, check that no connection is left open, drop the clone
+    F-->>V: done, the next file may start
+
+    V->>G: end of the run
+    G->>PG: drop the template and any clone of this run that a file left behind

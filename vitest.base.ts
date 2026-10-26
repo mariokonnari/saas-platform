@@ -11,6 +11,8 @@ export function workspaceVitestConfig(
   options: {
     /** How many test files run at once. Only a workspace whose tests use the database sets it (decision D3, step c2). */
     maxWorkers?: number;
+    /** Files run once before all tests and once after (the test database harness of packages/db, step c2). */
+    globalSetup?: string[];
   } = {},
 ) {
   return defineConfig({
@@ -21,6 +23,7 @@ export function workspaceVitestConfig(
       environment: "node",
       // A focused test (.only) fails the run everywhere, not only when the CI variable is set.
       ...(options.maxWorkers === undefined ? {} : { maxWorkers: options.maxWorkers }),
+      ...(options.globalSetup === undefined ? {} : { globalSetup: options.globalSetup }),
       allowOnly: false,
       // No automatic retries that hide a flaky security test (ADR 0008 confirmed defaults).
       retry: 0,

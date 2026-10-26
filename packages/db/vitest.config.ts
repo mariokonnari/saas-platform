@@ -1,6 +1,13 @@
 import { workspaceVitestConfig } from "../../vitest.base.js";
+import { maxWorkersFromServer } from "./test/support/budget.js";
 
-// Four test files at a time, not one per CPU: each file opens up to about 20 connections to the one
-// server (max_connections is 100, 3 are reserved, 10 are kept free). floor((100 - 3 - 10) / 20) = 4.
-// This is a fixed stopgap: sub-step 2 of step c2 computes the number from `SHOW max_connections`.
-export default workspaceVitestConfig("db", { maxWorkers: 4 });
+// How many test files run at once is computed from the server's own `max_connections`, not fixed:
+// K = floor((max_connections - reserved - 10) / 20), see test/support/budget.ts. The database is read when
+// the configuration loads, so a stopped database fails here with the message that names the fix.
+// The global setup builds the run's template database and drops it again (ADR 0008 rules 6 to 9).
+export default async function config() {
+  return workspaceVitestConfig("db", {
+    maxWorkers: await maxWorkersFromServer(),
+    globalSetup: ["./test/support/global-setup.ts"],
+  });
+}

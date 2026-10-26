@@ -167,6 +167,15 @@ Run from the repository root. `pnpm test` includes the `packages/db` tests, whic
 
 Packages are compiled (`tsc -b`), so an app sees `packages/shared` only after it is built. `pnpm dev` and `pnpm test` both build first.
 
+### Test databases (step c2)
+
+A `packages/db` test run builds **one template database** (`saas_tpl_<run id>`) with the real `ops migrate`, and every test file makes **its own clone** of it (`saas_test_<run id>_<random>`). Tests connect as `saas_runtime`, and setup that changes the schema connects as `saas_migration`. Everything is dropped at the end of the run. Nothing of this touches `saas_dev`.
+
+- **How many files run at once** is computed from the server, not fixed: `K = floor((max_connections - superuser_reserved - reserved - 10) / 20)`, which is 4 on the compose server (`max_connections` 100). A server too small for even one file stops the run with a message that names `max_connections`. A test file may hold at most 20 connections; `trackClones(...).pool` refuses a bigger pool.
+- **Run one test run at a time per server.** The cap is per run, so two runs together (for example `pnpm test` in two terminals) can exceed `max_connections` and fail with "too many clients". A server-wide semaphore is planned for the data foundation (landing table of the brief).
+- **A killed run** leaves its template and clones behind. The next run drops harness databases that are older than an hour and have no session. To remove them by hand: `docker compose exec postgres psql -U saas_dev -d postgres -c "\l saas_*"` lists them, and `DROP DATABASE <name> WITH (FORCE)` removes one.
+- **The build guard:** the harness spawns the compiled `ops`, so it stops, with the command that fixes it, when TypeScript says the build is out of date. After editing a test file in `packages/db`, run `pnpm build` (or use `pnpm test`, which does) before running Vitest by hand.
+
 The lint rules and the guard are proven by fixtures in `tools/` (see `docs/project-brief.md`, decision notes N16 to N27 (b3), N28 to N38 (b4) and N39 to N46 (b5)). Do not add an `eslint-disable` comment: it has no effect and fails the lint run. A real exception is a scoped override in `eslint.config.js` with its exceptions-register row (decision note N26).
 
 ## Continuous integration
