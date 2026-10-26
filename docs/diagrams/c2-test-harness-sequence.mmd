@@ -24,7 +24,7 @@ sequenceDiagram
     F->>PG: CREATE DATABASE saas_test_RUNID_RAND TEMPLATE saas_tpl_RUNID
     F->>PG: CONNECT for the three roles again, because a clone does not inherit the access list
     F->>PG: setup as saas_migration, the tests as saas_runtime
-    F->>PG: end pools, check that no connection is left open, drop the clone
+    F->>PG: end the pools (each waits for its sockets to close), look for open connections up to 100 times, drop the clone
     F-->>V: done, the next file may start
 
     V->>G: end of the run

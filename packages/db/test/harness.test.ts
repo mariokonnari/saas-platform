@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import pg from "pg";
-import { afterAll, describe, expect, inject, it } from "vitest";
+import { afterAll, describe, expect, inject, it, vi } from "vitest";
 import { ROLE_NAMES } from "../src/roles/names.js";
 import {
   connectionBudget,
@@ -13,7 +13,12 @@ import {
   type ServerLimits,
 } from "./support/budget.js";
 import { BARRIER } from "./support/cap-hold.js";
-import { adminUrl, urlForDatabase } from "./support/database.js";
+import {
+  adminUrl,
+  LEAK_POLLS,
+  trackThrowawayDatabases,
+  urlForDatabase,
+} from "./support/database.js";
 import {
   assertHarnessDatabase,
   databaseExists,
@@ -263,6 +268,13 @@ describe("cleanup of the clones and of the leftovers (ADR 0008 rule 9)", SLOW, (
     }
     expect(message).toContain("Leaked connections");
     expect(message).toContain(clone.name);
+    // Still a leak after every look, and the failure explains itself: the look count and what the session is.
+    expect(message).toContain(
+      `${clone.name}: 1 open connection(s), still listed after ${LEAK_POLLS} look(s)`,
+    );
+    expect(message).toMatch(
+      /pid \d+, state idle, application_name "", last query "[^"]*", backend age \d+ ms, \d+ ms in this state, client port \d+/,
+    );
     expect(await databaseExists(clone.name)).toBe(false); // dropped even so
     await open.end().catch(() => undefined);
   });
@@ -347,6 +359,160 @@ describe("cleanup of the clones and of the leftovers (ADR 0008 rule 9)", SLOW, (
     } finally {
       await dropDatabase(foreign);
       for (const name of names) await dropDatabase(name);
+    }
+  });
+});
+
+describe(
+  "the leak check waits for a session that is on its way out, and explains one that is not",
+  SLOW,
+  () => {
+    it("a client ended at look 3 is not a leak with 100 looks, and is one with only 2 (a count, no clock)", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        /** A clone with one open client, and a tracker whose check ends that client at look `endAt`. */
+        const arrange = async (polls: number, endAt: number) => {
+          const held: { client?: pg.Client } = {};
+          const tracker = trackClones(template, {
+            polls,
+            onPoll: async (poll) => {
+              if (poll === endAt) await held.client?.end();
+            },
+          });
+          const clone = await tracker.create();
+          const open = await clone.connect();
+          held.client = open;
+          open.on("error", () => undefined); // a forced drop ends it, which is expected in the control
+          return { tracker, clone, open };
+        };
+
+        const patient = await arrange(100, 3);
+        await patient.tracker.finish(); // resolves: the session was gone on look 4
+        expect(await databaseExists(patient.clone.name)).toBe(false);
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining("still listed on look 3 and was gone on look 4"),
+        );
+
+        // Control: with two looks the client is never ended, and the same check fails.
+        const impatient = await arrange(2, 3);
+        await expect(impatient.tracker.finish()).rejects.toThrow(
+          /Leaked connections after the tests: .*1 open connection\(s\), still listed after 2 look\(s\)/,
+        );
+        await impatient.open.end().catch(() => undefined);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it("the spike tracker uses the same check", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      try {
+        const arrange = async (polls: number, endAt: number) => {
+          const held: { client?: pg.Client } = {};
+          const tracker = trackThrowawayDatabases({
+            polls,
+            onPoll: async (poll) => {
+              if (poll === endAt) await held.client?.end();
+            },
+          });
+          const database = await tracker.create();
+          const open = await database.connect();
+          held.client = open;
+          open.on("error", () => undefined);
+          return { tracker, open };
+        };
+        const patient = await arrange(100, 3);
+        await patient.tracker.finish();
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining("still listed on look 3 and was gone on look 4"),
+        );
+
+        const impatient = await arrange(2, 3);
+        await expect(impatient.tracker.finish()).rejects.toThrow(
+          /Leaked connections after the tests: .*1 open connection\(s\), still listed after 2 look\(s\)/,
+        );
+        await impatient.open.end().catch(() => undefined);
+      } finally {
+        warn.mockRestore();
+      }
+    });
+  },
+);
+
+describe("a pool from the harness is fully closed when end() resolves", SLOW, () => {
+  /**
+   * Opens a pool of 12 connections, ends it, and looks at the server at once, round after round. Returns in how
+   * many rounds the server still listed a session of that pool, and how many sessions that was in all.
+   */
+  async function listedAfterEnd(
+    clone: CloneDatabase,
+    makePool: () => pg.Pool,
+    rounds: number,
+    stopAtFirst: boolean,
+  ) {
+    const observer = new pg.Client({ connectionString: adminUrl() });
+    await observer.connect();
+    let listed = 0;
+    let sessions = 0;
+    try {
+      for (let round = 0; round < rounds; round++) {
+        const pool = makePool();
+        await Promise.all(Array.from({ length: 12 }, () => pool.query("select pg_sleep(0.02)"))); // forces 12 connections
+        await pool.end();
+        const found = await observer.query(
+          "SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1 AND backend_type = 'client backend'",
+          [clone.name],
+        );
+        const n = found.rows[0].n as number;
+        if (n > 0) {
+          listed += 1;
+          sessions += n;
+          if (stopAtFirst) break;
+        }
+      }
+    } finally {
+      await observer.end();
+    }
+    return { listed, sessions };
+  }
+
+  it("lists no session at once after end(), in 100 rounds of a pool of 12", async () => {
+    const tracker = trackClones(template);
+    try {
+      const clone = await tracker.create();
+      const result = await listedAfterEnd(
+        clone,
+        () => tracker.pool(clone, "runtime", 12),
+        100,
+        false,
+      );
+      expect(result).toEqual({ listed: 0, sessions: 0 });
+    } finally {
+      await tracker.finish();
+    }
+  });
+
+  it("CONTROL: a plain pg pool of 12 does list sessions at once after end(), so the measurement can see the race", async () => {
+    const tracker = trackClones(template);
+    const plain: pg.Pool[] = [];
+    try {
+      const clone = await tracker.create();
+      const result = await listedAfterEnd(
+        clone,
+        () => {
+          const pool = new pg.Pool({ connectionString: clone.url.runtime, max: 12 });
+          plain.push(pool);
+          return pool;
+        },
+        300,
+        true,
+      );
+      expect(
+        result.listed,
+        "pg's own Pool.end() resolved before the server had removed any session",
+      ).toBe(1);
+    } finally {
+      await tracker.finish();
     }
   });
 });
