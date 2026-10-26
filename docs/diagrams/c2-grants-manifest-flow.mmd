@@ -1,0 +1,28 @@
+flowchart TD
+    %% Step c2, sub-step 3: how the grants manifest keeps access reviewed, in both directions.
+    %% Source of the diagram embedded in docs/project-brief.md (decision notes N88 to N91). Keep the two in sync.
+    change["A migration adds or changes an object:<br/>a table, a sequence, a function, a grant"]
+    build["pnpm test: the global setup builds the template<br/>with the real ops migrate"]
+    read["grants-manifest test: clone the template,<br/>read schemas, tables, sequences, functions,<br/>owners and privileges from the catalog"]
+    compare{"Same as packages/db/grants-manifest.txt,<br/>in both directions?"}
+    pass["Pass: every object has reviewed access"]
+    a["In the database, not in the manifest:<br/>a new object nobody reviewed,<br/>for example a table with no grant"]
+    b["In the manifest, not in the database:<br/>the manifest has drifted from the migrations"]
+    c["In both, but the privileges differ:<br/>a grant added or taken away"]
+    fail["The test fails and prints the lines"]
+    review{"Is the access what we intend?"}
+    fix["No: change the migration or its grants"]
+    write["Yes: regenerate the file with GRANTS_MANIFEST_WRITE=1.<br/>The test fails once on purpose,<br/>so a rewrite never passes by itself"]
+    commit["Read git diff and commit the manifest<br/>in the same commit as the migration"]
+
+    change --> build --> read --> compare
+    compare -- yes --> pass
+    compare -- no --> a
+    compare -- no --> b
+    compare -- no --> c
+    a --> fail
+    b --> fail
+    c --> fail
+    fail --> review
+    review -- no --> fix --> build
+    review -- yes --> write --> commit --> build

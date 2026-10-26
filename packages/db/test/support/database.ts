@@ -164,7 +164,7 @@ export function assertSpikeRoleName(name: string | undefined): asserts name is s
 export interface ThrowawayRole {
   name: string;
   /** The connection string of this role for a database. The password is fake and only ever local. */
-  urlFor(database: ThrowawayDatabase): string;
+  urlFor(database: Pick<ThrowawayDatabase, "url">): string;
 }
 
 /**

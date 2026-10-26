@@ -2,9 +2,10 @@ import { sql } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { PgBoss } from "pg-boss";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, expectTypeOf, it } from "vitest";
-import { createJobs, enqueue, installJobsSchema, type EnqueueOptions } from "../src/index.js";
-import { trackThrowawayDatabases, type ThrowawayDatabase } from "./support/database.js";
+import { afterAll, beforeAll, describe, expect, expectTypeOf, inject, it } from "vitest";
+import { createJobs, enqueue, type EnqueueOptions } from "../src/index.js";
+import { ROLE_NAMES } from "../src/roles/names.js";
+import { trackClones, type CloneDatabase } from "./support/harness.js";
 
 // PERMANENT regression test for ADR 0005 rule 1 and its verification spike (assumption 1, checklist S1):
 // a job enqueued in a Drizzle transaction that rolls back does not exist, one that commits exists exactly
@@ -14,12 +15,16 @@ import { trackThrowawayDatabases, type ThrowawayDatabase } from "./support/datab
 // Each check reads the job table through a THIRD connection (the probe), never through the transaction under
 // test. The negative control enqueues on a separate connection and shows the same check finding the job
 // that should not be there: without it a passing rollback test could mean the check sees nothing.
+// Since step c2, sub-step 3, this runs on the harness as the REAL runtime role (saas_runtime), on a clone of
+// the migrated template: pg-boss's schema and the runtime grants come from `ops migrate`, and the three business
+// tables are made by the migration role, which grants the runtime role data access on them.
 // No sleeps. These tests fail loudly when PostgreSQL is not reachable.
 
 const QUEUE = "regression-queue";
 
-const databases = trackThrowawayDatabases();
-let database: ThrowawayDatabase;
+const template = inject("saasTemplate");
+const clones = trackClones(template);
+let database: CloneDatabase;
 let boss: PgBoss;
 let pool: pg.Pool;
 let db: NodePgDatabase;
@@ -27,10 +32,23 @@ let probe: pg.Client;
 const bossErrors: Error[] = [];
 
 beforeAll(async () => {
-  database = await databases.create();
-  await installJobsSchema({ connectionString: database.url });
+  database = await clones.create();
+  const owner = await database.connect("migration");
+  try {
+    await owner.query("CREATE TABLE business (id int PRIMARY KEY, note text NOT NULL)");
+    await owner.query("CREATE TABLE parent (id int PRIMARY KEY)");
+    await owner.query(
+      "CREATE TABLE child (id int PRIMARY KEY, parent_id int NOT NULL REFERENCES parent (id) DEFERRABLE INITIALLY DEFERRED)",
+    );
+    await owner.query(
+      `GRANT SELECT, INSERT, UPDATE, DELETE ON business, parent, child TO ${ROLE_NAMES.runtime}`,
+    );
+  } finally {
+    await owner.end();
+  }
+  clones.reserve(3, "the pg-boss pool");
   boss = createJobs({
-    connectionString: database.url,
+    connectionString: database.url.runtime,
     max: 3,
     supervise: false,
     schedule: false,
@@ -38,21 +56,17 @@ beforeAll(async () => {
   });
   await boss.start();
   await boss.createQueue(QUEUE);
-  pool = new pg.Pool({ connectionString: database.url, max: 12 });
+  pool = clones.pool(database, "runtime", 12);
   db = drizzle({ client: pool });
-  probe = await database.connect();
-  await probe.query("CREATE TABLE business (id int PRIMARY KEY, note text NOT NULL)");
-  await probe.query("CREATE TABLE parent (id int PRIMARY KEY)");
-  await probe.query(
-    "CREATE TABLE child (id int PRIMARY KEY, parent_id int NOT NULL REFERENCES parent (id) DEFERRABLE INITIALLY DEFERRED)",
-  );
+  clones.reserve(1, "the probe");
+  probe = await database.connect(); // the runtime role too: it may read pgboss.job
 }, 120_000);
 
 afterAll(async () => {
   await probe?.end();
   await pool?.end();
   await boss?.stop({ graceful: false, close: true });
-  await databases.finish(); // fails if any connection, pg-boss's own pool included, is still open
+  await clones.finish(); // fails if any connection, pg-boss's own pool included, is still open
 }, 120_000);
 
 let counter = 0;

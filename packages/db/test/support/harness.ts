@@ -25,7 +25,7 @@ export const CLONE_PREFIX = "saas_test_";
 const HARNESS_NAME = /^saas_(?:tpl|test)_([a-z0-9]+)_[0-9a-f]{6}(?:_[0-9a-f]{8})?$/;
 const RUN_ID = /^[a-z0-9]+_[0-9a-f]{6}$/;
 
-export type Role = "runtime" | "migration" | "admin";
+export type Role = "runtime" | "migration" | "erasure" | "admin";
 
 export interface TemplateInfo {
   name: string;
@@ -36,7 +36,8 @@ export interface CloneDatabase {
   name: string;
   /**
    * The connection strings of this clone. Tests use `runtime`, which is also the default of `connect`;
-   * `migration` is for setup that changes the schema; `admin` (the superuser) is for the harness's own checks.
+   * `migration` is for setup that changes the schema; `erasure` is only for the tests that show it reaches
+   * nothing; `admin` (the superuser) is for the harness's own checks.
    */
   url: Record<Role, string>;
   /** Opens a client on this clone as `role`, the runtime role unless asked otherwise. The caller ends it. */
@@ -138,6 +139,7 @@ export async function createClone(template: TemplateInfo): Promise<CloneDatabase
   const url: Record<Role, string> = {
     runtime: roles.runtime,
     migration: roles.migration,
+    erasure: roles.erasure,
     admin: urlForDatabase(name),
   };
   return {
@@ -219,20 +221,28 @@ export async function dropRunDatabases(runId: string): Promise<string[]> {
  *
  * A file may hold at most PER_FILE_CONNECTIONS connections at once: this is what the cap of the harness
  * (`maxWorkers`, computed in budget.ts) multiplies. `pool` and `reserve` enforce it, so a test that opens a
- * bigger pool fails with a message instead of quietly breaking the budget.
+ * bigger pool fails with a message instead of quietly breaking the budget. The budget counts connections
+ * held AT ONCE: `reserve` returns the function that gives its share back (a pool gives it back when it is
+ * ended), so a file whose tests each open and close their pools is not charged for all of them together.
  */
 export function trackClones(template: TemplateInfo) {
   const clones: CloneDatabase[] = [];
   const pools: pg.Pool[] = [];
   // The clone's admin connection while it is made, and the leak check, are short but real.
   let reserved = 2;
-  function reserve(connections: number, what: string): void {
-    reserved += connections;
-    if (reserved > PER_FILE_CONNECTIONS) {
+  function reserve(connections: number, what: string): () => void {
+    if (reserved + connections > PER_FILE_CONNECTIONS) {
       throw new HarnessError(
-        `${what} would bring this test file to ${reserved} connections, over the budget of ${PER_FILE_CONNECTIONS} per file. Use smaller pools.`,
+        `${what} would bring this test file to ${reserved + connections} connections, over the budget of ${PER_FILE_CONNECTIONS} per file. Use smaller pools.`,
       );
     }
+    reserved += connections;
+    let given = false;
+    return () => {
+      if (given) return;
+      given = true;
+      reserved -= connections;
+    };
   }
   return {
     async create(): Promise<CloneDatabase> {
@@ -241,10 +251,18 @@ export function trackClones(template: TemplateInfo) {
       return clone;
     },
     reserve,
-    /** A pool on a clone, as the runtime role unless asked otherwise, counted against the file's budget. */
+    /**
+     * A pool on a clone, as the runtime role unless asked otherwise, counted against the file's budget until
+     * it is ended.
+     */
     pool(clone: CloneDatabase, role: Role = "runtime", max = 4): pg.Pool {
-      reserve(max, `a pool of ${max}`);
+      const give = reserve(max, `a pool of ${max}`);
       const pool = new pg.Pool({ connectionString: clone.url[role], max });
+      const end = pool.end.bind(pool) as () => Promise<void>;
+      pool.end = (() => {
+        give();
+        return end();
+      }) as typeof pool.end;
       pools.push(pool);
       return pool;
     },

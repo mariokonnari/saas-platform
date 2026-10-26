@@ -367,9 +367,36 @@ describe("a file may hold only so many connections", SLOW, () => {
       await tracker.finish();
     }
   });
+
+  it("the budget counts connections held at once: ending a pool gives its share back, and an open one still counts", async () => {
+    const tracker = trackClones(template);
+    try {
+      const clone = await tracker.create();
+      // Many pools one after the other, as a file whose tests each open and close their own pools does.
+      for (let round = 0; round < 10; round++) {
+        const pool = tracker.pool(clone, "runtime", 8);
+        await pool.query("select 1");
+        await pool.end();
+      }
+      // Control: a pool that is NOT ended keeps its share, so the same loop would run out of budget.
+      const kept = [tracker.pool(clone, "runtime", 8), tracker.pool(clone, "runtime", 8)];
+      expect(() => tracker.pool(clone, "runtime", 8)).toThrow(HarnessError);
+      await kept[0]!.end();
+      const again = tracker.pool(clone, "runtime", 8); // the share of the ended one is free again
+      await Promise.all([again.end(), kept[1]!.end()]);
+      // A reservation is given back once: calling its release twice cannot free more than it took.
+      const give = tracker.reserve(10, "ten");
+      give();
+      give();
+      tracker.reserve(18, "all of it"); // 2 + 18 = 20
+      expect(() => tracker.reserve(1, "one more")).toThrow(HarnessError);
+    } finally {
+      await tracker.finish();
+    }
+  });
 });
 
-const FIXTURE_FILES = 10; // test/cap-fixture/hold-1.ts � hold-10.ts
+const FIXTURE_FILES = 10; // test/cap-fixture/hold-1.ts to hold-10.ts
 
 describe(
   "the parallelism cap respects max_connections (ADR 0008 rule 8, decision D3)",
