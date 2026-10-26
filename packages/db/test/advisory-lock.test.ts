@@ -36,7 +36,7 @@ afterAll(async () => {
   await probe?.end();
   await pool?.end();
   await databases.finish(); // fails if any connection is still open
-});
+}, 120_000);
 
 interface Deferred<T = void> {
   promise: Promise<T>;

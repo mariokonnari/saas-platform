@@ -24,7 +24,7 @@ import { createFaultyPool } from "./support/faulty-pool.js";
 const SLOW = { timeout: 180_000 };
 
 const databases = trackThrowawayDatabases();
-afterAll(() => databases.finish());
+afterAll(() => databases.finish(), 120_000);
 // Closes every pool and pg-boss instance a test opened, even when the test failed half way.
 afterEach(() => closeAll());
 

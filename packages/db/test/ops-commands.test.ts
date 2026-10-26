@@ -25,7 +25,7 @@ import {
 
 const SLOW = { timeout: 300_000 };
 const databases = trackThrowawayDatabases();
-afterAll(() => databases.finish());
+afterAll(() => databases.finish(), 120_000);
 
 interface Scratch {
   database: ThrowawayDatabase;

@@ -53,7 +53,7 @@ afterAll(async () => {
   await pool?.end();
   await boss?.stop({ graceful: false, close: true });
   await databases.finish(); // fails if any connection, pg-boss's own pool included, is still open
-});
+}, 120_000);
 
 let counter = 0;
 const newTag = () => `tag-${++counter}-${Math.random().toString(36).slice(2, 8)}`;

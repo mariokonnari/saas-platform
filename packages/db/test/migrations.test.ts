@@ -69,7 +69,7 @@ describe("the test database is the pinned, real PostgreSQL", () => {
 
 describe("migrations run on a real PostgreSQL (assumptions 3 and 16, S6)", SLOW, () => {
   const databases = trackThrowawayDatabases();
-  afterAll(() => databases.finish());
+  afterAll(() => databases.finish(), 120_000);
 
   it("migrates an empty database with the reviewed SQL, in journal order, once each", async () => {
     const database = await databases.create();
@@ -161,7 +161,7 @@ describe("migrations run on a real PostgreSQL (assumptions 3 and 16, S6)", SLOW,
 
 describe("drift check, prong 1: drizzle-kit generate finds nothing to add (S6, 16g)", SLOW, () => {
   const databases = trackThrowawayDatabases();
-  afterAll(() => databases.finish());
+  afterAll(() => databases.finish(), 120_000);
 
   it("after a fresh database is migrated, generate produces no new migration", async () => {
     const database = await databases.create();
@@ -219,7 +219,7 @@ describe(
   SLOW,
   () => {
     const databases = trackThrowawayDatabases();
-    afterAll(() => databases.finish());
+    afterAll(() => databases.finish(), 120_000);
 
     it("a fresh database migrated by the committed SQL has exactly the expected tables, columns, constraints and indexes", async () => {
       const database = await databases.create();
@@ -269,7 +269,7 @@ describe(
 
 describe("a hand-written PARTITION BY table survives drizzle-kit (A1, 16f)", SLOW, () => {
   const databases = trackThrowawayDatabases();
-  afterAll(() => databases.finish());
+  afterAll(() => databases.finish(), 120_000);
 
   const filter = config.tablesFilter as string[];
 

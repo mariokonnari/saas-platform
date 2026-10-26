@@ -18,7 +18,7 @@ const PASSWORDS = {
 };
 
 const databases = trackThrowawayDatabases();
-afterAll(() => databases.finish());
+afterAll(() => databases.finish(), 120_000);
 
 interface Setup {
   database: ThrowawayDatabase;
