@@ -5,6 +5,10 @@
 # tag must stay the same as the PostgreSQL service in CI (added in b5). Do not use features that
 # exist only in PostgreSQL 18 (for example the built-in uuidv7()), so the project can fall back to
 # 17 if the hosting provider does not offer 18.
+#
+# POSTGRES_USER is the server's superuser. It is the ADMIN_DATABASE_URL of .env and no application uses it.
+# The three application roles are not created here: `ops bootstrap` creates them (step c2, see
+# docs/local-development.md), the same way on this container, on CI's service container and on a managed host.
 
 name: saas-platform
 

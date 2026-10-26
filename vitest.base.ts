@@ -6,7 +6,13 @@ import { defineConfig } from "vitest/config";
  * its own name, so nothing is repeated and every workspace writes its JSON report to the same place
  * for the skipped-test guard (ADR 0008 rule 5).
  */
-export function workspaceVitestConfig(workspace: string) {
+export function workspaceVitestConfig(
+  workspace: string,
+  options: {
+    /** How many test files run at once. Only a workspace whose tests use the database sets it (decision D3, step c2). */
+    maxWorkers?: number;
+  } = {},
+) {
   return defineConfig({
     test: {
       // Only source folders: compiled copies in dist/ must never be discovered as tests
@@ -14,6 +20,7 @@ export function workspaceVitestConfig(workspace: string) {
       include: ["src/**/*.test.ts", "test/**/*.test.ts"],
       environment: "node",
       // A focused test (.only) fails the run everywhere, not only when the CI variable is set.
+      ...(options.maxWorkers === undefined ? {} : { maxWorkers: options.maxWorkers }),
       allowOnly: false,
       // No automatic retries that hide a flaky security test (ADR 0008 confirmed defaults).
       retry: 0,

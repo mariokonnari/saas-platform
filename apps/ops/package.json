@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "vitest run"
+    "test": "vitest run",
+    "bootstrap": "node --env-file-if-exists=../../.env dist/src/main.js bootstrap",
+    "migrate": "node --env-file-if-exists=../../.env dist/src/main.js migrate"
   },
   "dependencies": {
     "@saas/db": "workspace:*",

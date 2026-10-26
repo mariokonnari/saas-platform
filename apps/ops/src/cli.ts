@@ -1,32 +1,36 @@
-/** The command finished. Also what `help` returns. */
-export const EXIT_OK = 0;
-/** The command failed, or is not implemented yet. A pipeline that calls it must stop. */
-export const EXIT_FAILURE = 1;
-/** Wrong command line: no command, or an unknown one (sysexits.h EX_USAGE). */
-export const EXIT_USAGE = 64;
+import { runBootstrap } from "./commands/bootstrap.js";
+import { runMigrate } from "./commands/migrate.js";
+import type { Source } from "./env.js";
+import { EXIT_FAILURE, EXIT_OK, EXIT_USAGE, type CliIo, type CommandHandler } from "./io.js";
 
-export interface CliIo {
-  out(line: string): void;
-  err(line: string): void;
-}
+export { EXIT_CONFIG, EXIT_FAILURE, EXIT_OK, EXIT_USAGE } from "./io.js";
+export type { CliIo, CommandHandler } from "./io.js";
 
-// The three maintenance commands of ADR 0007's amendment. Each will need only its own credential
-// (ADR 0007 and the brief's database roles), so each will call only its own loader from env.ts. None
-// is implemented in the scaffold, and so none reads the environment: this file never touches it.
+// The maintenance commands of ADR 0007's amendments. Each command reads only its own credentials, through
+// its own loader in env.ts, and only when it runs: this file never touches `process.env` (main.ts passes it
+// in), so `help` and a wrong command line read nothing. `partitions` and `erasure` are not implemented yet.
 const COMMANDS = {
+  bootstrap: {
+    summary: "Create the three database roles and set who may enter the database (once per server)",
+    credential: "ADMIN_DATABASE_URL (admin) and the three role URLs, whose passwords it sets",
+    handler: runBootstrap as CommandHandler | undefined,
+  },
   migrate: {
     summary: "Apply the reviewed SQL migrations and the pg-boss schema",
     credential: "MIGRATION_DATABASE_URL (migration role)",
+    handler: runMigrate as CommandHandler | undefined,
   },
   partitions: {
     summary: "Create and drop audit-log partitions (ADR 0010)",
     credential: "MIGRATION_DATABASE_URL (migration role)",
+    handler: undefined as CommandHandler | undefined,
   },
   erasure: {
     summary: "Erase one person's audit_subjects rows (ADR 0010)",
     credential: "ERASURE_DATABASE_URL (erasure role)",
+    handler: undefined as CommandHandler | undefined,
   },
-} as const;
+};
 
 type CommandName = keyof typeof COMMANDS;
 
@@ -49,12 +53,23 @@ export function usage(): string {
     ...rows,
     `  ${"help".padEnd(width)}  Show this message`,
     "",
-    "Exit codes: 0 done, 1 failed or not implemented yet, 64 wrong command line.",
+    "Exit codes: 0 done, 1 failed or not implemented yet, 64 wrong command line, 78 bad environment.",
   ].join("\n");
 }
 
-/** Runs the command line and returns the exit code. It does not read the environment. */
-export function runCli(argv: readonly string[], io: CliIo): number {
+export interface CliContext {
+  /** The environment a command may read through its own loader. main.ts passes `process.env`. */
+  env: Source;
+  /** Replaces a command's implementation. Tests use it so that no command touches a database. */
+  handlers?: Partial<Record<CommandName, CommandHandler>>;
+}
+
+/** Runs the command line and returns the exit code. */
+export async function runCli(
+  argv: readonly string[],
+  io: CliIo,
+  context: CliContext = { env: {} },
+): Promise<number> {
   const [command] = argv;
 
   if (command === undefined) {
@@ -70,6 +85,10 @@ export function runCli(argv: readonly string[], io: CliIo): number {
     return EXIT_USAGE;
   }
 
-  io.err(`ops ${command}: not implemented yet (scaffold). Nothing was changed.`);
-  return EXIT_FAILURE;
+  const handler = context.handlers?.[command] ?? COMMANDS[command].handler;
+  if (handler === undefined) {
+    io.err(`ops ${command}: not implemented yet. Nothing was changed.`);
+    return EXIT_FAILURE;
+  }
+  return handler({ io, env: context.env });
 }

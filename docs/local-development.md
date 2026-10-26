@@ -18,7 +18,7 @@ flowchart LR
         web["apps/web, Vite dev server<br/>127.0.0.1:5180<br/>WEB_PORT, API_HOST, API_PORT"]
         api["apps/api, Fastify<br/>127.0.0.1:3100, GET /health<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>API_HOST, API_PORT, SHUTDOWN_TIMEOUT_MS"]
         worker["apps/worker, waits for jobs<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>SHUTDOWN_TIMEOUT_MS"]
-        ops["apps/ops, command line<br/>migrate: MIGRATION_DATABASE_URL<br/>erasure: ERASURE_DATABASE_URL"]
+        ops["apps/ops, command line<br/>bootstrap: ADMIN_DATABASE_URL and the 3 role URLs<br/>migrate: MIGRATION_DATABASE_URL<br/>erasure: ERASURE_DATABASE_URL (not built)"]
     end
 
     subgraph compose["Docker Desktop, compose.yaml (ports bound to 127.0.0.1 only)"]
@@ -38,10 +38,10 @@ flowchart LR
 
     api -.->|"later: data layer, step c onward"| pg
     worker -.->|"later"| pg
-    ops -.->|"later: migrate command"| pg
+    ops -->|"bootstrap once, then migrate (step c2)"| pg
     worker -.->|"later: jobs and email step"| mp
 
-    note["Until step c2 all three database URLs<br/>point at the same dev user.<br/>The three roles do not exist yet."]
+    note["ADMIN_DATABASE_URL is the compose superuser:<br/>only ops bootstrap and the test harness read it.<br/>The API and the worker use saas_runtime only."]
     note -.- envfile
 ```
 
@@ -68,7 +68,13 @@ pnpm test
 # 4. Start the services and wait until both report healthy.
 docker compose up -d --wait
 docker compose ps
+# 5. Create the three database roles and apply the migrations. Both are safe to repeat.
+pnpm build
+pnpm --filter @saas/ops bootstrap
+pnpm --filter @saas/ops migrate
 ```
+
+Step 5 needs the four database lines of `.env.example` in your `.env` (`ADMIN_DATABASE_URL` and the three role URLs). If your `.env` was made before step c2, copy those four lines in; a test or command that lacks one names the missing variable.
 
 Check that it works:
 
@@ -147,7 +153,7 @@ Windows: Ctrl+C reaches the handlers, but `taskkill` and `process.kill("SIGTERM"
 
 ## Checks
 
-Run from the repository root. `pnpm test` includes the `packages/db` tests, which use a real PostgreSQL: start it first with `docker compose up -d --wait`. They create and drop their own throwaway `spike_*` databases with the `MIGRATION_DATABASE_URL` of your `.env`, and when the database is down they fail with a message that says so. They never skip.
+Run from the repository root. `pnpm test` includes the `packages/db` tests, which use a real PostgreSQL: start it first with `docker compose up -d --wait`. They create and drop their own throwaway `spike_*` databases with the `ADMIN_DATABASE_URL` of your `.env` (the server's superuser), and some of them run the real `ops` command line against those databases with the three role URLs, so `apps/ops` has to be built: `pnpm test` builds first, and a test run by hand refuses to go on, with the command that fixes it, when TypeScript says the build is out of date. When the database is down they fail with a message that says so. They never skip.
 
 | Command | What it does |
 |---|---|
@@ -169,7 +175,7 @@ The workflow is [.github/workflows/ci.yml](../.github/workflows/ci.yml); the dec
 
 | Job | What it runs |
 |---|---|
-| `check` | A `postgres:18.6-trixie` service (the tag of `compose.yaml`; the log must show 18.x), then frozen install, `pnpm lint`, `pnpm typecheck`, `pnpm build`, `pnpm test`. The service is published on port 5432, and `MIGRATION_DATABASE_URL` (fake credentials) reaches only the `pnpm test` step. |
+| `check` | A `postgres:18.6-trixie` service (the tag of `compose.yaml`; the log must show 18.x), then frozen install, `pnpm lint`, `pnpm typecheck`, `pnpm build`, `pnpm test`. The service is published on port 5432, and the four database URLs (fake credentials: the service's own user as the admin, and the three roles) reach only the `pnpm test` step. |
 | `guard` | The same PostgreSQL service as `check` (it runs the same tests), frozen install, `pnpm test` (writes the JSON reports), then `pnpm guard`. Its own job, so a skipped protected test is a red job. |
 | `signals` | Frozen install, then `pnpm signals`: a real SIGTERM and SIGINT to the compiled api and worker, and a bad configuration that must exit 78. |
 
@@ -197,7 +203,7 @@ All ports are bound to `127.0.0.1`, so nothing is reachable from your network. T
 | API | **3100** | `API_PORT` (and `API_HOST`, default `127.0.0.1`) |
 | Web dev server | **5180** | `WEB_PORT` |
 
-If you change `POSTGRES_PORT`, also change the port inside the three `*_DATABASE_URL` values. A test in `apps/ops` fails if the URLs in `.env.example` disagree with the compose settings.
+If you change `POSTGRES_PORT`, also change the port inside the four `*_DATABASE_URL` values. A test in `apps/ops` fails if the URLs in `.env.example` disagree with the compose settings.
 
 ## Environment variables
 
@@ -212,10 +218,26 @@ If you change `POSTGRES_PORT`, also change the port inside the three `*_DATABASE
 | `apps/api` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL`, `API_HOST`, `API_PORT`, `SHUTDOWN_TIMEOUT_MS` |
 | `apps/worker` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL`, `SHUTDOWN_TIMEOUT_MS` |
 | `apps/web` (the Vite dev server, in `vite.config.ts`) | `WEB_PORT`, `API_HOST`, `API_PORT`. Never a database URL. |
-| `apps/ops` migrate and partition maintenance | `MIGRATION_DATABASE_URL`, `LOG_LEVEL` (not read yet: the commands are not implemented) |
-| `apps/ops` erasure | `ERASURE_DATABASE_URL`, `LOG_LEVEL` (not read yet) |
+| `apps/ops` bootstrap | `ADMIN_DATABASE_URL`, `RUNTIME_DATABASE_URL`, `MIGRATION_DATABASE_URL`, `ERASURE_DATABASE_URL`, `LOG_LEVEL`. The only command that reads the admin credential, because it creates the three roles |
+| `apps/ops` migrate | `MIGRATION_DATABASE_URL`, `LOG_LEVEL`. The user in the URL must be `saas_migration` |
+| `apps/ops` partition maintenance | `MIGRATION_DATABASE_URL`, `LOG_LEVEL` (not read yet: the command is not implemented) |
+| `apps/ops` erasure | `ERASURE_DATABASE_URL`, `LOG_LEVEL` (not read yet: the command is not implemented) |
 
-**Known gap:** the runtime, migration and erasure roles do not exist yet (step c2). Until then all three URLs in `.env.example` point at the same development user, which owns everything. The separation of variables is real, the separation of privileges is not, and nothing here proves least privilege.
+### The database roles (step c2)
+
+There are four database credentials, and they are four different users of the one server:
+
+| Variable | User | What it may do | Who reads it |
+|---|---|---|---|
+| `ADMIN_DATABASE_URL` | `saas_dev` (the compose superuser) | create roles and databases | `ops bootstrap` and the test harness, nobody else |
+| `RUNTIME_DATABASE_URL` | `saas_runtime` | data access only, no DDL | the API and the worker |
+| `MIGRATION_DATABASE_URL` | `saas_migration` | owns every table, changes the schema | `ops migrate` (and the partition command later) |
+| `ERASURE_DATABASE_URL` | `saas_erasure` | connect, and nothing else yet | the erasure command, later |
+
+- **`ops bootstrap`** creates the three roles once per server and database, with the passwords in the three role URLs, and sets who may connect and use the `public` schema. Running it again is safe: it puts a changed role back and reports nothing created.
+- **`ops migrate`** applies the reviewed SQL migrations, installs or upgrades the pg-boss schema, and gives `saas_runtime` data access on the pg-boss tables. It refuses a URL whose user is not `saas_migration`, and it stops before changing anything if the roles do not exist yet.
+- The user names are fixed, because the migrations name them. No command prints a URL or a password.
+- **Limits, stated so they are not assumed away:** the passwords are fake values and are sent in `CREATE ROLE` statements, which a server that logs DDL would log, so a real host needs another way (the hosting step); the admin on a managed host usually is not a superuser (a `CREATEROLE` admin that owns the database works on PostgreSQL 18.6, shown in `packages/db/test/roles.test.ts`, and the hosting step has the final word); nothing here is tested on PostgreSQL 17.
 
 ## PostgreSQL version and image tags
 

@@ -26,7 +26,12 @@ describe("ADR 0007: worker environment", () => {
       RUNTIME_DATABASE_URL: runtimeUrl,
       MIGRATION_DATABASE_URL: "postgres://migration:pw@127.0.0.1:5432/db",
       ERASURE_DATABASE_URL: "postgres://erasure:pw@127.0.0.1:5432/db",
+      ADMIN_DATABASE_URL: "postgres://admin:pw-admin@127.0.0.1:5432/db",
     });
+    // The admin credential (register row 20) is never exposed, and the committed example holds it too.
+    expect(Object.keys(env)).not.toContain("ADMIN_DATABASE_URL");
+    expect(example["ADMIN_DATABASE_URL"]).toBeDefined();
+    expect(Object.keys(loadEnv(example))).not.toContain("ADMIN_DATABASE_URL");
     expect(Object.keys(env).sort()).toEqual([
       "LOG_LEVEL",
       "RUNTIME_DATABASE_URL",

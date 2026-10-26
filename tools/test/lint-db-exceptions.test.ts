@@ -50,11 +50,12 @@ beforeAll(async () => {
 }, 60_000);
 
 describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
-  it("has the three registered modules", () => {
+  it("has the four registered modules", () => {
     expect(exceptions.map((e) => e.file).sort()).toEqual([
       "packages/db/src/jobs/enqueue.ts",
       "packages/db/src/jobs/install.ts",
       "packages/db/src/migrate.ts",
+      "packages/db/src/roles/bootstrap.ts",
     ]);
   });
 
@@ -79,7 +80,7 @@ describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
     }
   });
 
-  it.each([13, 14, 15, 16, 17, 18])("the register has a row #%i", (row) => {
+  it.each([13, 14, 15, 16, 17, 18, 19, 20])("the register has a row #%i", (row) => {
     expect(register.has(row), `row ${row}`).toBe(true);
   });
 
@@ -105,6 +106,7 @@ describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
     "packages/db/src/migrate.ts",
     "packages/db/src/jobs/install.ts",
     "packages/db/src/jobs/enqueue.ts",
+    "packages/db/src/roles/bootstrap.ts",
   ])("%s trips exactly the rules its exception lifts", async (file) => {
     const entry = exceptions.find((e) => e.file === file)!;
     const source = readFileSync(path.join(repoRoot, file), "utf8");

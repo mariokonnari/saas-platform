@@ -1,57 +1,119 @@
 import { describe, expect, it } from "vitest";
-import { EXIT_FAILURE, EXIT_OK, EXIT_USAGE, runCli, usage } from "../src/cli.js";
+import {
+  EXIT_CONFIG,
+  EXIT_FAILURE,
+  EXIT_OK,
+  EXIT_USAGE,
+  runCli,
+  usage,
+  type CommandHandler,
+} from "../src/cli.js";
 
-function run(...argv: string[]) {
+async function run(
+  argv: string[],
+  handlers: Record<string, CommandHandler> = {},
+  env: Record<string, string> = {},
+) {
   const out: string[] = [];
   const err: string[] = [];
-  const code = runCli(argv, { out: (line) => out.push(line), err: (line) => err.push(line) });
+  const code = await runCli(
+    argv,
+    { out: (line) => out.push(line), err: (line) => err.push(line) },
+    { env, handlers },
+  );
   return { code, out: out.join("\n"), err: err.join("\n") };
 }
 
-describe("ADR 0007 (amendment): the ops command line", () => {
-  it("prints the usage to standard output and exits 0 for help", () => {
+/** The usage lines that belong to one command: its name line and the "needs" line under it. */
+function usageOf(command: string): string {
+  const lines = usage().split("\n");
+  const at = lines.findIndex((line) => line.trim().startsWith(command + " "));
+  return `${lines[at]}\n${lines[at + 1]}`;
+}
+
+describe("ADR 0007 (amendments): the ops command line", () => {
+  it("prints the usage to standard output and exits 0 for help", async () => {
     for (const flag of ["help", "--help", "-h"]) {
-      const result = run(flag);
+      const result = await run([flag]);
       expect(result.code, flag).toBe(EXIT_OK);
       expect(result.out).toBe(usage());
       expect(result.err).toBe("");
     }
   });
 
-  it("lists the three commands and the one credential each will need", () => {
+  it("lists the four commands and the credentials each needs", () => {
     const text = usage();
-    for (const name of ["migrate", "partitions", "erasure"]) expect(text).toContain(name);
-    expect(text).toContain("ERASURE_DATABASE_URL (erasure role)");
-    expect(text).toContain("MIGRATION_DATABASE_URL (migration role)");
-    expect(text).not.toContain("RUNTIME_DATABASE_URL");
+    for (const name of ["bootstrap", "migrate", "partitions", "erasure"]) {
+      expect(text).toContain(name);
+    }
+    expect(usageOf("erasure")).toContain("ERASURE_DATABASE_URL (erasure role)");
+    expect(usageOf("migrate")).toContain("MIGRATION_DATABASE_URL (migration role)");
+    expect(usageOf("partitions")).toContain("MIGRATION_DATABASE_URL (migration role)");
+    expect(usageOf("bootstrap")).toContain("ADMIN_DATABASE_URL (admin)");
   });
 
-  it("prints the usage to standard error and exits 64 when there is no command", () => {
-    const result = run();
+  it("least privilege in the usage text: only bootstrap names the admin or the runtime URL", () => {
+    for (const command of ["migrate", "partitions", "erasure"]) {
+      const text = usageOf(command);
+      expect(text, command).not.toContain("ADMIN_DATABASE_URL");
+      expect(text, command).not.toContain("RUNTIME_DATABASE_URL");
+    }
+  });
+
+  it("prints the usage to standard error and exits 64 when there is no command", async () => {
+    const result = await run([]);
     expect(result.code).toBe(EXIT_USAGE);
     expect(result.out).toBe("");
     expect(result.err).toBe(usage());
   });
 
-  it("names an unknown command and exits 64", () => {
-    const result = run("drop-everything");
+  it("names an unknown command and exits 64", async () => {
+    const result = await run(["drop-everything"]);
     expect(result.code).toBe(EXIT_USAGE);
     expect(result.err).toContain('unknown command "drop-everything"');
     expect(result.err).toContain("Usage: ops <command>");
   });
 
-  it("does not mistake an inherited object property for a command", () => {
-    expect(run("constructor").code).toBe(EXIT_USAGE);
-    expect(run("toString").code).toBe(EXIT_USAGE);
+  it("does not mistake an inherited object property for a command", async () => {
+    expect((await run(["constructor"])).code).toBe(EXIT_USAGE);
+    expect((await run(["toString"])).code).toBe(EXIT_USAGE);
   });
 
-  it.each(["migrate", "partitions", "erasure"])(
+  it.each(["partitions", "erasure"])(
     "%s is not implemented yet: it exits 1 so a pipeline that calls it stops, and changes nothing",
-    (command) => {
-      const result = run(command);
+    async (command) => {
+      const result = await run([command]);
       expect(result.code).toBe(EXIT_FAILURE);
       expect(result.err).toContain(`ops ${command}: not implemented yet`);
       expect(result.out).toBe("");
     },
   );
+
+  it("hands a command only the environment it was given, and returns its exit code", async () => {
+    const seen: Array<Record<string, string | undefined>> = [];
+    const handler: CommandHandler = async ({ env }) => {
+      seen.push({ ...env });
+      return 7;
+    };
+    const result = await run(["migrate"], { migrate: handler }, { A: "1" });
+    expect(result.code).toBe(7);
+    expect(seen).toEqual([{ A: "1" }]);
+  });
+
+  it("help and a wrong command line read no environment: no handler runs", async () => {
+    let called = false;
+    const handler: CommandHandler = async () => {
+      called = true;
+      return 0;
+    };
+    await run(["help"], { migrate: handler, bootstrap: handler });
+    await run(["nope"], { migrate: handler, bootstrap: handler });
+    await run([], { migrate: handler, bootstrap: handler });
+    expect(called).toBe(false);
+  });
+
+  it("EXIT_CONFIG is the code of a bad environment (78), distinct from a failure", () => {
+    expect(EXIT_CONFIG).toBe(78);
+    expect(new Set([EXIT_OK, EXIT_FAILURE, EXIT_USAGE, EXIT_CONFIG]).size).toBe(4);
+  });
 });
