@@ -9,6 +9,7 @@
 @import "tailwindcss/utilities.css" layer(utilities);
 @import "./tokens.css" layer(theme);
 @import "./utilities.css";
+@import "./fonts.css";
 
 @layer base {
   html {

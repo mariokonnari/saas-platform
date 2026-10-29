@@ -70,7 +70,7 @@
 
   --container-page: 640px;
 
-  /* SF is named, never shipped (ADR 0009 rule 3). Inter arrives with the fonts in sub-step d3. */
+  /* SF is named, never shipped (ADR 0009 rule 3). Inter Variable is self-hosted: see fonts.css. */
   --font-sans:
     -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter Variable", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;

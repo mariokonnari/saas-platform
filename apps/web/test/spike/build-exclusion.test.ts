@@ -29,7 +29,7 @@ describe("the spike page is not in the production build", () => {
   it(
     "negative control: the same build with spike.html in the input DOES contain the page and its marker",
     async () => {
-      withSpike = await buildWeb(["spike.html"]);
+      withSpike = await buildWeb({ extraInputs: ["spike.html"] });
       expect(withSpike.files).toContain("spike.html");
       expect(filesContaining(withSpike, MARKER).length).toBeGreaterThan(0);
       expect(filesContaining(withSpike, "spike").length).toBeGreaterThan(0);
