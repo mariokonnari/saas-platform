@@ -171,10 +171,12 @@ describe("the page shows a failing token", () => {
 });
 
 describe("the page is accessible and its classes are real", () => {
+  // axe walks the whole page, which took about 4.6 s on a machine under load (the default timeout is 5 s), so these
+  // tests carry an explicit generous timeout, as the slow component tests do (a flaky timeout is not a result).
   it("has no axe violation (colour contrast is judged by the token test, not here)", async () => {
     page();
     expect(await axeViolations()).toEqual([]);
-  });
+  }, 60_000);
 
   it("every table has a caption, column headers and row headers", () => {
     page();

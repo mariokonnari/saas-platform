@@ -18,7 +18,8 @@ const classesSource = readFileSync(
 
 /** Every class in the string and template literals of a source file (an interpolation is dropped). */
 function classTokens(source: string): string[] {
-  const code = source.replace(/^\s*\/\/.*$/gm, "");
+  // Comments are not classes: a `//` line and a `/* */` block (a backticked word in a doc comment is not a template).
+  const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
   const literals = [...code.matchAll(/"([^"\n]*)"|`([^`]*)`/g)].map((m) => m[1] ?? m[2] ?? "");
   const tokens = literals.flatMap((text) => text.replace(/\$\{[^}]*\}/g, " ").split(/\s+/));
   return [...new Set(tokens.filter((token) => token !== "" && !token.includes("/components")))];

@@ -66,10 +66,16 @@ export const PAIRS: readonly Pair[] = [
   { foreground: "hairline", background: "surface", class: "decorative", use: "card edge, divider" },
   { foreground: "hairline", background: "hover-tint", class: "decorative", use: "divider, hover" },
   {
+    foreground: "surface",
+    background: "scrim",
+    class: "ui",
+    use: "dialog boundary against the scrim",
+  },
+  {
     foreground: "hairline",
-    background: "pressed-tint",
+    background: "scrim",
     class: "decorative",
-    use: "dialog edge on the scrim (the scrim is the pressed tint today)",
+    use: "dialog edge on the scrim",
   },
 ];
 

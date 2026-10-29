@@ -79,7 +79,7 @@ describe("negative controls: the check reports what it must", () => {
     expect(problems('<div class="border border-text"><p>x</p></div>')).toEqual([
       '<div class="border border-text">: a text border on surface is not a classified ui or decorative pair',
     ]);
-    expect(problems('<p class="bg-text/50 text-text">x</p>').join(" ")).toContain("text/50");
+    expect(problems('<p class="bg-text/40 text-text">x</p>').join(" ")).toContain("text/40");
   });
 
   it("a tabindex of -1 is a focus container, not a control: a hairline edge on it is allowed, on tabindex 0 it is not", () => {

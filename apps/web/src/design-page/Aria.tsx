@@ -249,10 +249,10 @@ function Scrim({ tokens }: { tokens: string }) {
     <div className="flex flex-col gap-4">
       <h3 className="text-heading-sm">Dialog scrim</h3>
       <p className="text-body text-muted">
-        The scrim in use is {scrimClass}, a derived state. The preview draws it behind an alert
+        The scrim in use is {scrimClass}, the derived state scrim, drawn here behind an alert
         dialog. The table says how far the dialog and its edge stand out from the dimmed page at
-        other opacities. A stronger scrim would need a new derived state, which is a decision, so
-        none is added.
+        other opacities: 50% is the first to reach 3:1 for the dialog surface, and it was chosen for
+        that.
       </p>
       <div
         inert

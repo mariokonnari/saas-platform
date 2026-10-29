@@ -27,10 +27,11 @@ export const itemClass =
 export const labelClass = "text-small font-medium";
 
 /**
- * The colour of the dimmed layer behind a dialog: a derived state (text at 10%). It is a constant so the /design
- * page draws the same one, and so the scrim decision (a stronger derived state, see the brief) is one edit.
+ * The colour of the dimmed layer behind a dialog: the derived state `scrim` (text at 50%, owner's decision of
+ * 2026-10-29, note N116). It is a constant so the /design page draws the same one; a test ties it to
+ * derived-states.json, and the contrast test holds the dialog's surface to 3:1 against it.
  */
-export const scrimClass = "bg-text/10";
+export const scrimClass = "bg-text/50";
 
 /** The dimmed layer behind a dialog, and the dialog itself. */
 export const overlayClass = `fixed inset-0 z-10 flex items-center justify-center ${scrimClass} p-6 data-entering:animate-enter data-exiting:animate-exit`;

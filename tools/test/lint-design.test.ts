@@ -235,7 +235,7 @@ describe("the design rules: fixtures that must fail", () => {
         "import-equals",
       ],
       "design:opacity": [
-        "half",
+        "unlisted-percent",
         "muted",
         "control-border",
         "accent-not-allowed",
@@ -281,7 +281,7 @@ describe("scope: the rules stop where the ADR says they stop", () => {
       'export const c = "bg-red-500";',
       'export const d = "red";',
       'export const e = "text-hairline";',
-      'export const f = "bg-text/50";',
+      'export const f = "bg-text/40";',
       "",
     ].join("\n");
 

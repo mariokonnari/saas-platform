@@ -265,10 +265,12 @@ describe("select, menu, tabs, tooltip and toast, with the keyboard", () => {
 });
 
 describe("axe finds nothing in any open state", () => {
+  // axe walks the whole page, which took about 4.6 s on a machine under load (the default timeout is 5 s), so these
+  // tests carry an explicit generous timeout, as the slow component tests do (a flaky timeout is not a result).
   it("the closed page", async () => {
     page();
     expect(await axeViolations()).toEqual([]);
-  });
+  }, 60_000);
 
   it("the dialog, the alert dialog, the select, the menu, the tooltip and a toast, each open", async () => {
     const { user } = page();
@@ -302,12 +304,12 @@ describe("axe finds nothing in any open state", () => {
 
     await user.click(screen.getByRole("button", { name: "Show a toast that stays" }));
     expect(await axeViolations()).toEqual([]);
-  });
+  }, 120_000);
 
   it("control: axe does find a dialog with no name", async () => {
     setup(<div role="dialog" aria-modal="true" />);
     expect((await axeViolations()).map((violation) => violation.id)).toContain("aria-dialog-name");
-  });
+  }, 60_000);
 });
 
 describe("every colour combination of the section is classified, closed and open", () => {
@@ -330,7 +332,7 @@ describe("every colour combination of the section is classified, closed and open
       await user.keyboard("{Escape}");
       await waitFor(() => expect(screen.queryByRole(role)).toBeNull());
     }
-  });
+  }, 60_000);
 
   it("control: a muted label on the danger trigger would be reported", () => {
     const root = document.createElement("div");
@@ -344,7 +346,7 @@ describe("every colour combination of the section is classified, closed and open
 describe("the dialog scrim", () => {
   it("the page draws the scrim in use, and it is the one the dialog overlay uses", () => {
     page();
-    expect(scrimClass).toBe("bg-text/10");
+    expect(scrimClass).toBe("bg-text/50");
     expect(overlayClass).toContain(scrimClass);
     const preview = screen.getByRole("group", { name: "Dialog scrim preview, not interactive" });
     expect(preview.hasAttribute("inert")).toBe(true);
@@ -380,8 +382,8 @@ describe("the dialog scrim", () => {
           .getByRole("rowheader", { name: label })
           .parentElement!.querySelectorAll("td"),
       ].map((cell) => cell.textContent);
-    expect(row("text at 10% (in use)")).toEqual(["#e8e8e9", "1.22:1", "1.02:1", "No"]);
+    expect(row("text at 10%")).toEqual(["#e8e8e9", "1.22:1", "1.02:1", "No"]);
     expect(row("text at 40%")).toEqual(["#a5a5a5", "2.46:1", "1.96:1", "No"]);
-    expect(row("text at 50%")).toEqual(["#8e8e8f", "3.27:1", "2.60:1", "Yes"]);
+    expect(row("text at 50% (in use)")).toEqual(["#8e8e8f", "3.27:1", "2.60:1", "Yes"]);
   });
 });

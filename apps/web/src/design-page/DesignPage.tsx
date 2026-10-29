@@ -37,6 +37,7 @@ export const SWATCH_CLASS: Readonly<Record<string, string>> = {
   "selected-tint": "bg-accent/10",
   "accent-hover": "bg-accent/90",
   "danger-hover": "bg-danger/90",
+  scrim: "bg-text/50",
 };
 
 export const TYPE_CLASS: Readonly<Record<string, string>> = {

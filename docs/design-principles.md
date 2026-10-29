@@ -15,7 +15,7 @@ Everyday analogy: a shop with a colour card. The card has seven swatches and not
 | # | Rule | Checked by |
 |---|---|---|
 | R1 | **Seven colours, no others.** surface, text, muted, hairline, control-border, accent, danger. A colour is written as a token class (`text-muted`), never as a value. | Machine: `design:color-literal` and `design:default-palette` (ESLint), the CSS scanner, and the palette test (the default palette makes no class). |
-| R2 | **A state is a token at a fixed opacity.** The only mixes are hover-tint (`bg-text/6`), pressed-tint (`bg-text/10`), selected-tint (`bg-accent/10`), accent-hover (`bg-accent/90`) and danger-hover (`bg-danger/90`). | Machine: `design:opacity` allows exactly these, read from `derived-states.json`, and the contrast test classifies exactly these. |
+| R2 | **A state is a token at a fixed opacity.** The only mixes are hover-tint (`bg-text/6`), pressed-tint (`bg-text/10`), selected-tint (`bg-accent/10`), accent-hover (`bg-accent/90`), danger-hover (`bg-danger/90`) and scrim (`bg-text/50`, behind a dialog). | Machine: `design:opacity` allows exactly these, read from `derived-states.json`, and the contrast test classifies exactly these. |
 | R3 | **Text is `text` or `muted`.** `accent` is text only for links and the selected item; `danger` is text only for errors. `hairline` and `control-border` are never a text colour. | Machine for the last part (`design:token-role`). Review for the rest. |
 | R4 | **One primary action per region.** At most one accent-filled button in a card, dialog or page section. Everything else is secondary or ghost. | Review. |
 | R5 | **Accent means "act here" or "this is selected".** It is not decoration. Danger appears only on destructive actions and on errors, and a destructive action is confirmed in a dialog. | Review. |
@@ -74,7 +74,7 @@ hover-tint, pressed-tint, selected-tint, accent-hover and danger-hover are a tok
 ```mermaid
 flowchart TD
     tokens["tokens.css<br/>primitives and the seven tokens"]
-    derived["derived-states.json<br/>the five allowed tints"]
+    derived["derived-states.json<br/>the six allowed tints"]
     pairs["pairs.ts<br/>every pair, classified"]
     classes["Classes in TSX under apps/web/src"]
     styles["CSS and HTML of apps/web"]

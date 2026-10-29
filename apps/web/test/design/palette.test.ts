@@ -139,12 +139,12 @@ describe("known limits of Tailwind itself (the lint rules are the guard, see too
     const found = await generated(indexCss, [
       "p-[13px]",
       "bg-[#ff0000]",
-      "bg-text/50",
+      "bg-text/40",
       "data-[selected]:bg-accent",
     ]);
     expect([...found].sort()).toEqual([
       "bg-[#ff0000]",
-      "bg-text/50",
+      "bg-text/40",
       "data-[selected]:bg-accent",
       "p-[13px]",
     ]);

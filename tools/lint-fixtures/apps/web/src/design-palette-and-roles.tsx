@@ -30,8 +30,8 @@ export const textControlBorder = "text-control-border";
 // expect: no-restricted-syntax design:token-role variant-prefix
 export const roleVariant = "hover:text-hairline";
 
-// expect: no-restricted-syntax design:opacity half
-export const half = "bg-text/50";
+// expect: no-restricted-syntax design:opacity unlisted-percent
+export const unlistedPercent = "bg-text/40";
 // expect: no-restricted-syntax design:opacity muted
 export const muted = "text-muted/60";
 // expect: no-restricted-syntax design:opacity control-border

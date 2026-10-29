@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { formatRatio } from "../../src/design/contrast.js";
+import { scrimClass } from "../../src/components/classes.js";
+import { DERIVED_STATES, PAIRS } from "../../src/design/pairs.js";
 import { scrimCandidates, scrimPercent, SCRIM_PERCENTS } from "../../src/design/scrim.js";
 import { readStyle } from "../support/tailwind.js";
 
@@ -54,5 +56,34 @@ describe("scrimPercent", () => {
 
   it("control: a class with no opacity has none", () => {
     expect(scrimPercent("bg-text")).toBeNull();
+  });
+});
+
+describe("the scrim derived state (owner's decision C, note N116)", () => {
+  const state = DERIVED_STATES.find((candidate) => candidate.name === "scrim");
+
+  it("is in derived-states.json, as the text token at 50%, and scrimClass is that same opacity", () => {
+    expect(state).toEqual({ name: "scrim", token: "text", percent: 50 });
+    expect(scrimClass).toBe(`bg-${state!.token}/${state!.percent}`);
+    expect(scrimPercent(scrimClass)).toBe(state!.percent);
+  });
+
+  it("has its two pairs classified: the dialog surface is a UI pair, the hairline edge decorative", () => {
+    const pair = (foreground: string) =>
+      PAIRS.find(
+        (candidate) => candidate.foreground === foreground && candidate.background === "scrim",
+      );
+    expect(pair("surface")?.class).toBe("ui");
+    expect(pair("hairline")?.class).toBe("decorative");
+  });
+
+  it("the percent it is set to is one that reaches 3:1, so the UI class is true", () => {
+    const [chosen] = scrimCandidates(tokens, [state!.percent]);
+    expect(chosen!.meetsUi).toBe(true);
+    expect(formatRatio(chosen!.surfaceRatio)).toBe("3.27:1");
+  });
+
+  it("control: 40% would not, so the pair test and this one fail if the state is lowered", () => {
+    expect(scrimCandidates(tokens, [40])[0]!.meetsUi).toBe(false);
   });
 });
