@@ -16,3 +16,14 @@ flowchart TD
     scan -->|"none of these"| ok["Pass"]
 
     ctrl["Controls: a real build with a stray SF-Pro.woff2,<br/>a modified Inter file, a renamed SF file"] -.-> scan
+
+    dev["Dev server: GET /design"] --> fallback["Vite's own HTML fallback<br/>/design is design.html<br/>no plugin (finding F-D1)"]
+    fallback --> html["design.html loads<br/>src/design-page/main.tsx"]
+    html --> page["DesignPage<br/>reads tokens.css and utilities.css as text"]
+    page --> fn["checkPairs: the contrast test's own function<br/>ratios, with Pass or Fail in words"]
+
+    prodbuild["vite build<br/>input is index.html only"] --> prodscan{"Scan of the build output<br/>design files, the marker, design-page"}
+    prodscan -->|"found"| failp["Fail"]
+    prodscan -->|"none"| okp["Pass"]
+    ctrlp["Control: design.html added to the input<br/>the scan must find it"] -.-> prodscan
+    preview["vite preview: GET /design"] --> app["Shows the app, not the page"]

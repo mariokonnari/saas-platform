@@ -1,14 +1,14 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { compile } from "tailwindcss";
 
 // Compiles a stylesheet with Tailwind's own compiler, for the tests that ask "does this class make a rule,
 // and what does the rule select?". Node only: no DOM.
 
 const require = createRequire(import.meta.url);
-export const stylesDir = fileURLToPath(new URL("../../src/styles/", import.meta.url));
+// import.meta.dirname, not new URL(...): under jsdom the global URL is jsdom's class, which fileURLToPath rejects.
+export const stylesDir = path.join(import.meta.dirname, "../../src/styles/");
 export const readStyle = (file: string) => readFileSync(path.join(stylesDir, file), "utf8");
 export const indexCss = readStyle("index.css");
 

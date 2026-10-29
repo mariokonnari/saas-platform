@@ -2,7 +2,7 @@
 
 The frontend direction (`CLAUDE.md` rule 11). It turns "Apple-like" from ADR 0009 into rules a reviewer can check against a screen, and it says which rules a machine already checks. Read it before any UI change.
 
-**Status: version 1, written in sub-step d1 of the design foundation.** It covers the tokens, type, spacing, motion, focus and the guards. The rules for the components (own and React Aria) are added in d3 and d4, and so is the rule for permission-gated controls (see "Still to be written" at the end). Nothing here describes a component that does not exist yet.
+**Status: version 1, written in sub-step d1 of the design foundation.** It covers the tokens, type, spacing, motion, focus and the guards. The rules for the components (own and React Aria) are added in d3 and d4, and so is the rule for permission-gated controls (see "Still to be written" at the end). Nothing here describes a component that does not exist yet. The fonts (d3a) and the `/design` page (d3b) are in; the rules for the components follow in d3c and d4.
 
 Everyday analogy: a shop with a colour card. The card has seven swatches and nothing else. Anyone may paint with those seven, in the amounts listed, and a painter who brings a tin of their own is stopped at the door. This document is the shop's style guide; the lint and the tests are the doorman.
 
@@ -28,13 +28,13 @@ Everyday analogy: a shop with a colour card. The card has seven swatches and not
 | R12 | **Radius has three values.** control 8px, card 12px, pill. | Machine: no other radius class exists. |
 | R13 | **Every interactive element has a visible focus ring.** A 2px accent outline with a 2px offset, from one global rule. Never remove it. It is an `outline`, so it survives Windows forced-colors mode. | Machine for the global rule (it is in `index.css`). Review for `outline-none`, which is not yet banned by lint; see "Known gaps". |
 | R14 | **Motion is short, and it stops when asked.** Durations are `duration-fast` (100ms), `duration-base` (150ms) and `duration-slow` (250ms). Only opacity, transform and colour change. `prefers-reduced-motion` sets every duration to 0. | Machine: every duration token has a reduced-motion override (scales test). Review for what animates. |
-| R15 | **Fonts: SF by name, Inter as fallback.** `-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter Variable", system-ui, sans-serif`. No SF file ships. | The stack is in `tokens.css`. Inter arrives in d3 together with the build scan that rejects any SF file. |
+| R15 | **Fonts: SF by name, Inter as fallback.** `-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter Variable", system-ui, sans-serif`. No SF file ships. | Machine: the stack is in `tokens.css` and tested, and `fonts.test.ts` scans the production build and fails on any font that is not on the hash allowlist and on anything named like an SF font (d3a, note N111). |
 | R16 | **Icons: one set, stroke 1.5, hidden unless they mean something.** An icon next to a label is `aria-hidden`. An icon alone has an accessible name. | Review; the decision is recorded in note N102 of the brief. Icons arrive in d3. |
 | R17 | **No inline style, no arbitrary value.** No `style` attribute, no `w-[13px]`, no `data-[open]:`, no `w-(--x)`. A state is written with a state variant (`data-selected:`), a size with the scale, and anything else is a named utility in `utilities.css`. | Machine: `design:inline-style`, `design:arbitrary-value`. |
 
 ## 2. The tokens
 
-The values live in **one file**, [`apps/web/src/styles/tokens.css`](../apps/web/src/styles/tokens.css). This document does not repeat them, so it cannot go stale; the `/design` page (sub-step d3) shows every token with its value and its computed contrast ratio.
+The values live in **one file**, [`apps/web/src/styles/tokens.css`](../apps/web/src/styles/tokens.css). This document does not repeat them, so it cannot go stale; the `/design` page shows every token with its value and its computed contrast ratio, from the same function as the test. See it with `pnpm dev`, then open http://127.0.0.1:5180/design. It exists in the dev server only and is not in the production build (note N99, N112).
 
 There are two layers and no third (ADR 0009 rule 2):
 
@@ -110,7 +110,7 @@ Source: [docs/diagrams/d1-design-guards.mmd](diagrams/d1-design-guards.mmd).
 ### Known gaps
 
 - **Lint reads strings, not classes.** A class assembled at run time (`"bg-" + name`, or an interpolation inside a template string) is not seen. A string that merely looks like a violation (prose containing `#abcdef`) is flagged, and there is no inline exception (note N26): reword it.
-- **No dead-class detector.** A class that names nothing (a typo such as `text-mutted`, or a removed palette class) is silently ignored by Tailwind and not detected (decision note N101).
+- **No dead-class detector.** A class that names nothing (a typo such as `text-mutted`, or a removed palette class) is silently ignored by Tailwind and not detected (decision note N101). The one exception is the `/design` page, whose test renders the page and checks that every class on it makes a rule.
 - **`outline-none` is not banned** yet, so rule R13 relies on review for it.
 - **The contrast test checks the pair table, not the rendered page.** It cannot see a combination that a component forgot to list, an image, a shadow, or forced-colors mode. A real-browser axe pass (colour-contrast, layout, focus) is planned for the auth step, when Playwright arrives (note N97).
 - **Appearance is reviewed by eye.** There is no visual regression test, and the Apple look is checked on an Apple device at the polish phase.

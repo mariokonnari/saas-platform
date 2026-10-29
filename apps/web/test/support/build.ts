@@ -29,35 +29,40 @@ export interface BuildOptions {
   publicDir?: string;
 }
 
+/** Builds apps/web with the real vite.config.ts into `outDir`. */
+export async function buildInto(
+  outDir: string,
+  { extraInputs = [], publicDir }: BuildOptions = {},
+): Promise<void> {
+  await build({
+    root: webRoot,
+    configFile: path.join(webRoot, "vite.config.ts"),
+    logLevel: "silent",
+    ...(publicDir === undefined ? {} : { publicDir }),
+    build: {
+      outDir,
+      emptyOutDir: true,
+      ...(extraInputs.length === 0
+        ? {}
+        : {
+            rollupOptions: {
+              input: Object.fromEntries(
+                ["index.html", ...extraInputs].map((file) => [
+                  path.basename(file, ".html"),
+                  path.join(webRoot, file),
+                ]),
+              ),
+            },
+          }),
+    },
+  });
+}
+
 /** The result never depends on the machine: only content and names are used. */
-export async function buildWeb({
-  extraInputs = [],
-  publicDir,
-}: BuildOptions = {}): Promise<BuildOutput> {
+export async function buildWeb(options: BuildOptions = {}): Promise<BuildOutput> {
   const outDir = mkdtempSync(path.join(tmpdir(), "saas-web-build-"));
   try {
-    await build({
-      root: webRoot,
-      configFile: path.join(webRoot, "vite.config.ts"),
-      logLevel: "silent",
-      ...(publicDir === undefined ? {} : { publicDir }),
-      build: {
-        outDir,
-        emptyOutDir: true,
-        ...(extraInputs.length === 0
-          ? {}
-          : {
-              rollupOptions: {
-                input: Object.fromEntries(
-                  ["index.html", ...extraInputs].map((file) => [
-                    path.basename(file, ".html"),
-                    path.join(webRoot, file),
-                  ]),
-                ),
-              },
-            }),
-      },
-    });
+    await buildInto(outDir, options);
     const files = readdirSync(outDir, { recursive: true, withFileTypes: true })
       .filter((entry) => entry.isFile())
       .map((entry) =>

@@ -77,3 +77,16 @@ export function semanticTokens(declarations: Map<string, string[]>): string[] {
     .filter((name) => name.startsWith("--color-") && name !== "--color-*")
     .map((name) => name.slice("--color-".length));
 }
+
+/** A colour as `#rrggbb`, lowercase: the form tokens.css uses. */
+export function formatHex([r, g, b]: Rgb): string {
+  return `#${[r, g, b].map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/**
+ * A ratio as shown to a person: cut to two decimals, never rounded up. A ratio of 4.499 must not read
+ * "4.50:1" next to a minimum of 4.5, because the test compares the unrounded number and fails it.
+ */
+export function formatRatio(ratio: number): string {
+  return `${(Math.floor(ratio * 100 + 1e-9) / 100).toFixed(2)}:1`;
+}
