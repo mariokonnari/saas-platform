@@ -21,8 +21,10 @@
   }
 
   /* One visible focus ring for every interactive element (ADR 0009 rule 7). It is an outline, not a
-     box-shadow, so it survives Windows forced-colors mode. */
-  :focus-visible {
+     box-shadow, so it survives Windows forced-colors mode. `[data-focus-visible]` is the same ring for an
+     element that carries the attribute (React Aria sets it; the /design page uses it to show the state). */
+  :focus-visible,
+  [data-focus-visible] {
     outline: 2px solid var(--color-accent);
     outline-offset: 2px;
   }

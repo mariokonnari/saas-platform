@@ -27,3 +27,15 @@ flowchart TD
     prodscan -->|"none"| okp["Pass"]
     ctrlp["Control: design.html added to the input<br/>the scan must find it"] -.-> prodscan
     preview["vite preview: GET /design"] --> app["Shows the app, not the page"]
+
+    iconfile["components/icon.tsx<br/>the only file that imports lucide-react<br/>closed set, stroke 1.5, hidden unless labelled"]
+    lintc{"Lint<br/>design:icon-import<br/>design:outline-none"}
+    comps["Button, Input, Card, Badge, Table<br/>plain elements, the seven tokens, closed props"]
+    iconfile --> comps
+    lintc --> comps
+    comps --> variants["States: hovered:, pressed:, actionable: variants<br/>match the real state and a data attribute"]
+    variants --> showcase["/design shows every component in every state<br/>with the attributes (the app never sets them)"]
+    comps --> rendered{"Rendered classes checked<br/>every colour pair classified<br/>a control edge is never a hairline"}
+    rendered -->|"unclassified pair"| failc["Fail"]
+    rendered -->|"all classified"| okc["Pass"]
+    ctrlc["Controls: muted on accent, a hairline button,<br/>an unclassified opacity, hover on a disabled button"] -.-> rendered

@@ -373,6 +373,12 @@ const DESIGN_RULES = [
     patterns: [String.raw`(?<![\w-])text-(?:hairline|control-border)(?![\w-])`],
   },
   {
+    tag: "design:outline-none",
+    message:
+      "Never remove the focus ring (design principles R13, ADR 0009 rule 7): outline-none, outline-0 and outline-hidden hide it. Every interactive element keeps the one global ring (a 2px accent outline), which survives Windows forced-colors mode.",
+    patterns: [String.raw`(?<![\w-])outline-(?:none|0|hidden)(?![\w-])`],
+  },
+  {
     tag: "design:opacity",
     message:
       "A colour with an opacity must be one of the derived states in apps/web/src/design/derived-states.json (hover-tint, pressed-tint, selected-tint, accent-hover, danger-hover): the contrast test classifies exactly those. Any other mix of a token and an opacity is unchecked.",
@@ -418,6 +424,18 @@ const REACT_ARIA = {
   regex: `^react-(?:aria|stately)(?:-components)?(?:${SEP}|$)|^@react-(?:aria|stately|types)${SEP}`,
 };
 
+// Icons (step d3c). The icon library is imported only by apps/web/src/components/icon.tsx, which fixes the
+// stroke width, hides the icon from assistive technology unless it carries a meaning, and names the closed set
+// of icons the application uses. Everything else asks for an icon by name.
+
+/** @type {Boundary} */
+const LUCIDE = {
+  tag: "design:icon-import",
+  message:
+    'Import the icon library only in apps/web/src/components/icon.tsx. A page or component uses <Icon name="..." />, so every icon has the same stroke width, is hidden from screen readers unless it has a label, and the set of icons stays one list.',
+  regex: `^lucide-react(?:${SEP}|$)`,
+};
+
 const UNSTABLE_MESSAGE =
   "[design:unstable-api] React Aria's UNSTABLE_ exports are banned in apps/web/src. The spike (decision note N107) showed the library toast fails the live-region criterion, so components/toast.tsx is our own; nothing else needs an unstable API.";
 
@@ -439,7 +457,7 @@ const designBlocks = [
     name: "design/apps-web-src",
     files: ["apps/web/src/**/*.{ts,tsx}"],
     ignores: ["apps/web/src/components/**"],
-    rules: boundaryRules([...APPS_WEB_BOUNDARIES, REACT_ARIA], {
+    rules: boundaryRules([...APPS_WEB_BOUNDARIES, REACT_ARIA, LUCIDE], {
       tests: false,
       extra: [...DESIGN_SELECTORS, ...UNSTABLE_SELECTORS],
     }),
@@ -447,6 +465,15 @@ const designBlocks = [
   {
     name: "design/apps-web-components",
     files: ["apps/web/src/components/**/*.{ts,tsx}"],
+    rules: boundaryRules([...APPS_WEB_BOUNDARIES, LUCIDE], {
+      tests: false,
+      extra: [...DESIGN_SELECTORS, ...UNSTABLE_SELECTORS],
+    }),
+  },
+  // The one file that may import the icon library, named by its exact path (no glob).
+  {
+    name: "design/apps-web-icon",
+    files: ["apps/web/src/components/icon.tsx"],
     rules: boundaryRules(APPS_WEB_BOUNDARIES, {
       tests: false,
       extra: [...DESIGN_SELECTORS, ...UNSTABLE_SELECTORS],

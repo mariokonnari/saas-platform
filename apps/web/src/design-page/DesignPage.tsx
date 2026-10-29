@@ -10,6 +10,8 @@ import {
 } from "../design/contrast.js";
 import { checkPairs, DERIVED_STATES, PAIRS } from "../design/pairs.js";
 import { fontStack, radii, spacingScale, typeScale } from "../design/scales.js";
+import { Components } from "./Components.js";
+import { Section } from "./Section.js";
 
 // The /design page (step d3, decision note N99): the tokens, the scales and the focus ring, read from
 // tokens.css and utilities.css. Every colour number is computed by checkPairs, the function the contrast
@@ -72,17 +74,6 @@ function Swatch({ name }: { name: string }) {
       aria-hidden="true"
       className={`inline-block h-6 w-12 rounded-control border border-hairline ${SWATCH_CLASS[name] ?? ""}`}
     />
-  );
-}
-
-function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
-  return (
-    <section aria-labelledby={id} className="flex flex-col gap-4">
-      <h2 id={id} className="text-heading">
-        {title}
-      </h2>
-      {children}
-    </section>
   );
 }
 
@@ -412,6 +403,7 @@ export function DesignPage({ tokens, utilities }: { tokens: string; utilities: s
       <Typography tokens={tokens} utilities={utilities} />
       <Spacing tokens={tokens} />
       <FocusRing />
+      <Components />
     </main>
   );
 }

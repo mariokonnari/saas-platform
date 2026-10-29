@@ -91,9 +91,12 @@ const VIOLATING = designFixtures.filter((fixture) => !NO_FINDINGS.includes(fixtu
 describe("the design rules: fixtures that must fail", () => {
   it("has the fixtures to run", () => {
     expect(VIOLATING).toEqual([
+      "apps/web/src/components/design-icon-in-components.tsx",
       "apps/web/src/components/design-unstable-api.tsx",
       "apps/web/src/design-arbitrary-values.tsx",
       "apps/web/src/design-color-literals.tsx",
+      "apps/web/src/design-focus-ring.tsx",
+      "apps/web/src/design-icon-boundary.tsx",
       "apps/web/src/design-inline-disable.tsx",
       "apps/web/src/design-inline-style.tsx",
       "apps/web/src/design-palette-and-roles.tsx",
@@ -209,6 +212,28 @@ describe("the design rules: fixtures that must fail", () => {
         "destructured-from-import",
       ],
       "design:token-role": ["text-hairline", "text-control-border", "variant-prefix"],
+      "design:outline-none": [
+        "plain",
+        "zero",
+        "hidden",
+        "variant-prefix",
+        "stacked-variants",
+        "among-others",
+        "template",
+        "jsx-attribute",
+      ],
+      "design:icon-import": [
+        "static",
+        "namespace",
+        "type-only",
+        "side-effect",
+        "reexport",
+        "reexport-all",
+        "subpath",
+        "dynamic",
+        "require",
+        "import-equals",
+      ],
       "design:opacity": [
         "half",
         "muted",
@@ -290,6 +315,47 @@ describe("scope: the rules stop where the ADR says they stop", () => {
     expect(
       result.messages.map((message) => /\[(tests:[\w-]+)\]/.exec(message.message)?.[1]),
     ).toContain("tests:no-skip");
+  });
+});
+
+describe("scope: the icon library is allowed in exactly one file", () => {
+  const importIcon = 'import { Check } from "lucide-react";\nexport const used = [Check];\n';
+  const tags = (result: ESLint.LintResult) => designFindings(result).map((finding) => finding.tag);
+
+  it("components/icon.tsx may import it, by its exact path", async () => {
+    expect(tags(await lint(importIcon, "apps/web/src/components/icon.tsx"))).toEqual([]);
+  });
+
+  it.each([
+    "apps/web/src/components/button.tsx",
+    "apps/web/src/components/icons.tsx",
+    "apps/web/src/components/nested/icon.tsx",
+    "apps/web/src/icon.tsx",
+    "apps/web/src/design-page/Components.tsx",
+  ])("%s may not", async (asPath) => {
+    expect(tags(await lint(importIcon, asPath))).toEqual(["design:icon-import"]);
+  });
+
+  it("icon.tsx still obeys every other design rule: a colour literal, a bracket class and outline-none", async () => {
+    const source = [
+      importIcon,
+      'export const a = "#1d1d1f";',
+      'export const b = "w-[13px]";',
+      'export const c = "outline-none";',
+      "",
+    ].join("\n");
+    expect(tags(await lint(source, "apps/web/src/components/icon.tsx")).sort()).toEqual([
+      "design:arbitrary-value",
+      "design:color-literal",
+      "design:outline-none",
+    ]);
+  });
+
+  it("the icon boundary and the outline rule stop where the other design rules stop", async () => {
+    const source = 'import { Check } from "lucide-react";\nexport const a = "outline-none";\n';
+    for (const asPath of ["apps/web/test/x.ts", "apps/api/src/x.ts", "apps/web/src/x.test.tsx"]) {
+      expect(tags(await lint(source, asPath)), asPath).toEqual([]);
+    }
   });
 });
 

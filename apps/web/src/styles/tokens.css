@@ -23,6 +23,7 @@
   --duration-fast: 100ms;
   --duration-base: 150ms;
   --duration-slow: 250ms;
+  --duration-spin: 800ms;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -30,6 +31,7 @@
     --duration-fast: 0ms;
     --duration-base: 0ms;
     --duration-slow: 0ms;
+    --duration-spin: 0ms;
   }
 }
 

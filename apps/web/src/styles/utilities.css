@@ -63,3 +63,44 @@
 @utility animate-exit {
   animation: fade-out var(--duration-fast) var(--ease-standard) forwards;
 }
+
+/* The loading spinner: one turn per --duration-spin. Reduced motion sets that to 0ms, so the icon stands still. */
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@utility animate-spin {
+  animation: spin var(--duration-spin) linear infinite;
+}
+
+/*
+ * State variants for the plain components (Button, Input). React Aria marks a state with a data attribute
+ * (data-hovered, data-pressed) and our own elements use the pseudo-classes, so each of these matches both:
+ * the real state, and the attribute. The attribute is how the /design page shows a state without a pointer;
+ * the application never sets it. Hover applies only where a pointer can hover, so it does not stick on touch.
+ */
+@custom-variant hovered {
+  @media (hover: hover) {
+    &:hover {
+      @slot;
+    }
+  }
+  &[data-hovered] {
+    @slot;
+  }
+}
+
+@custom-variant pressed {
+  &:active {
+    @slot;
+  }
+  &[data-pressed] {
+    @slot;
+  }
+}
+
+/* A control that can be used right now: not natively disabled, and not busy. Hover and press styles apply
+   only to it, so a disabled or loading button does not react. */
+@custom-variant actionable (&:enabled:not([aria-busy="true"]));

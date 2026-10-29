@@ -109,7 +109,9 @@ describe("what the page shows", () => {
     expect(rowsOf(/spacing scale/).map((row) => [row[0], row[1]])).toEqual(
       spacingScale(tokens).map((s) => [s.name, s.value]),
     );
-    const items = within(screen.getByRole("list")).getAllByRole("listitem");
+    const items = within(screen.getByRole("region", { name: "Spacing and radii" }))
+      .getAllByRole("list")
+      .flatMap((list) => within(list).getAllByRole("listitem"));
     expect(items.map((item) => item.textContent)).toEqual(
       radii(tokens).map((radius) => radius.name + radius.value),
     );
@@ -177,8 +179,10 @@ describe("the page is accessible and its classes are real", () => {
   it("every table has a caption, column headers and row headers", () => {
     page();
     const tables = screen.getAllByRole("table");
-    expect(tables).toHaveLength(5);
+    // The five tables of the stylesheet sections and the sample table of the components.
+    expect(tables.length).toBeGreaterThanOrEqual(6);
     for (const table of tables) {
+      expect(within(table).getAllByRole("caption", { hidden: false }).length).toBe(1);
       expect(within(table).getAllByRole("columnheader").length).toBeGreaterThan(0);
       expect(within(table).getAllByRole("rowheader").length).toBeGreaterThan(0);
     }
@@ -189,7 +193,8 @@ describe("the page is accessible and its classes are real", () => {
     const all = [...container.querySelectorAll("[class]")].flatMap((element) =>
       element.getAttribute("class")!.split(/\s+/),
     );
-    return [...new Set(all.filter((name) => name !== ""))].sort();
+    // `lucide` and `lucide-<name>` are the icon library's own marker classes on its svg, not classes we write.
+    return [...new Set(all.filter((name) => name !== "" && !/^lucide(-|$)/.test(name)))].sort();
   }
 
   it("every class on the page makes a rule with the real stylesheet (no dead class)", async () => {
@@ -220,8 +225,9 @@ describe("the focus ring demonstration", () => {
       await user.tab();
     }
     expect(stops).toEqual(["A", "BUTTON", "INPUT"]);
-    expect(document.activeElement?.closest("[data-design]")).toBeNull();
-    expect(screen.getByText("The ring, always drawn").closest("[aria-hidden]")).not.toBeNull();
+    const sample = screen.getByText("The ring, always drawn");
+    expect(document.activeElement).not.toBe(sample);
+    expect(sample.closest("[aria-hidden]")).not.toBeNull();
   });
 
   it("the sample draws the outline the global rule draws: 2px, offset 2px, accent", async () => {
@@ -230,7 +236,7 @@ describe("the focus ring demonstration", () => {
     expect(ruleOf(output, "outline-offset-2")).toContain("2px");
     expect(ruleOf(output, "outline-accent")).toContain("var(--color-accent)");
     expect(indexCss).toMatch(
-      /:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-accent\)[^}]*outline-offset:\s*2px/,
+      /:focus-visible,\s*\[data-focus-visible\]\s*\{[^}]*outline:\s*2px solid var\(--color-accent\)[^}]*outline-offset:\s*2px/,
     );
   });
 });

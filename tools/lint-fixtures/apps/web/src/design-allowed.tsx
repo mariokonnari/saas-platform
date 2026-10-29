@@ -20,3 +20,8 @@ export const emptyBrackets = "[]";
 export const element = document.getElementById("root");
 export const plain = <div className="mx-auto flex max-w-page flex-col gap-4" id="main" />;
 export const template = `p-${2} ${"flex"}`;
+
+// The focus ring is kept: an outline of a given width, offset and colour is fine; only removing it is not.
+export const ring = "outline-2 outline-offset-2 outline-offset-0 outline-accent focus-visible:outline-accent";
+// A longer word that merely starts or ends with the banned spelling is not the class.
+export const longer = "outline-none-ish my-outline-hidden";
