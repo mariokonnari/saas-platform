@@ -61,7 +61,8 @@ const hasOwnText = (element: Element) =>
     (node) => node.nodeType === 3 && (node.textContent ?? "").trim() !== "",
   );
 
-const INTERACTIVE = "button, input, select, textarea, a[href], [tabindex]";
+// tabindex="-1" is a container that code can focus (React Aria puts it on popovers and dialogs): not a control.
+const INTERACTIVE = 'button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])';
 
 const label = (element: Element) =>
   `<${element.tagName.toLowerCase()} class="${element.getAttribute("class") ?? ""}">`;

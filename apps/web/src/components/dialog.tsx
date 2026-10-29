@@ -7,7 +7,8 @@ import {
   Modal,
   ModalOverlay,
 } from "react-aria-components";
-import { modalClass, overlayClass, triggerClass } from "./classes.js";
+import { Button as ActionButton } from "./button.js";
+import { dangerTriggerClass, modalClass, overlayClass, triggerClass } from "./classes.js";
 
 export interface AppDialogProps {
   /** The text of the button that opens the dialog. */
@@ -21,6 +22,12 @@ export interface AppDialogProps {
    */
   destructive?: boolean;
   closeLabel?: string;
+  /**
+   * The action the dialog asks about. A destructive dialog confirms a destructive action (design principles R5):
+   * the trigger is a danger button, the confirm button is a danger Button, and focus starts on the close
+   * button, the safe choice (React Aria's default, which a plain dialog keeps, is the dialog itself). Without it the dialog only informs and has a close button.
+   */
+  confirm?: { label: string; onConfirm: () => void };
 }
 
 /**
@@ -33,10 +40,11 @@ export function AppDialog({
   children,
   destructive = false,
   closeLabel = "Close",
+  confirm,
 }: AppDialogProps) {
   return (
     <DialogTrigger>
-      <Button className={triggerClass}>{triggerLabel}</Button>
+      <Button className={destructive ? dangerTriggerClass : triggerClass}>{triggerLabel}</Button>
       <ModalOverlay isDismissable={!destructive} className={overlayClass}>
         <Modal className={modalClass}>
           <AriaDialog role={destructive ? "alertdialog" : "dialog"} className="flex flex-col gap-4">
@@ -47,9 +55,20 @@ export function AppDialog({
                 </Heading>
                 <div className="text-body text-muted">{children}</div>
                 <div className="flex justify-end gap-2">
-                  <Button className={triggerClass} onPress={close}>
+                  <Button className={triggerClass} onPress={close} autoFocus={destructive}>
                     {closeLabel}
                   </Button>
+                  {confirm === undefined ? null : (
+                    <ActionButton
+                      variant={destructive ? "danger" : "primary"}
+                      onClick={() => {
+                        close();
+                        confirm.onConfirm();
+                      }}
+                    >
+                      {confirm.label}
+                    </ActionButton>
+                  )}
                 </div>
               </>
             )}

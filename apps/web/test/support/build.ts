@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "vite";
 
 // Builds apps/web with the real vite.config.ts into a throwaway folder and returns what came out. Used by
-// the tests that prove something is NOT in the production build (the spike page, the /design page, any font
+// the tests that prove something is NOT in the production build (the /design page, any font
 // that is not on the allowlist). Each proof has a control that adds the thing to the build and must find it.
 
 export const webRoot = fileURLToPath(new URL("../../", import.meta.url));

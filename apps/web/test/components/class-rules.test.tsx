@@ -18,7 +18,9 @@ function classesOf(root: Element): string[] {
   const all = [...root.querySelectorAll("[class]")].flatMap((element) =>
     element.getAttribute("class")!.split(/\s+/),
   );
-  return [...new Set(all.filter((name) => name !== "" && !/^lucide(-|$)/.test(name)))].sort();
+  return [
+    ...new Set(all.filter((name) => name !== "" && !/^(lucide(-|$)|react-aria-)/.test(name))),
+  ].sort();
 }
 
 const INTERACTIVE = "button, input, select, textarea, a[href], [tabindex]";
@@ -78,6 +80,15 @@ describe("negative controls: the check reports what it must", () => {
       '<div class="border border-text">: a text border on surface is not a classified ui or decorative pair',
     ]);
     expect(problems('<p class="bg-text/50 text-text">x</p>').join(" ")).toContain("text/50");
+  });
+
+  it("a tabindex of -1 is a focus container, not a control: a hairline edge on it is allowed, on tabindex 0 it is not", () => {
+    expect(problems('<div tabindex="-1" class="border border-hairline"><p>x</p></div>')).toEqual(
+      [],
+    );
+    expect(
+      problems('<div tabindex="0" class="border border-hairline"><p>x</p></div>').join(" "),
+    ).toContain("an interactive control needs a UI-component edge");
   });
 
   it("an input is text on its background too", () => {

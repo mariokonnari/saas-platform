@@ -1,4 +1,3 @@
-import type { ReactNode } from "react";
 import { Badge } from "../components/badge.js";
 import { Button, type ButtonVariant } from "../components/button.js";
 import { Card } from "../components/card.js";
@@ -11,25 +10,13 @@ import {
   TableHeader,
   TableRow,
 } from "../components/table.js";
+import { Sample, Samples } from "./Sample.js";
 import { Section } from "./Section.js";
 
 // Every own component in every state (step d3c). Hover, pressed and focus-visible need a pointer or a key, so
 // each is shown with the attribute the state variants also match (data-hovered, data-pressed,
 // data-focus-visible): the real state and the frozen one run the same CSS. The application never sets them.
 // test/components/states.test.tsx proves each of these shows up in the rendered page.
-
-function Sample({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <li className="flex flex-col items-start gap-2">
-      <span className="text-caption text-muted">{label}</span>
-      {children}
-    </li>
-  );
-}
-
-function Samples({ children }: { children: ReactNode }) {
-  return <ul className="grid grid-cols-2 gap-4 sm:grid-cols-3">{children}</ul>;
-}
 
 const BUTTONS: { variant: ButtonVariant; title: string; label: string; reason: string }[] = [
   {

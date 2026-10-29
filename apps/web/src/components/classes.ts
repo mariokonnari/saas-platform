@@ -9,6 +9,10 @@
 export const triggerClass =
   "inline-flex items-center gap-2 rounded-control border border-control-border bg-surface px-3 py-2 text-body font-medium data-hovered:bg-text/6 data-focus-visible:bg-text/6 data-pressed:bg-text/10 data-disabled:text-muted";
 
+/** The trigger of a destructive dialog: a danger button (design principles R5), with the danger Button's states. */
+export const dangerTriggerClass =
+  "inline-flex items-center gap-2 rounded-control border border-transparent bg-danger px-3 py-2 text-body font-medium text-surface data-hovered:bg-danger/90 data-focus-visible:bg-danger/90 data-pressed:bg-danger/90 data-pressed:translate-y-px data-disabled:bg-text/6 data-disabled:text-muted";
+
 /** The trigger of a select: the same button, with the value on the left and a chevron on the right. */
 export const selectTriggerClass = `${triggerClass} w-full justify-between aria-expanded:bg-text/6`;
 
@@ -22,9 +26,14 @@ export const itemClass =
 
 export const labelClass = "text-small font-medium";
 
+/**
+ * The colour of the dimmed layer behind a dialog: a derived state (text at 10%). It is a constant so the /design
+ * page draws the same one, and so the scrim decision (a stronger derived state, see the brief) is one edit.
+ */
+export const scrimClass = "bg-text/10";
+
 /** The dimmed layer behind a dialog, and the dialog itself. */
-export const overlayClass =
-  "fixed inset-0 z-10 flex items-center justify-center bg-text/10 p-6 data-entering:animate-enter data-exiting:animate-exit";
+export const overlayClass = `fixed inset-0 z-10 flex items-center justify-center ${scrimClass} p-6 data-entering:animate-enter data-exiting:animate-exit`;
 export const modalClass =
   "w-full max-w-page rounded-card border border-hairline bg-surface p-6 shadow-float";
 

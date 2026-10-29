@@ -39,3 +39,13 @@ flowchart TD
     rendered -->|"unclassified pair"| failc["Fail"]
     rendered -->|"all classified"| okc["Pass"]
     ctrlc["Controls: muted on accent, a hairline button,<br/>an unclassified opacity, hover on a disabled button"] -.-> rendered
+
+    wrappers["components/: the React Aria wrappers and our toast<br/>reused as they are; AppDialog gains an optional confirm"]
+    wrappers --> arialive["/design: live samples<br/>keyboard and axe tested in every open state"]
+    wrappers --> arstatic["/design: static previews of hovered, pressed,<br/>focused, selected and disabled states<br/>same classes, the state attribute set by hand"]
+    wrappers --> scrimn["Dialog scrim: bg-text/10 drawn behind an alert dialog<br/>other opacities computed with the contrast function"]
+    scrimn --> decision{"Owner decides:<br/>a stronger derived state?"}
+    spikegone["spike.html deleted<br/>/design carries its manual checklist"] -.-> arialive
+    arialive --> rendered
+    arstatic --> rendered
+

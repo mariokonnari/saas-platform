@@ -46,6 +46,13 @@ export const PAIRS: readonly Pair[] = [
   { foreground: "muted", background: "pressed-tint", class: "text", use: "secondary, pressed" },
   { foreground: "accent", background: "selected-tint", class: "text", use: "selected item label" },
   { foreground: "text", background: "selected-tint", class: "text", use: "text on a selected row" },
+  {
+    foreground: "accent",
+    background: "hover-tint",
+    class: "text",
+    use: "accent text, hovered (selected tab, toast dismiss)",
+  },
+  { foreground: "accent", background: "pressed-tint", class: "text", use: "accent text, pressed" },
   { foreground: "control-border", background: "surface", class: "ui", use: "control edge" },
   {
     foreground: "control-border",
@@ -58,6 +65,12 @@ export const PAIRS: readonly Pair[] = [
   { foreground: "muted", background: "surface", class: "ui", use: "icon that carries meaning" },
   { foreground: "hairline", background: "surface", class: "decorative", use: "card edge, divider" },
   { foreground: "hairline", background: "hover-tint", class: "decorative", use: "divider, hover" },
+  {
+    foreground: "hairline",
+    background: "pressed-tint",
+    class: "decorative",
+    use: "dialog edge on the scrim (the scrim is the pressed tint today)",
+  },
 ];
 
 export interface PairResult extends Pair {

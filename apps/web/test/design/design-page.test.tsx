@@ -193,8 +193,11 @@ describe("the page is accessible and its classes are real", () => {
     const all = [...container.querySelectorAll("[class]")].flatMap((element) =>
       element.getAttribute("class")!.split(/\s+/),
     );
-    // `lucide` and `lucide-<name>` are the icon library's own marker classes on its svg, not classes we write.
-    return [...new Set(all.filter((name) => name !== "" && !/^lucide(-|$)/.test(name)))].sort();
+    // `lucide` and `lucide-<name>` (the icon library) and `react-aria-<Name>` (React Aria Components) are marker
+    // classes that the libraries add to their own elements, not classes we write.
+    return [
+      ...new Set(all.filter((name) => name !== "" && !/^(lucide(-|$)|react-aria-)/.test(name))),
+    ].sort();
   }
 
   it("every class on the page makes a rule with the real stylesheet (no dead class)", async () => {

@@ -10,6 +10,7 @@ import {
 } from "../design/contrast.js";
 import { checkPairs, DERIVED_STATES, PAIRS } from "../design/pairs.js";
 import { fontStack, radii, spacingScale, typeScale } from "../design/scales.js";
+import { Aria } from "./Aria.js";
 import { Components } from "./Components.js";
 import { Section } from "./Section.js";
 
@@ -404,6 +405,7 @@ export function DesignPage({ tokens, utilities }: { tokens: string; utilities: s
       <Spacing tokens={tokens} />
       <FocusRing />
       <Components />
+      <Aria tokens={tokens} />
     </main>
   );
 }
