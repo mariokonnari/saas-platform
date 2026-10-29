@@ -1,0 +1,37 @@
+/*
+ * Custom utilities built on the tokens. They sit in their own file, imported without a layer, because
+ * Tailwind does not allow @utility inside an imported layer. No colour is written here.
+ */
+
+/* The heading scale. These are the only places that can set weight 600. */
+@utility text-heading-sm {
+  font-size: 17px;
+  line-height: 24px;
+  font-weight: var(--weight-heading);
+}
+
+@utility text-heading {
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: var(--weight-heading);
+}
+
+@utility text-display {
+  font-size: 28px;
+  line-height: 36px;
+  font-weight: var(--weight-heading);
+  letter-spacing: -0.01em;
+}
+
+/* Durations come from the tokens, so the reduced-motion block above reaches every transition. */
+@utility duration-fast {
+  transition-duration: var(--duration-fast);
+}
+
+@utility duration-base {
+  transition-duration: var(--duration-base);
+}
+
+@utility duration-slow {
+  transition-duration: var(--duration-slow);
+}

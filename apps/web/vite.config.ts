@@ -1,3 +1,4 @@
+import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
 import { defineConfig, loadEnv } from "vite";
@@ -23,7 +24,7 @@ export default defineConfig(({ mode }) => {
   const server = { host: "127.0.0.1", port: env.WEB_PORT, strictPort: true };
 
   return {
-    plugins: [react()],
+    plugins: [react(), tailwindcss()],
     server: { ...server, proxy: apiProxy },
     preview: { ...server, proxy: apiProxy },
   };

@@ -1,0 +1,28 @@
+/*
+ * The stylesheet entry. Tailwind's default theme is deliberately NOT imported: no `@import "tailwindcss"`
+ * and no `tailwindcss/theme.css`. Only the reset and the utilities are, so the default palette, spacing,
+ * radii and type scale do not exist. test/design/palette.test.ts compiles this file to prove it.
+ */
+@layer theme, base, components, utilities;
+
+@import "tailwindcss/preflight.css" layer(base);
+@import "tailwindcss/utilities.css" layer(utilities);
+@import "./tokens.css" layer(theme);
+@import "./utilities.css";
+
+@layer base {
+  html {
+    background-color: var(--color-surface);
+    color: var(--color-text);
+    font-size: var(--text-body);
+    line-height: var(--text-body--line-height);
+    -webkit-text-size-adjust: 100%;
+  }
+
+  /* One visible focus ring for every interactive element (ADR 0009 rule 7). It is an outline, not a
+     box-shadow, so it survives Windows forced-colors mode. */
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+}

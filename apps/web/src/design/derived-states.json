@@ -1,0 +1,7 @@
+[
+  { "name": "hover-tint", "token": "text", "percent": 6 },
+  { "name": "pressed-tint", "token": "text", "percent": 10 },
+  { "name": "selected-tint", "token": "accent", "percent": 10 },
+  { "name": "accent-hover", "token": "accent", "percent": 90 },
+  { "name": "danger-hover", "token": "danger", "percent": 90 }
+]
