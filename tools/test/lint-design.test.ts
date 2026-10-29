@@ -40,9 +40,13 @@ function parseExpectations(source: string): Finding[] {
   return expected;
 }
 
-const designFixtures = readdirSync(path.join(fixturesDir, "apps/web/src"))
-  .filter((name) => name.startsWith("design-"))
-  .map((name) => `apps/web/src/${name}`)
+// The fixtures of apps/web/src and of apps/web/src/components (the wrappers have their own rules).
+const designFixtures = ["apps/web/src", "apps/web/src/components"]
+  .flatMap((dir) =>
+    readdirSync(path.join(fixturesDir, dir))
+      .filter((name) => name.startsWith("design-"))
+      .map((name) => `${dir}/${name}`),
+  )
   .sort();
 const sources = new Map<string, string>();
 const eslint = new ESLint({ cwd: repoRoot });
@@ -77,6 +81,7 @@ const byKey = (a: { line: number; tag: string }, b: { line: number; tag: string 
   );
 
 const NO_FINDINGS = [
+  "apps/web/src/components/design-react-aria-allowed.tsx",
   "apps/web/src/design-allowed.tsx",
   "apps/web/src/design-known-gaps.tsx",
   "apps/web/src/design-violations-in-src-test.test.tsx",
@@ -86,11 +91,13 @@ const VIOLATING = designFixtures.filter((fixture) => !NO_FINDINGS.includes(fixtu
 describe("the design rules: fixtures that must fail", () => {
   it("has the fixtures to run", () => {
     expect(VIOLATING).toEqual([
+      "apps/web/src/components/design-unstable-api.tsx",
       "apps/web/src/design-arbitrary-values.tsx",
       "apps/web/src/design-color-literals.tsx",
       "apps/web/src/design-inline-disable.tsx",
       "apps/web/src/design-inline-style.tsx",
       "apps/web/src/design-palette-and-roles.tsx",
+      "apps/web/src/design-react-aria-boundary.tsx",
     ]);
   });
 
@@ -106,7 +113,7 @@ describe("the design rules: fixtures that must fail", () => {
     for (const fixture of VIOLATING) {
       for (const message of results.get(fixture)!.messages) {
         if (!message.message.includes("[design:")) continue;
-        expect(message.message, fixture).toMatch(/^\[design:[\w-]+\] \S/);
+        expect(message.message, fixture).toMatch(/\[design:[\w-]+\] \S/);
         expect(message.message.length, fixture).toBeGreaterThan(80);
       }
     }
@@ -175,6 +182,31 @@ describe("the design rules: fixtures that must fail", () => {
         "divide",
         "among-others",
         "template",
+      ],
+      "design:react-aria": [
+        "static",
+        "namespace",
+        "type-only",
+        "side-effect",
+        "reexport",
+        "reexport-all",
+        "subpath",
+        "react-aria-package",
+        "react-stately",
+        "at-react-aria",
+        "dynamic",
+        "require",
+        "import-equals",
+      ],
+      "design:unstable-api": [
+        "named",
+        "aliased",
+        "string-named",
+        "among-others",
+        "reexport",
+        "namespace-member",
+        "namespace-member-computed",
+        "destructured-from-import",
       ],
       "design:token-role": ["text-hairline", "text-control-border", "variant-prefix"],
       "design:opacity": [
@@ -298,5 +330,37 @@ describe("bypass attempts", () => {
         (message) => message.severity === 1 && /has no effect/.test(message.message),
       ),
     ).toBe(true);
+  });
+});
+
+describe("scope of the React Aria rules (step d2)", () => {
+  const source = 'import { Button } from "react-aria-components";\nexport const b = Button;\n';
+  const tagsAt = async (asPath: string) =>
+    designFindings(await lint(source, asPath)).map((finding) => finding.tag);
+
+  it("a page outside components/ may not import React Aria", async () => {
+    expect(await tagsAt("apps/web/src/pages/x.tsx")).toEqual(["design:react-aria"]);
+  });
+
+  it.each([
+    "apps/web/src/components/x.tsx",
+    "apps/web/src/components/deep/x.tsx",
+    "apps/web/test/x.tsx",
+    "apps/web/src/x.test.tsx",
+  ])("%s may import React Aria", async (asPath) => {
+    const result = await lint(source, asPath);
+    expect(result.messages.filter((m) => m.message.includes("[design:react-aria]"))).toEqual([]);
+  });
+
+  it("the UNSTABLE_ ban holds in components/ and in pages, and not in a test", async () => {
+    const unstable =
+      'import { UNSTABLE_ToastRegion } from "react-aria-components";\nexport const t = UNSTABLE_ToastRegion;\n';
+    const hits = async (asPath: string) =>
+      (await lint(unstable, asPath)).messages.filter((m) =>
+        m.message.includes("[design:unstable-api]"),
+      ).length;
+    expect(await hits("apps/web/src/components/toast.tsx")).toBe(1);
+    expect(await hits("apps/web/src/pages/x.tsx")).toBe(1);
+    expect(await hits("apps/web/test/x.tsx")).toBe(0);
   });
 });

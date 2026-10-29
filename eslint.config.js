@@ -402,6 +402,34 @@ const DESIGN_SELECTORS = [
   },
 ];
 
+// React Aria (step d2). Two rules, both about where the library may appear:
+// - React Aria is imported only inside apps/web/src/components/, the wrappers, so every dialog, menu and
+//   select is styled in one place and a page cannot bypass it.
+// - Its UNSTABLE_ exports are banned everywhere in apps/web/src. The spike showed the library toast fails
+//   the live-region criterion, so our own toast is used (components/toast.tsx) and nothing needs them.
+//   The probe test that runs the library toast (apps/web/test/spike/toast-library.test.tsx) is a test, and
+//   tests are outside these rules.
+
+/** @type {Boundary} */
+const REACT_ARIA = {
+  tag: "design:react-aria",
+  message:
+    "Import React Aria only inside apps/web/src/components/ (the wrappers). A page imports a wrapper, so every dialog, menu and select is styled in one place and behaves the same.",
+  regex: `^react-(?:aria|stately)(?:-components)?(?:${SEP}|$)|^@react-(?:aria|stately|types)${SEP}`,
+};
+
+const UNSTABLE_MESSAGE =
+  "[design:unstable-api] React Aria's UNSTABLE_ exports are banned in apps/web/src. The spike (decision note N107) showed the library toast fails the live-region criterion, so components/toast.tsx is our own; nothing else needs an unstable API.";
+
+const UNSTABLE_SELECTORS = [
+  "ImportSpecifier[imported.name=/^UNSTABLE_/]",
+  "ImportSpecifier[imported.value=/^UNSTABLE_/]",
+  "ExportSpecifier[local.name=/^UNSTABLE_/]",
+  "MemberExpression[computed=false][property.name=/^UNSTABLE_/]",
+  "MemberExpression[computed=true][property.value=/^UNSTABLE_/]",
+  "ObjectPattern > Property[key.name=/^UNSTABLE_/]",
+].map((selector) => ({ selector, message: UNSTABLE_MESSAGE }));
+
 // A block's rules replace the earlier ones, so the apps/web boundaries are repeated in full.
 const APPS_WEB_BOUNDARIES =
   PROFILES.find((profile) => profile.name === "apps-web")?.boundaries ?? [];
@@ -410,7 +438,19 @@ const designBlocks = [
   {
     name: "design/apps-web-src",
     files: ["apps/web/src/**/*.{ts,tsx}"],
-    rules: boundaryRules(APPS_WEB_BOUNDARIES, { tests: false, extra: DESIGN_SELECTORS }),
+    ignores: ["apps/web/src/components/**"],
+    rules: boundaryRules([...APPS_WEB_BOUNDARIES, REACT_ARIA], {
+      tests: false,
+      extra: [...DESIGN_SELECTORS, ...UNSTABLE_SELECTORS],
+    }),
+  },
+  {
+    name: "design/apps-web-components",
+    files: ["apps/web/src/components/**/*.{ts,tsx}"],
+    rules: boundaryRules(APPS_WEB_BOUNDARIES, {
+      tests: false,
+      extra: [...DESIGN_SELECTORS, ...UNSTABLE_SELECTORS],
+    }),
   },
   // A test that lives in src/ keeps the boundaries and the skipped-test rule but may hold violations.
   {

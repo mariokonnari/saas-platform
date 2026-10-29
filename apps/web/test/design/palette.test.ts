@@ -1,9 +1,5 @@
-import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { compile } from "tailwindcss";
 import { describe, expect, it } from "vitest";
+import { generated, indexCss, readStyle } from "../support/tailwind.js";
 
 // Assumption 28 and ADR 0009 rule 1: Tailwind's default palette and scales do not exist, so only the
 // seven semantic tokens and our own scales can be named in a class. The real stylesheet entry is
@@ -11,30 +7,7 @@ import { describe, expect, it } from "vitest";
 // not. The controls compile the same tokens with the default theme brought back, and must produce the
 // forbidden classes, so the test is shown able to fail.
 
-const require = createRequire(import.meta.url);
-const stylesDir = fileURLToPath(new URL("../../src/styles/", import.meta.url));
-const read = (file: string) => readFileSync(path.join(stylesDir, file), "utf8");
-const indexCss = read("index.css");
-
-/** Compiles a stylesheet whose relative imports resolve in src/styles and `tailwindcss/...` in node_modules. */
-async function generated(css: string, classes: string[]): Promise<Set<string>> {
-  const compiler = await compile(css, {
-    base: stylesDir,
-    loadStylesheet: async (id, base) => {
-      const file = id.startsWith("tailwindcss")
-        ? require.resolve(id.endsWith(".css") ? id : `${id}/index.css`)
-        : path.resolve(base, id);
-      return { path: file, base: path.dirname(file), content: readFileSync(file, "utf8") };
-    },
-  });
-  const output = compiler.build(classes);
-  // Tailwind writes `hover:bg-text/6` as `.hover\:bg-text\/6`; the regex has to match those backslashes.
-  const inCss = (name: string) => name.replace(/[^\w-]/g, (character) => `\\${character}`);
-  const inRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new Set(
-    classes.filter((name) => new RegExp(`\\.${inRegex(inCss(name))}(?![\\w-])`).test(output)),
-  );
-}
+const read = readStyle;
 
 /** The imports of a stylesheet that would bring Tailwind's default theme back. */
 function themeImports(source: string): string[] {

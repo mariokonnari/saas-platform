@@ -35,3 +35,31 @@
 @utility duration-slow {
   transition-duration: var(--duration-slow);
 }
+
+/* The width of the element that opened a popover. React Aria sets --trigger-width on the popover; a named
+   utility keeps the variable shorthand (min-w-(--trigger-width)) out of the components, where it is banned. */
+@utility min-w-trigger {
+  min-width: var(--trigger-width);
+}
+
+/* Enter and exit animations for floating layers. React Aria sets data-entering and data-exiting and waits
+   for an exit animation to end before it unmounts. The durations are tokens, so reduced motion zeroes them. */
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@utility animate-enter {
+  animation: fade-in var(--duration-base) var(--ease-standard);
+}
+
+@utility animate-exit {
+  animation: fade-out var(--duration-fast) var(--ease-standard) forwards;
+}
