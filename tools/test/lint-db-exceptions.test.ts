@@ -53,12 +53,13 @@ beforeAll(async () => {
 }, 60_000);
 
 describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
-  it("has the four registered modules", () => {
+  it("has the five registered modules", () => {
     expect(exceptions.map((e) => e.file).sort()).toEqual([
       "packages/db/src/jobs/enqueue.ts",
       "packages/db/src/jobs/install.ts",
       "packages/db/src/migrate.ts",
       "packages/db/src/roles/bootstrap.ts",
+      "packages/db/src/schema/tables.ts",
     ]);
   });
 
@@ -83,7 +84,7 @@ describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
     }
   });
 
-  it.each([13, 14, 15, 16, 17, 18, 19, 20])("the register has a row #%i", (row) => {
+  it.each([13, 14, 15, 16, 17, 18, 19, 20, 21, 22])("the register has a row #%i", (row) => {
     expect(register.has(row), `row ${row}`).toBe(true);
   });
 
@@ -94,6 +95,21 @@ describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
       expect(text, `${file}: row #${row} names the file`).toContain(file);
     }
     expect(new Set(exceptions.map((e) => e.register)).size).toBe(exceptions.length);
+  });
+
+  // A block for a file that does not exist grants an exception in advance (note N75). A row that is still
+  // Proposed therefore has no block, and a row with a block is Registered.
+  it("a register row that is still Proposed has no block, and every block's row is Registered", () => {
+    for (const { file, register: row } of exceptions) {
+      expect(register.get(row), `${file}: row #${row}`).toMatch(/\|\s*Registered\s*\|\s*$/);
+    }
+    const blocked = new Set(exceptions.map((e) => e.register));
+    for (const [row, text] of register) {
+      if (row < 13 || !/\|\s*Proposed\s*\|\s*$/.test(text)) continue;
+      expect(blocked.has(row), `row #${row} is Proposed but has a scoped block`).toBe(false);
+    }
+    // The rows the data foundation still has to build are Proposed today (16, 17 and 22).
+    for (const row of [16, 17, 22]) expect(register.get(row), `row #${row}`).toMatch(/Proposed/);
   });
 
   it("row #18 records the createJobs gap that the surface test and the lint rule point at", () => {
@@ -110,6 +126,7 @@ describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
     "packages/db/src/jobs/install.ts",
     "packages/db/src/jobs/enqueue.ts",
     "packages/db/src/roles/bootstrap.ts",
+    "packages/db/src/schema/tables.ts",
   ])(
     "%s trips exactly the rules its exception lifts",
     async (file) => {
@@ -135,6 +152,21 @@ describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
         const [result] = await eslint.lintFiles([path.join(repoRoot, file)]);
         expect(result!.messages, file).toEqual([]);
       }
+    },
+    ESLINT_TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "an unregistered sibling of the schema file gets no exception either",
+    async () => {
+      const [result] = await eslint.lintText(
+        'import { sql } from "drizzle-orm";\nexport const a = sql;\n',
+        {
+          filePath: path.join(repoRoot, "packages", "db", "src", "schema", "second-table-file.ts"),
+        },
+      );
+      const tags = result!.messages.map((m) => /\[([\w:-]+)\]/.exec(m.message)?.[1]);
+      expect(tags).toEqual(["boundary:raw-sql"]);
     },
     ESLINT_TEST_TIMEOUT_MS,
   );

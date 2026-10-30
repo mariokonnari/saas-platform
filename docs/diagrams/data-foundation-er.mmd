@@ -1,0 +1,38 @@
+erDiagram
+    %% Data foundation, sub-step 3: the four tables as built (decision notes N126 to N128).
+    %% Source of the diagram embedded in docs/project-brief.md. Keep the two in sync.
+    %% users is global, organizations is the tenant root, memberships and projects are tenant-owned.
+    %% Every foreign key is ON DELETE RESTRICT. All timestamps are timestamptz DEFAULT now().
+    USERS ||--o{ MEMBERSHIPS : "joins organizations via"
+    ORGANIZATIONS ||--o{ MEMBERSHIPS : "has members via"
+    ORGANIZATIONS ||--o{ PROJECTS : "owns"
+    USERS ||--o{ PROJECTS : "created_by_user_id"
+
+    USERS {
+        uuid id PK "gen_random_uuid()"
+        text email "NOT NULL, UNIQUE INDEX on lower(email), CHECK no whitespace or control character, 3 to 254 chars"
+        text name "NOT NULL, CHECK not blank, at most 200 chars"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    ORGANIZATIONS {
+        uuid id PK "gen_random_uuid()"
+        text name "NOT NULL, CHECK not blank, at most 200 chars, not unique"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    MEMBERSHIPS {
+        uuid id PK "gen_random_uuid()"
+        uuid organization_id FK "NOT NULL"
+        uuid user_id FK "NOT NULL, UNIQUE (organization_id, user_id)"
+        text role "NOT NULL, CHECK owner, admin, member or viewer (ROLES)"
+        timestamptz created_at
+    }
+    PROJECTS {
+        uuid id PK "gen_random_uuid(), also UNIQUE (organization_id, id)"
+        uuid organization_id FK "NOT NULL, immutable for the runtime role"
+        text name "NOT NULL, UNIQUE (organization_id, name), CHECK not blank, at most 200 chars"
+        uuid created_by_user_id FK "NOT NULL, immutable for the runtime role"
+        timestamptz created_at "immutable for the runtime role"
+        timestamptz updated_at
+    }

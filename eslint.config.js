@@ -486,10 +486,10 @@ const designBlocks = [
 /**
  * The files of packages/db/src that legitimately use something the in-package boundaries ban
  * (decision note N71). One block per file, naming the exact path (no glob), lifting only what the
- * file needs, and each carries its row in the exceptions register of the brief. Rows #16 and #17
- * (the lock module and the email lookup and upsert) are Proposed: their blocks are added together
- * with their files, because a block for a file that does not exist is an exception granted in
- * advance. tools/test/lint-db-exceptions.test.ts checks every entry.
+ * file needs, and each carries its row in the exceptions register of the brief. Rows #16, #17 and
+ * #22 (the lock module, the email lookup and upsert, the database module) are Proposed: their blocks
+ * are added together with their files, because a block for a file that does not exist is an exception
+ * granted in advance. tools/test/lint-db-exceptions.test.ts checks every entry.
  * @type {{ file: string, lifts: string[], register: number, reason: string }[]}
  */
 export const DB_EXCEPTIONS = [
@@ -520,6 +520,13 @@ export const DB_EXCEPTIONS = [
     register: 19,
     reason:
       "bootstrapRoles creates the three database roles and sets the database- and schema-level access: CREATE ROLE, GRANT and REVOKE are SQL text, run as the admin on its own client.",
+  },
+  {
+    file: "packages/db/src/schema/tables.ts",
+    lifts: [RAW_SQL.tag],
+    register: 21,
+    reason:
+      "The schema describes the CHECK constraints and the lower(email) unique index with the sql tag, which the query builder cannot express; the file defines tables and runs no query.",
   },
 ];
 

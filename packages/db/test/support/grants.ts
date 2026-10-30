@@ -84,6 +84,25 @@ export async function snapshotGrants(client: pg.Client): Promise<string[]> {
     );
   }
 
+  // Column-level privileges (data foundation sub-step 3): a column that carries its own ACL, as `projects.name`
+  // does for UPDATE. Without these lines the manifest could not see the guard that keeps organization_id and
+  // created_by_user_id immutable for the runtime role, so widening it would pass the comparison.
+  const columns = await client.query<AclRow & { schema: string; table: string; name: string }>(
+    `SELECT n.nspname AS schema, c.relname AS "table", a.attname AS name, pg_get_userbyid(c.relowner) AS owner,
+            ${aclJson("a.attacl", "'c'::\"char\"", "c.relowner")} AS acl
+       FROM pg_attribute a
+       JOIN pg_class c ON c.oid = a.attrelid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE ${SYSTEM_SCHEMAS} AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped
+        AND a.attacl IS NOT NULL`,
+  );
+  for (const row of columns.rows) {
+    const table = row.table.replace(/_\d{8}$/, "_YYYYMMDD");
+    lines.push(
+      `column ${row.schema}.${table}.${row.name} owner=${row.owner} grants: ${ACL(row.owner, row.acl)}`,
+    );
+  }
+
   const functions = await client.query<AclRow & { schema: string; name: string; args: string }>(
     `SELECT n.nspname AS schema, p.proname AS name, pg_get_function_identity_arguments(p.oid) AS args,
             pg_get_userbyid(p.proowner) AS owner,
@@ -103,7 +122,8 @@ export async function snapshotGrants(client: pg.Client): Promise<string[]> {
 
 const HEADER = `# The grants manifest of packages/db (step c2, note N81 decision D2): every schema, table, sequence and
 # function outside the system schemas of the migrated database, with its owner and the privileges that
-# anyone but the owner holds. The owner's own privileges (all of them) are not listed.
+# anyone but the owner holds, and every column that carries a privilege of its own (a \`column\` line: the
+# immutable-column guard of projects, data foundation note N128). The owner's own privileges are not listed.
 # It is compared with the catalog of a freshly migrated clone by test/grants-manifest.test.ts, in both
 # directions. A migration that adds or changes an object changes this file in the same commit: review the
 # lines, they ARE the access review. Regenerate with GRANTS_MANIFEST_WRITE=1 (the test then fails once, on

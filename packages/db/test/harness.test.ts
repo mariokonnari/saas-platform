@@ -30,7 +30,7 @@ import {
   trackClones,
   type CloneDatabase,
 } from "./support/harness.js";
-import { packageRoot } from "./support/kit.js";
+import { packageRoot, realJournalLength } from "./support/kit.js";
 
 // Step c2, sub-step 2: the test database harness of ADR 0008, tested through itself. The template was built
 // by the real `ops migrate` in the global setup of this run (test/support/global-setup.ts) and arrives
@@ -91,13 +91,13 @@ describe("the template is built by the real migrate command (ADR 0008 rule 6)", 
     expect(row.datallowconn).toBe(false);
   });
 
-  it("a clone carries what `ops migrate` built: the baseline migration, the pg-boss schema, and the migration role as owner", async () => {
+  it("a clone carries what `ops migrate` built: every migration of the journal, the pg-boss schema, and the migration role as owner", async () => {
     const clone = await clones.create();
     await as(clone, "migration", async (client) => {
       expect(
         (await client.query("SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations")).rows[0]
           .n,
-      ).toBe(1);
+      ).toBe(realJournalLength());
       expect((await client.query("SELECT version FROM pgboss.version")).rows).toHaveLength(1);
       const tables = (
         await client.query(

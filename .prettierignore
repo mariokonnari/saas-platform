@@ -15,4 +15,6 @@ tools/guard-fixtures
 tools/.tmp-guard
 
 # Written by drizzle-kit generate (SQL, snapshots and the journal) and reviewed as SQL; do not reformat.
+# The real migrations folder joined the spike's in the data foundation (its snapshots now hold arrays).
 packages/db/spike/drizzle
+packages/db/drizzle

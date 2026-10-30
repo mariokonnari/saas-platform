@@ -41,4 +41,23 @@ describe("every workspace is covered by the root test script", () => {
       `${dir}/vitest.config.ts`,
     ).toBe(true);
   });
+
+  // Note N20, turned off in the data foundation: a workspace with no test must fail, not pass vacuously.
+  it.each(workspaceDirs())("%s has at least one test file under src or test", (dir) => {
+    const tests = ["src", "test"].flatMap((folder) => {
+      const root = path.join(repoRoot, dir, folder);
+      if (!existsSync(root)) return [];
+      return readdirSync(root, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile() && /\.test\.tsx?$/.test(entry.name))
+        .map((entry) => entry.name);
+    });
+    expect(tests.length, `${dir} has no test file`).toBeGreaterThan(0);
+  });
+
+  it("the shared Vitest configuration does not pass a run that found no tests", async () => {
+    const { workspaceVitestConfig } = (await import(path.join(repoRoot, "vitest.base.ts"))) as {
+      workspaceVitestConfig: (name: string) => { test?: { passWithNoTests?: boolean } };
+    };
+    expect(workspaceVitestConfig("any").test?.passWithNoTests).toBe(false);
+  });
 });

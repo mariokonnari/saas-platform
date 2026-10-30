@@ -110,6 +110,32 @@ describe("the manifest says what we intend (checked on the file, not on the data
     }
   });
 
+  it("the four tables: exactly the grants of migration 0002, and no UPDATE on a whole table anywhere in public", () => {
+    expect(lineFor("table public.users")).toContain(`grants: ${ROLE_NAMES.runtime}=INSERT,SELECT`);
+    expect(lineFor("table public.organizations")).toContain(`grants: ${ROLE_NAMES.runtime}=SELECT`);
+    expect(lineFor("table public.memberships")).toContain(`grants: ${ROLE_NAMES.runtime}=SELECT`);
+    expect(lineFor("table public.projects")).toContain(
+      `grants: ${ROLE_NAMES.runtime}=DELETE,INSERT,SELECT`,
+    );
+    for (const line of lines().filter((l) => l.startsWith("table public."))) {
+      expect(line, line).not.toMatch(/UPDATE|TRUNCATE|TRIGGER|REFERENCES/);
+    }
+  });
+
+  it("the immutable-column guard: UPDATE on projects only on name and updated_at, and no other column carries a privilege", () => {
+    const columns = lines().filter((l) => l.startsWith("column "));
+    expect(columns.map((l) => l.split(" owner=")[0])).toEqual([
+      "column public.projects.name",
+      "column public.projects.updated_at",
+    ]);
+    for (const line of columns)
+      expect(line, line).toContain(`grants: ${ROLE_NAMES.runtime}=UPDATE`);
+    // The columns that must never change for the runtime role are absent from the list.
+    for (const immutable of ["id", "organization_id", "created_by_user_id", "created_at"]) {
+      expect(manifestText(), immutable).not.toContain(`column public.projects.${immutable} `);
+    }
+  });
+
   it("the erasure role appears nowhere: it holds no privilege on any object yet (its table arrives with ADR 0010)", () => {
     expect(manifestText()).not.toContain(ROLE_NAMES.erasure);
   });
@@ -140,7 +166,7 @@ describe("controls: each kind of difference is seen", SLOW, () => {
       const folder = path.join(scratch.dir, "drizzle");
       cpSync(path.join(path.dirname(MANIFEST_PATH), "drizzle"), folder, { recursive: true });
       writeFileSync(
-        path.join(folder, "0001_scratch_no_grant.sql"),
+        path.join(folder, "0099_scratch_no_grant.sql"),
         "CREATE TABLE scratch_no_grant (id int PRIMARY KEY, note text);\n",
       );
       const journalPath = path.join(folder, "meta", "_journal.json");
@@ -158,7 +184,7 @@ describe("controls: each kind of difference is seen", SLOW, () => {
         idx: last.idx + 1,
         version: last.version,
         when: last.when + 1000,
-        tag: "0001_scratch_no_grant",
+        tag: "0099_scratch_no_grant",
         breakpoints: true,
       });
       writeFileSync(journalPath, JSON.stringify(journal, null, 2));
@@ -247,3 +273,155 @@ describe("controls: each kind of difference is seen", SLOW, () => {
     expect(isClean(compareGrants(manifestText(), await snapshotOf(clone)))).toBe(true);
   });
 });
+
+// Data foundation sub-step 3 (landing row "strengthen the two thinly covered comparison mutations", accepted by
+// the owner on 2026-10-26). Before the first real tables, "in the manifest, not in the database" was seen by one
+// test and "differs" by one test, so a change to either test could leave a direction unchecked. Each direction
+// now has at least two tests that use REAL tables with real grants, one that edits the database and one that
+// edits a copy of the manifest, and the mutation proofs show each ignored direction is caught by at least two.
+describe(
+  "on the real tables, every direction of the comparison is seen at least twice",
+  SLOW,
+  () => {
+    const lineOf = (key: string): string => {
+      const line = lineFor(key);
+      if (line === undefined) throw new Error(`no manifest line for ${key}`);
+      return line;
+    };
+    /** The manifest text without the lines that start with `key`, and with `extra` lines added. */
+    const edited = (options: { drop?: string[]; add?: string[]; replace?: [string, string][] }) => {
+      let lines = manifestText().split("\n");
+      for (const key of options.drop ?? []) {
+        expect(
+          lines.some((l) => l.startsWith(`${key} owner=`)),
+          `drop ${key}`,
+        ).toBe(true);
+        lines = lines.filter((l) => !l.startsWith(`${key} owner=`));
+      }
+      for (const [from, to] of options.replace ?? []) {
+        expect(lines.includes(from), `replace ${from}`).toBe(true);
+        lines = lines.map((l) => (l === from ? to : l));
+      }
+      return [...lines, ...(options.add ?? [])].join("\n");
+    };
+    const actualOf = async () => snapshotOf(await clones.create());
+
+    describe("in the database, not in the manifest (an object whose access nobody reviewed)", () => {
+      it("a real table's line removed from a copy of the manifest", async () => {
+        const diff = compareGrants(edited({ drop: ["table public.projects"] }), await actualOf());
+        expect(diff.notInManifest).toEqual([lineOf("table public.projects")]);
+        expect(diff.notInDatabase).toEqual([]);
+        expect(diff.differs).toEqual([]);
+      });
+
+      it("a real column-privilege line removed from a copy of the manifest", async () => {
+        const diff = compareGrants(
+          edited({ drop: ["column public.projects.name"] }),
+          await actualOf(),
+        );
+        expect(diff.notInManifest).toEqual([lineOf("column public.projects.name")]);
+        expect(diff.notInDatabase).toEqual([]);
+        expect(diff.differs).toEqual([]);
+      });
+
+      it("a column privilege granted by hand on a column the guard must keep immutable", async () => {
+        const clone = await clones.create();
+        await asMigration(clone, (c) =>
+          c.query(`GRANT UPDATE ("organization_id") ON public.projects TO ${ROLE_NAMES.runtime}`),
+        );
+        const diff = compareGrants(manifestText(), await snapshotOf(clone));
+        expect(diff.notInManifest).toEqual([
+          `column public.projects.organization_id owner=${ROLE_NAMES.migration} grants: ${ROLE_NAMES.runtime}=UPDATE`,
+        ]);
+        expect(diff.notInDatabase).toEqual([]);
+      });
+    });
+
+    describe("in the manifest, not in the database (a manifest that drifted from the migrations)", () => {
+      it("a line for a table that does not exist, added to a copy of the manifest", async () => {
+        const ghost = `table public.ghost_table owner=${ROLE_NAMES.migration} grants: ${ROLE_NAMES.runtime}=SELECT`;
+        const diff = compareGrants(edited({ add: [ghost] }), await actualOf());
+        expect(diff.notInDatabase).toEqual([ghost]);
+        expect(diff.notInManifest).toEqual([]);
+        expect(diff.differs).toEqual([]);
+      });
+
+      it("a real table dropped from the clone", async () => {
+        const clone = await clones.create();
+        await asMigration(clone, (c) => c.query("DROP TABLE public.projects"));
+        const diff = compareGrants(manifestText(), await snapshotOf(clone));
+        // The table's line and the two column lines that belonged to it.
+        expect(diff.notInDatabase.map((l) => l.split(" owner=")[0]).sort()).toEqual([
+          "column public.projects.name",
+          "column public.projects.updated_at",
+          "table public.projects",
+        ]);
+        expect(diff.notInManifest).toEqual([]);
+      });
+
+      it("the column privilege revoked from the clone", async () => {
+        const clone = await clones.create();
+        await asMigration(clone, (c) =>
+          c.query(`REVOKE UPDATE ("name") ON public.projects FROM ${ROLE_NAMES.runtime}`),
+        );
+        const diff = compareGrants(manifestText(), await snapshotOf(clone));
+        expect(diff.notInDatabase).toEqual([lineOf("column public.projects.name")]);
+        expect(diff.notInManifest).toEqual([]);
+        expect(diff.differs).toEqual([]);
+      });
+    });
+
+    describe("in both, with different privileges (a grant widened or narrowed)", () => {
+      it("a real table widened in the clone: DELETE on users", async () => {
+        const clone = await clones.create();
+        await asMigration(clone, (c) =>
+          c.query(`GRANT DELETE ON public.users TO ${ROLE_NAMES.runtime}`),
+        );
+        const diff = compareGrants(manifestText(), await snapshotOf(clone));
+        expect(diff.differs).toEqual([
+          {
+            manifest: lineOf("table public.users"),
+            database: `table public.users owner=${ROLE_NAMES.migration} grants: ${ROLE_NAMES.runtime}=DELETE,INSERT,SELECT`,
+          },
+        ]);
+        expect(diff.notInManifest).toEqual([]);
+        expect(diff.notInDatabase).toEqual([]);
+      });
+
+      it("a real table narrowed in the clone: DELETE taken from projects", async () => {
+        const clone = await clones.create();
+        await asMigration(clone, (c) =>
+          c.query(`REVOKE DELETE ON public.projects FROM ${ROLE_NAMES.runtime}`),
+        );
+        const diff = compareGrants(manifestText(), await snapshotOf(clone));
+        expect(diff.differs.map((d) => d.database)).toEqual([
+          `table public.projects owner=${ROLE_NAMES.migration} grants: ${ROLE_NAMES.runtime}=INSERT,SELECT`,
+        ]);
+        expect(diff.notInManifest).toEqual([]);
+        expect(diff.notInDatabase).toEqual([]);
+      });
+
+      it("a column privilege widened in the clone: INSERT added next to UPDATE on projects.name", async () => {
+        const clone = await clones.create();
+        await asMigration(clone, (c) =>
+          c.query(`GRANT INSERT ("name") ON public.projects TO ${ROLE_NAMES.runtime}`),
+        );
+        const diff = compareGrants(manifestText(), await snapshotOf(clone));
+        expect(diff.differs.map((d) => d.database)).toEqual([
+          `column public.projects.name owner=${ROLE_NAMES.migration} grants: ${ROLE_NAMES.runtime}=INSERT,UPDATE`,
+        ]);
+      });
+
+      it("a stale line in a copy of the manifest: users listed without INSERT", async () => {
+        const stale = lineOf("table public.users").replace("INSERT,SELECT", "SELECT");
+        const diff = compareGrants(
+          edited({ replace: [[lineOf("table public.users"), stale]] }),
+          await actualOf(),
+        );
+        expect(diff.differs).toEqual([{ manifest: stale, database: lineOf("table public.users") }]);
+        expect(diff.notInManifest).toEqual([]);
+        expect(diff.notInDatabase).toEqual([]);
+      });
+    });
+  },
+);
