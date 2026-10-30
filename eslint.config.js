@@ -4,6 +4,7 @@ import { defineConfig } from "eslint/config";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import tseslint from "typescript-eslint";
+import relativeWorkspace from "./eslint-rules/relative-workspace.js";
 
 // ---------------------------------------------------------------------------------------------
 // Boundary rules (ADR 0001 rule 7, ADR 0007 rule 1 and its apps/ops amendment) and the
@@ -21,17 +22,14 @@ import tseslint from "typescript-eslint";
 //   `require`, `vi.importActual("pg")`, a path alias in a tsconfig or `package.json#imports`:
 //   syntax cannot see them. Second guard: pnpm's strict resolution, because apps do not list the
 //   driver as a dependency (assumption 18; proven once the driver is installed, in the spike).
-// - A relative path that reaches into another workspace in a shape the patterns below do not match,
-//   for example a sibling folder (`../ops/src/x.js`): text cannot tell it from a legitimate folder.
-//   Second guard: `tsc -b`, but only for a workspace the importing project does NOT reference
-//   (`rootDir: "src"` plus an explicit file list gives TS6059 and TS6307; shown for apps/api to
-//   apps/ops and apps/worker to tools, in both shapes).
-// - Only partly guarded: a relative path into a workspace the project DOES reference. TypeScript
-//   accepts it as part of the referenced project, so it bypasses the package's `exports`. Since the
-//   raw-SQL sub-step, `boundary:db-deep` bans it for packages/db only (and `@saas/db/<subpath>` for
-//   everyone). Every other workspace pair (api to packages/shared, a sibling folder) is still open.
-//   Decided: a general "no relative import across workspaces" rule is built, with fixtures, in the
-//   first sub-step of the data foundation, before any data-layer code, and it replaces that slice.
+// - A relative path into another workspace is banned by `boundary:relative-workspace` (note N18, built in
+//   the data foundation): see eslint-rules/relative-workspace.js. It resolves the specifier against the
+//   importing file and fails when the target is in a different workspace (apps/<x>, packages/<x>, tools),
+//   whatever the shape, including a sibling folder (`../ops/src/x.js`). Files of the repository root stay
+//   legal. TypeScript accepts such a path for a workspace the project references, so `tsc -b` was never a
+//   guard for those; for a workspace it does not reference it still is (TS6059 and TS6307). What syntax
+//   cannot see (a computed specifier, `new URL(..., import.meta.url)`) keeps the second guards: pnpm's
+//   strict resolution for the driver (assumption 18).
 // - `// eslint-disable` comments: `noInlineConfig` below makes them inert and ESLint warns about
 //   each one, and `--max-warnings 0` turns the warning into a failure.
 //
@@ -41,7 +39,8 @@ import tseslint from "typescript-eslint";
 // tools/test/design-css.test.ts covers the stylesheets.
 //
 // Raw SQL and the public surface of @saas/db (decision note N71):
-// - `boundary:db-deep`: only the public entry of @saas/db may be imported, never a subpath.
+// - `boundary:db-deep`: only the public entry of @saas/db may be imported, never a subpath. Its relative-path
+//   branch was replaced by `boundary:relative-workspace` (data foundation, note N18).
 // - `boundary:db-createjobs`: `createJobs` is banned by name in api, worker and ops until
 //   exceptions-register row #18 is closed (it returns a PgBoss, whose `getDb().executeSql` runs raw SQL).
 // - Inside packages/db/src: `boundary:raw-sql` (`sql` from drizzle-orm, `new SQL()`), `boundary:connection`
@@ -105,11 +104,8 @@ const TOOLS = {
 const DB_DEEP = {
   tag: "boundary:db-deep",
   message:
-    "Import @saas/db only through its public entry, never a subpath or a relative path into packages/db (ADR 0001 rule 7, ADR 0007 rule 1). A deep import bypasses the package's `exports`.",
-  regex:
-    `^@saas${SEP}db${SEP}` +
-    `|(?:^|${SEP})node_modules${SEP}@saas${SEP}db${SEP}` +
-    `|${REACH}packages${SEP}db(?:${SEP}|$)`,
+    "Import @saas/db only through its public entry, never a subpath or a path into its node_modules folder (ADR 0001 rule 7, ADR 0007 rule 1). A deep import bypasses the package's `exports`. A relative path into packages/db is banned by boundary:relative-workspace.",
+  regex: `^@saas${SEP}db${SEP}` + `|(?:^|${SEP})node_modules${SEP}@saas${SEP}db${SEP}`,
 };
 
 /** @type {Boundary} */
@@ -561,6 +557,14 @@ export default defineConfig([
     linterOptions: { noInlineConfig: true, reportUnusedDisableDirectives: "error" },
   },
   ...boundaryBlocks,
+  // Every code file: no relative import into another workspace (note N18). A separate rule from the
+  // profiles' no-restricted-* options, so no profile block replaces it.
+  {
+    name: "boundaries/relative-workspace",
+    files: CODE_FILES,
+    plugins: { workspace: relativeWorkspace },
+    rules: { "workspace/no-cross-workspace-relative-import": "error" },
+  },
   ...designBlocks,
   // Last, so that they replace the packages-db-src block for their one file (see boundaryRules).
   ...exceptionBlocks,

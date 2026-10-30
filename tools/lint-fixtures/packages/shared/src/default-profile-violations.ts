@@ -11,5 +11,6 @@ export const b = await import("drizzle-orm");
 import c from "@saas/ops";
 // expect: no-restricted-imports boundary:tools static
 import d from "@saas/tools";
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative
 // expect: no-restricted-imports boundary:tools relative
 import e from "../../../tools/src/index.js";

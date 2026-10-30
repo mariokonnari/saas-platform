@@ -7,5 +7,6 @@
 import a from "@saas/ops";
 // expect: no-restricted-syntax boundary:ops dynamic
 export const b = await import("@saas/ops");
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative
 // expect: no-restricted-imports boundary:ops relative
 import c from "../../../apps/ops/src/index.js";

@@ -7,5 +7,6 @@
 import a from "@saas/ops";
 // expect: no-restricted-imports boundary:tools static
 import b from "@saas/tools";
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative
 // expect: no-restricted-syntax boundary:ops dynamic
 export const c = await import("../../../apps/ops/src/index.js");

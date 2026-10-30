@@ -25,13 +25,18 @@ export const h = require("@saas/ops");
 import i = require("@saas/ops");
 // expect: no-restricted-syntax boundary:ops import-type
 export type J = import("@saas/ops").K;
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative
 // expect: no-restricted-imports boundary:ops relative
 import l from "../../../apps/ops/src/index.js";
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative-dynamic
 // expect: no-restricted-syntax boundary:ops relative-dynamic
 export const m = await import("../../../apps/ops/src/index.js");
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative-require
 // expect: no-restricted-syntax boundary:ops relative-require
 export const n = require("../../../apps/ops/src/index.js");
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative-reexport
 // expect: no-restricted-imports boundary:ops relative-reexport
 export * from "../../../apps/ops/src/index.js";
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative-import-type
 // expect: no-restricted-syntax boundary:ops relative-import-type
 export type O = import("../../../apps/ops/src/index.js").P;

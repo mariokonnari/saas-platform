@@ -1,0 +1,21 @@
+flowchart TD
+    %% Data foundation, sub-step 1: how boundary:relative-workspace decides (decision note N121).
+    %% Source of the diagram embedded in docs/project-brief.md. Keep the two in sync.
+    spec["An import specifier in a code file:<br/>static, type-only, export-from, import(), require(),<br/>import x = require(), import('x').Type"]
+    spec --> rel{"Relative?<br/>starts with ./ or ../, or is . or ..<br/>(either kind of slash)"}
+    rel -->|"no, a package name"| name["Not this rule's business:<br/>boundary:driver, db-deep and the others read names"]
+    rel -->|"yes"| resolve["Resolve it against the importing file:<br/>repository-relative path, backslashes to slashes, normalised"]
+    resolve --> out{"Does it leave<br/>the repository?"}
+    out -->|"yes"| bad["boundary:relative-workspace fails the lint"]
+    out -->|"no"| ws{"Which workspace holds the target?<br/>apps/x, packages/x or tools<br/>(a whole segment, case-insensitive)"}
+    ws -->|"none: a root file or folder"| ok1["Allowed. Every vitest.config.ts imports<br/>the root vitest.base.ts this way"]
+    ws -->|"the importer's own"| ok2["Allowed"]
+    ws -->|"another workspace"| bad
+    gap["Not seen by syntax: a computed specifier, new URL(), createRequire,<br/>vi.importActual, path aliases. Second guards: pnpm strict resolution, tsc -b"]
+
+    classDef caught fill:#d1fae5,stroke:#047857,color:#1f2937
+    classDef fail fill:#fecaca,stroke:#b91c1c,color:#1f2937
+    classDef second fill:#fde68a,stroke:#b45309,color:#1f2937
+    class ok1,ok2,name caught
+    class bad fail
+    class gap second
