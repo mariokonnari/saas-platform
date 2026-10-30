@@ -1,0 +1,25 @@
+flowchart TD
+    tokens["tokens.css<br/>primitives and the seven tokens"]
+    derived["derived-states.json<br/>the six allowed tints"]
+    pairs["pairs.ts<br/>every pair, classified"]
+    classes["Classes in TSX under apps/web/src"]
+    styles["CSS and HTML of apps/web"]
+
+    tokens --> contrast["Contrast test<br/>each pair meets its class"]
+    derived --> contrast
+    pairs --> contrast
+    tokens --> scales["Scales test<br/>4px grid, weights, reduced motion"]
+    tokens --> palette["Palette test<br/>Tailwind compiles the real entry:<br/>default palette and scales make no class"]
+    derived --> lint["ESLint design rules<br/>colour literals, arbitrary values,<br/>default palette, token roles, opacity, inline style"]
+    classes --> lint
+    styles --> scanner["CSS scanner<br/>no colour outside tokens.css"]
+
+    contrast --> ci["CI: check and guard jobs"]
+    scales --> ci
+    palette --> ci
+    lint --> ci
+    scanner --> ci
+
+    fixtures["Violating fixtures and mutations of the real files<br/>prove each guard can fail"] -.-> lint
+    fixtures -.-> scanner
+    fixtures -.-> contrast

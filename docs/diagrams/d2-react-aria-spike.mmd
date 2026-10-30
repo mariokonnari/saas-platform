@@ -1,0 +1,26 @@
+flowchart TD
+    crit["Criteria committed first<br/>(own commit, before any spike code)"]
+    crit --> five["Dialog, Select, Menu, Tooltip, Tabs<br/>our wrapper over React Aria"]
+    crit --> toastQ["Toast<br/>live region must exist before the toast"]
+    crit --> state["Styling by state<br/>Tailwind native data-attribute variants"]
+
+    five --> run["Same criteria run against<br/>our wrapper and a naive hand-rolled version"]
+    run --> pass["Wrapper passes every criterion<br/>(one deviation: aria-haspopup is true, ARIA's synonym of menu)"]
+    run --> ctrl["Naive version fails exactly the listed criteria<br/>(the negative control)"]
+    pass --> mut["Mutations of the real wrapper files<br/>each turns a test red, then restored"]
+    pass --> go5["GO for the five"]
+
+    toastQ --> lib["Library toast, UNSTABLE_ exports<br/>probed with the same criteria"]
+    lib --> fail["Fails: landmark and live region mount<br/>together with the first toast"]
+    fail --> own["Rule applied: build our own toast<br/>always-mounted region, live region, F6, timer pause"]
+    own --> goT["GO for our own toast"]
+    fail -.-> ban["Lint bans UNSTABLE_ in apps/web/src<br/>and React Aria outside components/"]
+
+    state --> native["Native data-selected:, data-hovered:, ... style every state<br/>no brackets, no plugin"]
+    native --> noplugin["tailwindcss-react-aria-components<br/>not installed"]
+
+    go5 --> page["The same wrappers on /design (d4a)<br/>the spike page was deleted; /design's exclusion proof covers the mechanism"]
+    goT --> page
+    noplugin --> page
+
+    jsdom["jsdom cannot show: layout, contrast, hover timing,<br/>animations, screen readers"] -.-> page

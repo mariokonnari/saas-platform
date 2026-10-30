@@ -1,0 +1,51 @@
+flowchart TD
+    tar["@fontsource-variable/inter 5.3.0<br/>tarball fetched once, sha512 checked,<br/>not a dependency"]
+    tar --> files["Three woff2 files + OFL.txt<br/>copied byte for byte into apps/web/src/fonts/"]
+    files --> prov["PROVENANCE.md<br/>version, integrity, sha256 of each file"]
+    files --> allow["fonts.allowlist.json<br/>sha256 of each file"]
+    files --> face["fonts.css: our own @font-face<br/>unicode-range, font-display: swap"]
+    face --> stack["Stack in tokens.css<br/>SF by name, then Inter Variable, then system-ui"]
+
+    face --> build["Production build<br/>Vite emits three hashed assets"]
+    build --> scan{"Font scan of the build output"}
+    allow --> scan
+    scan -->|"font file not on the allowlist"| fail1["Fail"]
+    scan -->|"anything named like an SF font,<br/>even if its hash is added"| fail2["Fail"]
+    scan -->|"font inlined as a data: URI"| fail3["Fail"]
+    scan -->|"an allowlisted font is missing"| fail4["Fail: the scan would prove nothing"]
+    scan -->|"none of these"| ok["Pass"]
+
+    ctrl["Controls: a real build with a stray SF-Pro.woff2,<br/>a modified Inter file, a renamed SF file"] -.-> scan
+
+    dev["Dev server: GET /design"] --> fallback["Vite's own HTML fallback<br/>/design is design.html<br/>no plugin (finding F-D1)"]
+    fallback --> html["design.html loads<br/>src/design-page/main.tsx"]
+    html --> page["DesignPage<br/>reads tokens.css and utilities.css as text"]
+    page --> fn["checkPairs: the contrast test's own function<br/>ratios, with Pass or Fail in words"]
+
+    prodbuild["vite build<br/>input is index.html only"] --> prodscan{"Scan of the build output<br/>design files, the marker, design-page"}
+    prodscan -->|"found"| failp["Fail"]
+    prodscan -->|"none"| okp["Pass"]
+    ctrlp["Control: design.html added to the input<br/>the scan must find it"] -.-> prodscan
+    preview["vite preview: GET /design"] --> app["Shows the app, not the page"]
+
+    iconfile["components/icon.tsx<br/>the only file that imports lucide-react<br/>closed set, stroke 1.5, hidden unless labelled"]
+    lintc{"Lint<br/>design:icon-import<br/>design:outline-none"}
+    comps["Button, Input, Card, Badge, Table<br/>plain elements, the seven tokens, closed props"]
+    iconfile --> comps
+    lintc --> comps
+    comps --> variants["States: hovered:, pressed:, actionable: variants<br/>match the real state and a data attribute"]
+    variants --> showcase["/design shows every component in every state<br/>with the attributes (the app never sets them)"]
+    comps --> rendered{"Rendered classes checked<br/>every colour pair classified<br/>a control edge is never a hairline"}
+    rendered -->|"unclassified pair"| failc["Fail"]
+    rendered -->|"all classified"| okc["Pass"]
+    ctrlc["Controls: muted on accent, a hairline button,<br/>an unclassified opacity, hover on a disabled button"] -.-> rendered
+
+    wrappers["components/: the React Aria wrappers and our toast<br/>reused as they are; AppDialog gains an optional confirm"]
+    wrappers --> arialive["/design: live samples<br/>keyboard and axe tested in every open state"]
+    wrappers --> arstatic["/design: static previews of hovered, pressed,<br/>focused, selected and disabled states<br/>same classes, the state attribute set by hand"]
+    wrappers --> scrimn["Dialog scrim: bg-text/10 drawn behind an alert dialog<br/>other opacities computed with the contrast function"]
+    scrimn --> decision{"Owner decides:<br/>a stronger derived state?"}
+    spikegone["spike.html deleted<br/>/design carries its manual checklist"] -.-> arialive
+    arialive --> rendered
+    arstatic --> rendered
+

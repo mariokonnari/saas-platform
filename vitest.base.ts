@@ -19,7 +19,9 @@ export function workspaceVitestConfig(
     test: {
       // Only source folders: compiled copies in dist/ must never be discovered as tests
       // (ADR 0008: unit tests sit next to the code, integration tests live under test/).
-      include: ["src/**/*.test.ts", "test/**/*.test.ts"],
+      include: ["src/**/*.test.{ts,tsx}", "test/**/*.test.{ts,tsx}"],
+      // The base stays node. A component test opts into jsdom with a `// @vitest-environment jsdom`
+      // docblock on its own file (decision note N97, which supersedes N20's "no jsdom for web").
       environment: "node",
       // A focused test (.only) fails the run everywhere, not only when the CI variable is set.
       ...(options.maxWorkers === undefined ? {} : { maxWorkers: options.maxWorkers }),

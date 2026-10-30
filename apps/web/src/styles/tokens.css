@@ -1,0 +1,98 @@
+/*
+ * The design tokens (ADR 0009, docs/design-principles.md). Two layers only: primitives, then the seven
+ * semantic tokens. There is no component-level layer.
+ *
+ * This is the one file where a raw colour may be written: the lint rules and the CSS scanner cover every
+ * other file. The contrast test (test/design/contrast.test.ts) reads the colours from this file, so a
+ * changed value is checked the next time the tests run.
+ */
+
+/* Layer 1, primitives. Plain variables, deliberately NOT in @theme: Tailwind makes no class from them. */
+:root {
+  --gray-0: #ffffff;
+  --gray-100: #e5e5ea;
+  --gray-500: #8a8a8e;
+  --gray-700: #636366;
+  --gray-900: #1d1d1f;
+  --blue-600: #0066cc;
+  --red-600: #c9141e;
+
+  --weight-heading: 600;
+
+  /* Motion. The reduced-motion block below sets every one of these to 0ms. */
+  --duration-fast: 100ms;
+  --duration-base: 150ms;
+  --duration-slow: 250ms;
+  --duration-spin: 800ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 0ms;
+    --duration-base: 0ms;
+    --duration-slow: 0ms;
+    --duration-spin: 0ms;
+  }
+}
+
+/*
+ * Layer 2, the semantic tokens and the scales, as Tailwind theme variables. `static` keeps every variable
+ * in the output even when no class uses it yet. The default Tailwind theme is never imported (see
+ * index.css), so these are the only values a class can name. `--color-*: initial` is a second guard: it
+ * clears any palette that a later import of the default theme would bring back.
+ */
+@theme static {
+  --color-*: initial;
+  --color-surface: var(--gray-0);
+  --color-text: var(--gray-900);
+  --color-muted: var(--gray-700);
+  --color-hairline: var(--gray-100);
+  --color-control-border: var(--gray-500);
+  --color-accent: var(--blue-600);
+  --color-danger: var(--red-600);
+
+  /* 4px base. The scale is closed: p-5 and p-7 produce nothing. Most gaps are multiples of 8px. */
+  --spacing-0: 0px;
+  --spacing-1: 4px;
+  --spacing-2: 8px;
+  --spacing-3: 12px;
+  --spacing-4: 16px;
+  --spacing-6: 24px;
+  --spacing-8: 32px;
+  --spacing-12: 48px;
+  --spacing-16: 64px;
+
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --radius-pill: 9999px;
+
+  --breakpoint-sm: 640px;
+  --breakpoint-md: 768px;
+  --breakpoint-lg: 1024px;
+
+  --container-page: 640px;
+
+  /* SF is named, never shipped (ADR 0009 rule 3). Inter Variable is self-hosted: see fonts.css. */
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter Variable", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --default-font-family: var(--font-sans);
+  --default-mono-font-family: var(--font-mono);
+
+  /* Text weights are 400 and 500. 600 exists only inside the heading utilities below. */
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+
+  --text-caption: 12px;
+  --text-caption--line-height: 16px;
+  --text-small: 13px;
+  --text-small--line-height: 20px;
+  --text-body: 15px;
+  --text-body--line-height: 24px;
+
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --default-transition-duration: var(--duration-base);
+  --default-transition-timing-function: var(--ease-standard);
+
+  --shadow-float: 0 1px 2px rgb(0 0 0 / 8%), 0 8px 24px rgb(0 0 0 / 12%);
+}

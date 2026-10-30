@@ -1,0 +1,106 @@
+/*
+ * Custom utilities built on the tokens. They sit in their own file, imported without a layer, because
+ * Tailwind does not allow @utility inside an imported layer. No colour is written here.
+ */
+
+/* The heading scale. These are the only places that can set weight 600. */
+@utility text-heading-sm {
+  font-size: 17px;
+  line-height: 24px;
+  font-weight: var(--weight-heading);
+}
+
+@utility text-heading {
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: var(--weight-heading);
+}
+
+@utility text-display {
+  font-size: 28px;
+  line-height: 36px;
+  font-weight: var(--weight-heading);
+  letter-spacing: -0.01em;
+}
+
+/* Durations come from the tokens, so the reduced-motion block above reaches every transition. */
+@utility duration-fast {
+  transition-duration: var(--duration-fast);
+}
+
+@utility duration-base {
+  transition-duration: var(--duration-base);
+}
+
+@utility duration-slow {
+  transition-duration: var(--duration-slow);
+}
+
+/* The width of the element that opened a popover. React Aria sets --trigger-width on the popover; a named
+   utility keeps the variable shorthand (min-w-(--trigger-width)) out of the components, where it is banned. */
+@utility min-w-trigger {
+  min-width: var(--trigger-width);
+}
+
+/* Enter and exit animations for floating layers. React Aria sets data-entering and data-exiting and waits
+   for an exit animation to end before it unmounts. The durations are tokens, so reduced motion zeroes them. */
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@utility animate-enter {
+  animation: fade-in var(--duration-base) var(--ease-standard);
+}
+
+@utility animate-exit {
+  animation: fade-out var(--duration-fast) var(--ease-standard) forwards;
+}
+
+/* The loading spinner: one turn per --duration-spin. Reduced motion sets that to 0ms, so the icon stands still. */
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@utility animate-spin {
+  animation: spin var(--duration-spin) linear infinite;
+}
+
+/*
+ * State variants for the plain components (Button, Input). React Aria marks a state with a data attribute
+ * (data-hovered, data-pressed) and our own elements use the pseudo-classes, so each of these matches both:
+ * the real state, and the attribute. The attribute is how the /design page shows a state without a pointer;
+ * the application never sets it. Hover applies only where a pointer can hover, so it does not stick on touch.
+ */
+@custom-variant hovered {
+  @media (hover: hover) {
+    &:hover {
+      @slot;
+    }
+  }
+  &[data-hovered] {
+    @slot;
+  }
+}
+
+@custom-variant pressed {
+  &:active {
+    @slot;
+  }
+  &[data-pressed] {
+    @slot;
+  }
+}
+
+/* A control that can be used right now: not natively disabled, and not busy. Hover and press styles apply
+   only to it, so a disabled or loading button does not react. */
+@custom-variant actionable (&:enabled:not([aria-busy="true"]));

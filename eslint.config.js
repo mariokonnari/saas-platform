@@ -1,6 +1,8 @@
 // @ts-check
 import js from "@eslint/js";
 import { defineConfig } from "eslint/config";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import tseslint from "typescript-eslint";
 
 // ---------------------------------------------------------------------------------------------
@@ -32,6 +34,11 @@ import tseslint from "typescript-eslint";
 //   first sub-step of the data foundation, before any data-layer code, and it replaces that slice.
 // - `// eslint-disable` comments: `noInlineConfig` below makes them inert and ESLint warns about
 //   each one, and `--max-warnings 0` turns the warning into a failure.
+//
+// The design rules (ADR 0009, assumptions 28 and 29) are in the "Design rules" section below. They read
+// string literals and the JSX `style` attribute under apps/web/src only. Core ESLint does not parse CSS
+// and cannot tell a class list from any other string; what it cannot see is listed there, and
+// tools/test/design-css.test.ts covers the stylesheets.
 //
 // Raw SQL and the public surface of @saas/db (decision note N71):
 // - `boundary:db-deep`: only the public entry of @saas/db may be imported, never a subpath.
@@ -186,9 +193,9 @@ function syntaxSelectors({ tag, message, regex, importNames, selectors = [] }) {
  * A rule's options are replaced, not merged, when two config blocks match one file. So every block
  * built here carries the complete list for the files it covers.
  * @param {Boundary[]} boundaries
- * @param {{ tests: boolean }} options
+ * @param {{ tests: boolean, extra?: { selector: string, message: string }[] }} options
  */
-function boundaryRules(boundaries, { tests }) {
+function boundaryRules(boundaries, { tests, extra = [] }) {
   return {
     "no-restricted-imports": [
       "error",
@@ -203,6 +210,7 @@ function boundaryRules(boundaries, { tests }) {
     "no-restricted-syntax": [
       "error",
       ...boundaries.flatMap(syntaxSelectors),
+      ...extra,
       ...(tests ? SKIP_SELECTORS : []),
     ],
   };
@@ -252,6 +260,232 @@ const boundaryBlocks = PROFILES.flatMap(({ name, scopes, boundaries }) => [
     rules: boundaryRules(boundaries, { tests: true }),
   },
 ]);
+
+// ---------------------------------------------------------------------------------------------
+// Design rules (ADR 0009 rules 1, 11 and 19; docs/design-principles.md). Under apps/web/src only, tests
+// excepted (they hold deliberate violations). The one file allowed to write a raw colour is
+// apps/web/src/styles/tokens.css, which is CSS and so outside ESLint: the stylesheets are scanned by
+// tools/src/design/css-colours.ts instead.
+//
+// Every rule reads string literals and template strings, because ESLint cannot tell which string is a
+// class list. They are tripwires, not a class-aware linter. What they cannot see:
+// - A class built at run time (`"bg-" + name`, or an interpolated part of a template string): not caught.
+//   The tokens make most such classes produce nothing (test/design/palette.test.ts).
+// - A string that only looks like a violation (prose containing `#abcdef`): flagged. There is no inline
+//   exception (decision note N26); reword the string.
+// - A class that Tailwind ignores because it names nothing (a typo, a removed palette class): not
+//   detected. A dead-class detector is a known gap (decision note N101).
+// ---------------------------------------------------------------------------------------------
+
+/** The seven semantic tokens (ADR 0009). tools/test/lint-design.test.ts checks this list against tokens.css. */
+export const SEMANTIC_TOKENS = [
+  "surface",
+  "text",
+  "muted",
+  "hairline",
+  "control-border",
+  "accent",
+  "danger",
+];
+
+/**
+ * The only colour-with-opacity classes allowed: a token at a percentage that the contrast test classifies.
+ * Read from apps/web/src/design/derived-states.json, the file the contrast test reads.
+ * @type {{ name: string, token: string, percent: number }[]}
+ */
+export const DERIVED_STATES = JSON.parse(
+  readFileSync(join(import.meta.dirname, "apps/web/src/design/derived-states.json"), "utf8"),
+);
+
+// prettier-ignore
+const CSS_COLOR_NAMES = [
+  "aliceblue", "antiquewhite", "aqua", "aquamarine", "azure", "beige", "bisque", "black",
+  "blanchedalmond", "blue", "blueviolet", "brown", "burlywood", "cadetblue", "chartreuse", "chocolate",
+  "coral", "cornflowerblue", "cornsilk", "crimson", "cyan", "darkblue", "darkcyan", "darkgoldenrod",
+  "darkgray", "darkgreen", "darkgrey", "darkkhaki", "darkmagenta", "darkolivegreen", "darkorange",
+  "darkorchid", "darkred", "darksalmon", "darkseagreen", "darkslateblue", "darkslategray",
+  "darkslategrey", "darkturquoise", "darkviolet", "deeppink", "deepskyblue", "dimgray", "dimgrey",
+  "dodgerblue", "firebrick", "floralwhite", "forestgreen", "fuchsia", "gainsboro", "ghostwhite", "gold",
+  "goldenrod", "gray", "green", "greenyellow", "grey", "honeydew", "hotpink", "indianred", "indigo",
+  "ivory", "khaki", "lavender", "lavenderblush", "lawngreen", "lemonchiffon", "lightblue", "lightcoral",
+  "lightcyan", "lightgoldenrodyellow", "lightgray", "lightgreen", "lightgrey", "lightpink",
+  "lightsalmon", "lightseagreen", "lightskyblue", "lightslategray", "lightslategrey", "lightsteelblue",
+  "lightyellow", "lime", "limegreen", "linen", "magenta", "maroon", "mediumaquamarine", "mediumblue",
+  "mediumorchid", "mediumpurple", "mediumseagreen", "mediumslateblue", "mediumspringgreen",
+  "mediumturquoise", "mediumvioletred", "midnightblue", "mintcream", "mistyrose", "moccasin",
+  "navajowhite", "navy", "oldlace", "olive", "olivedrab", "orange", "orangered", "orchid",
+  "palegoldenrod", "palegreen", "paleturquoise", "palevioletred", "papayawhip", "peachpuff", "peru",
+  "pink", "plum", "powderblue", "purple", "rebeccapurple", "red", "rosybrown", "royalblue",
+  "saddlebrown", "salmon", "sandybrown", "seagreen", "seashell", "sienna", "silver", "skyblue",
+  "slateblue", "slategray", "slategrey", "snow", "springgreen", "steelblue", "tan", "teal", "thistle",
+  "tomato", "turquoise", "violet", "wheat", "white", "whitesmoke", "yellow", "yellowgreen",
+];
+
+// A utility prefix that takes a colour: bg-, text-, border-, ring-, and so on.
+const COLOR_UTILITIES =
+  "bg|text|border|border-[xytrblse]|ring|ring-offset|outline|fill|stroke|from|via|to|divide|decoration|accent|caret|shadow|placeholder";
+const PALETTE_NAMES =
+  "slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose";
+// The regexes below go into esquery selectors, which cannot contain a slash: `\x2f` is one.
+const ALLOWED_OPACITY = DERIVED_STATES.map(
+  ({ token, percent }) => String.raw`${token}\x2f${percent}(?![\w.])`,
+).join("|");
+
+/** @typedef {{ tag: string, message: string, patterns: string[], flags?: string }} DesignRule */
+/** @type {DesignRule[]} */
+const DESIGN_RULES = [
+  {
+    tag: "design:color-literal",
+    message:
+      "No hard-coded colours (ADR 0009 rule 11): a hex value, rgb(), hsl() and the other colour functions, or a named colour. Every colour is one of the seven semantic tokens, used through a class such as text-muted. Raw colours exist only in apps/web/src/styles/tokens.css.",
+    patterns: [
+      String.raw`#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![0-9a-zA-Z_])`,
+      String.raw`(?<![\w-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark)\(`,
+      String.raw`^\s*(?:${CSS_COLOR_NAMES.join("|")})\s*$`,
+      String.raw`(?:color|background|border|fill|stroke|outline|shadow)[\w-]*\s*:[^;]*?(?<![\w-])(?:${CSS_COLOR_NAMES.join("|")})(?![\w-])`,
+    ],
+    flags: "i",
+  },
+  {
+    tag: "design:arbitrary-value",
+    message:
+      "No Tailwind arbitrary values (ADR 0009 rule 1): no bracket classes (w-[13px], data-[open]:, [&>*]:) and no variable shorthand (w-(--x)). Use a token class, a state variant such as data-selected:, or add a named utility to apps/web/src/styles/utilities.css.",
+    patterns: [
+      String.raw`(?:^|\s)(?:[^\s\[\]]*[-:]\[[^\]]+\]|\[(?:&|[\w-]+:)[^\]]*\])`,
+      // The start of one inside a template string, before an interpolation: `w-[${size}px]`.
+      String.raw`(?:^|\s)[^\s\[\]]*[-:]\[[^\]]*$`,
+      String.raw`(?:^|\s)[^\s()]*[-:]\(--[\w-]+\)`,
+    ],
+  },
+  {
+    tag: "design:default-palette",
+    message:
+      "No Tailwind default palette classes (ADR 0009 rule 1): bg-red-500, text-slate-700, text-white, bg-black and the like. The only colours are the seven semantic tokens.",
+    patterns: [
+      String.raw`(?<![\w-])(?:${COLOR_UTILITIES})-(?:${PALETTE_NAMES})-\d{2,3}(?![\w-])`,
+      String.raw`(?<![\w-])(?:${COLOR_UTILITIES})-(?:white|black)(?![\w-])`,
+    ],
+  },
+  {
+    tag: "design:token-role",
+    message:
+      "hairline and control-border have one job each (ADR 0009, the hairline tension): hairline is decorative and control-border marks a control's edge, so neither is a text colour.",
+    patterns: [String.raw`(?<![\w-])text-(?:hairline|control-border)(?![\w-])`],
+  },
+  {
+    tag: "design:outline-none",
+    message:
+      "Never remove the focus ring (design principles R13, ADR 0009 rule 7): outline-none, outline-0 and outline-hidden hide it. Every interactive element keeps the one global ring (a 2px accent outline), which survives Windows forced-colors mode.",
+    patterns: [String.raw`(?<![\w-])outline-(?:none|0|hidden)(?![\w-])`],
+  },
+  {
+    tag: "design:opacity",
+    message:
+      "A colour with an opacity must be one of the derived states in apps/web/src/design/derived-states.json (hover-tint, pressed-tint, selected-tint, accent-hover, danger-hover): the contrast test classifies exactly those. Any other mix of a token and an opacity is unchecked.",
+    patterns: [
+      String.raw`(?<![\w-])(?:${COLOR_UTILITIES})-(?!(?:${ALLOWED_OPACITY}))(?:${SEMANTIC_TOKENS.join("|")})\x2f`,
+    ],
+  },
+];
+
+/** @param {DesignRule} rule */
+function designSelectors({ tag, message, patterns, flags = "" }) {
+  const text = `[${tag}] ${message}`;
+  return patterns
+    .flatMap((pattern) => [
+      `Literal[value=/${pattern}/${flags}]`,
+      `TemplateElement[value.cooked=/${pattern}/${flags}]`,
+    ])
+    .map((selector) => ({ selector, message: text }));
+}
+
+const DESIGN_SELECTORS = [
+  ...DESIGN_RULES.flatMap(designSelectors),
+  {
+    selector: "JSXAttribute[name.name='style']",
+    message:
+      "[design:inline-style] No inline styles (ADR 0009 rule 11): they bypass the tokens and the lint. Use token classes, or add a named utility to apps/web/src/styles/utilities.css.",
+  },
+];
+
+// React Aria (step d2). Two rules, both about where the library may appear:
+// - React Aria is imported only inside apps/web/src/components/, the wrappers, so every dialog, menu and
+//   select is styled in one place and a page cannot bypass it.
+// - Its UNSTABLE_ exports are banned everywhere in apps/web/src. The spike showed the library toast fails
+//   the live-region criterion, so our own toast is used (components/toast.tsx) and nothing needs them.
+//   The probe test that runs the library toast (apps/web/test/spike/toast-library.test.tsx) is a test, and
+//   tests are outside these rules.
+
+/** @type {Boundary} */
+const REACT_ARIA = {
+  tag: "design:react-aria",
+  message:
+    "Import React Aria only inside apps/web/src/components/ (the wrappers). A page imports a wrapper, so every dialog, menu and select is styled in one place and behaves the same.",
+  regex: `^react-(?:aria|stately)(?:-components)?(?:${SEP}|$)|^@react-(?:aria|stately|types)${SEP}`,
+};
+
+// Icons (step d3c). The icon library is imported only by apps/web/src/components/icon.tsx, which fixes the
+// stroke width, hides the icon from assistive technology unless it carries a meaning, and names the closed set
+// of icons the application uses. Everything else asks for an icon by name.
+
+/** @type {Boundary} */
+const LUCIDE = {
+  tag: "design:icon-import",
+  message:
+    'Import the icon library only in apps/web/src/components/icon.tsx. A page or component uses <Icon name="..." />, so every icon has the same stroke width, is hidden from screen readers unless it has a label, and the set of icons stays one list.',
+  regex: `^lucide-react(?:${SEP}|$)`,
+};
+
+const UNSTABLE_MESSAGE =
+  "[design:unstable-api] React Aria's UNSTABLE_ exports are banned in apps/web/src. The spike (decision note N107) showed the library toast fails the live-region criterion, so components/toast.tsx is our own; nothing else needs an unstable API.";
+
+const UNSTABLE_SELECTORS = [
+  "ImportSpecifier[imported.name=/^UNSTABLE_/]",
+  "ImportSpecifier[imported.value=/^UNSTABLE_/]",
+  "ExportSpecifier[local.name=/^UNSTABLE_/]",
+  "MemberExpression[computed=false][property.name=/^UNSTABLE_/]",
+  "MemberExpression[computed=true][property.value=/^UNSTABLE_/]",
+  "ObjectPattern > Property[key.name=/^UNSTABLE_/]",
+].map((selector) => ({ selector, message: UNSTABLE_MESSAGE }));
+
+// A block's rules replace the earlier ones, so the apps/web boundaries are repeated in full.
+const APPS_WEB_BOUNDARIES =
+  PROFILES.find((profile) => profile.name === "apps-web")?.boundaries ?? [];
+
+const designBlocks = [
+  {
+    name: "design/apps-web-src",
+    files: ["apps/web/src/**/*.{ts,tsx}"],
+    ignores: ["apps/web/src/components/**"],
+    rules: boundaryRules([...APPS_WEB_BOUNDARIES, REACT_ARIA, LUCIDE], {
+      tests: false,
+      extra: [...DESIGN_SELECTORS, ...UNSTABLE_SELECTORS],
+    }),
+  },
+  {
+    name: "design/apps-web-components",
+    files: ["apps/web/src/components/**/*.{ts,tsx}"],
+    rules: boundaryRules([...APPS_WEB_BOUNDARIES, LUCIDE], {
+      tests: false,
+      extra: [...DESIGN_SELECTORS, ...UNSTABLE_SELECTORS],
+    }),
+  },
+  // The one file that may import the icon library, named by its exact path (no glob).
+  {
+    name: "design/apps-web-icon",
+    files: ["apps/web/src/components/icon.tsx"],
+    rules: boundaryRules(APPS_WEB_BOUNDARIES, {
+      tests: false,
+      extra: [...DESIGN_SELECTORS, ...UNSTABLE_SELECTORS],
+    }),
+  },
+  // A test that lives in src/ keeps the boundaries and the skipped-test rule but may hold violations.
+  {
+    name: "design/apps-web-src-tests",
+    files: ["apps/web/src/**/*.test.{ts,tsx}"],
+    rules: boundaryRules(APPS_WEB_BOUNDARIES, { tests: true }),
+  },
+];
 
 /**
  * The files of packages/db/src that legitimately use something the in-package boundaries ban
@@ -327,6 +561,7 @@ export default defineConfig([
     linterOptions: { noInlineConfig: true, reportUnusedDisableDirectives: "error" },
   },
   ...boundaryBlocks,
+  ...designBlocks,
   // Last, so that they replace the packages-db-src block for their one file (see boundaryRules).
   ...exceptionBlocks,
 ]);

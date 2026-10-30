@@ -216,3 +216,64 @@ This ADR defines no data model and no request flow, so it has no ER or sequence 
 "The styling is Tailwind, but locked down: the default palette and arbitrary values are disabled or linted, so the only colours available are seven semantic tokens, surface, text, muted, hairline, control-border, accent and danger, built in two layers, primitive then semantic. That keeps the Apple-like restraint a build rule instead of a habit. For accessibility I use React Aria Components only for the components where it's genuinely hard, dialogs, menus, selects, tabs, tooltips and toasts, and write the simple ones myself with real button and table elements. Every semantic colour pair is contrast-checked in a unit test, and I had to face a real tension: pale hairline borders look right but fail the 3:1 contrast requirement for control boundaries, so hairlines are decorative only and controls use a separate control-border token tuned to exactly 3:1. Dark mode is deliberately out of the core scope, but because everything goes through semantic tokens it's a bounded step later. The honest weaknesses are that Tailwind's discipline depends on tooling I verify in a spike before building any screens, and that I develop on Windows, so I check the SF look on an Apple device at the polish phase."
 
 **Περίληψη:** Επιλέξαμε Tailwind με απενεργοποιημένη την προεπιλεγμένη παλέτα και τα arbitrary values, επτά σημασιολογικά tokens (συμπεριλαμβανομένου του control-border) σε δύο επίπεδα, React Aria Components μόνο για τα δύσκολα προσβάσιμα στοιχεία (dialog, menu, select, tabs, tooltip, toast) και δικά μας απλά components. Στόχος είναι WCAG AA με έλεγχο αντίθεσης για κάθε ζεύγος tokens, ενώ το dark mode μένει stretch με ήδη έτοιμα tokens. Η βασική ένταση είναι ότι τα αχνά hairline περιγράμματα αποτυγχάνουν στην αντίθεση 3:1 για τα πεδία, γι' αυτό είναι διακοσμητικά μόνο και τα πεδία χρησιμοποιούν το token control-border, ρυθμισμένο ακριβώς στο 3:1. Η συντήρηση του React Aria και οι δυνατότητες lint του Tailwind θα επαληθευτούν σε spike πριν από οποιαδήποτε οθόνη.
+
+## Amendments
+
+Appended, dated entries. The original text above is never edited; each entry names the rule it refines, what changed, and the evidence. The evidence is a decision note of the [project brief](../project-brief.md) and a test that fails when the claim is false. All three come from step (d), the design foundation, and are applied at its close.
+
+### 2026-10-30: the toast is our own, not React Aria's (A5)
+
+- **Original rule refined:** rule 12 ("React Aria Components is used only where accessibility is hard: dialog, menu, select, tabs, tooltip and toast"), rule 16 (toast live regions are where homemade components fail), the keyboard line of "Required tests" as it concerns the toast, and the component-ownership diagram.
+- **What changed:** five of the six components of rule 12 are React Aria wrappers (`apps/web/src/components/{dialog,select,menu,tabs,tooltip}.tsx`, `react-aria-components` pinned exactly at 1.22.1). **The toast is our own** (`components/toast.tsx`): a labelled region and a polite live region that are in the page from the start, a toast added inside them, F6 to reach the region, Escape to close a toast, hover and focus pausing every timer, and a dismiss button with a text name. React Aria's toast is an `UNSTABLE_` export, and its region renders nothing while the queue is empty, so its landmark and its alert appear together with the first message; that fails the live-region criteria that were committed before the spike, and the pre-registered rule then said to build our own. No `UNSTABLE_` export is used anywhere: lint (`design:unstable-api`) bans them in `apps/web/src` with no exception, and `design:react-aria` keeps every React Aria import inside `components/`. The candidate amendment said "pin the version and keep the fallback"; the result was stronger than that, so the wording became "our own toast". **Rule 16's warning now applies to our code:** we own about 170 lines of live-region logic, which is what rule 16 said not to improvise. It is covered by five criteria with a naive version that fails, and by mutations, but a screen reader has not yet been run against it. Rule 13's list (button, badge, card, table) is not amended here; step d3c also built Input and Icon as our own components (notes N113 and N114), and the amended diagram below shows them so that it is true.
+- **Evidence:** notes N107 and N108. `apps/web/test/spike/toast-library.test.tsx` runs the library toast through the committed criteria and it fails both live-region ones ("a labelled landmark region exists before any toast", "announces into a live region that already exists"). `apps/web/test/spike/toast.test.tsx` runs our toast through five criteria, all passing, and a naive toast whose container exists only with its first message fails four. Mutations of `toast.tsx`, each turning tests red and restored: the region rendered only with a toast (2), focus no longer pausing the timers (1), F6 listening for F7 (1), a dismiss button without text (3). `apps/web/test/spike/pins.test.ts` holds the exact pin. **Limits:** jsdom can show attributes and focus, not speech; whether F6 reaches the library's region is undetermined in jsdom; the manual screen-reader pass is a row of the landing table.
+- **What the spike showed:** The ready-made toast only puts its announcement area on the page at the same moment as the first message, so a screen reader can miss it; a small version of our own that keeps the area on the page from the start passed the same checks.
+- **Amended diagram** (source: [docs/diagrams/0009-component-ownership-amended.mmd](../diagrams/0009-component-ownership-amended.mmd)). The original ownership diagram above is not edited:
+
+```mermaid
+flowchart LR
+    %% ADR 0009, amended 2026-10-30 (candidate amendment A5): the toast is our own, not React Aria's.
+    %% Source of the diagram embedded in the Amendments section of docs/adr/0009-ui-styling-approach.md.
+    %% The original diagram, 0009-component-ownership.mmd, is unchanged. Keep this one and its embedded copy in sync.
+    subgraph RA["React Aria Components, where accessibility is hard"]
+        d["Dialog"]
+        m["Menu"]
+        s["Select"]
+        t["Tabs"]
+        tt["Tooltip"]
+    end
+    subgraph own["Our own components"]
+        b["Button"]
+        i["Input"]
+        bd["Badge"]
+        c["Card"]
+        tb["Table"]
+        ic["Icon"]
+        to["Toast<br/>always-mounted region and live region"]
+    end
+    RA --> styled["Styled with Tailwind and the semantic tokens"]
+    own --> styled
+    lib["React Aria UNSTABLE_ toast<br/>fails the live-region criteria<br/>banned by lint in apps/web/src"] -.->|"not used"| to
+    RA -.->|"fallback if verification fails (not needed for these five)"| radix["Radix UI, after checking its maintenance status"]
+```
+
+- **Caused by:** candidate amendment A5 of the project brief, raised by assumption 27 and checklist S12 (sub-step d2).
+
+### 2026-10-30: the reason for React Aria is its accessibility record, not a Radix maintenance concern (A12)
+
+- **Original rule refined:** the options text for accessible primitives ("B. Radix UI Primitives ... I have seen unverified talk of slowed maintenance"), rule 15 ("Why not Radix: ... its maintenance status is unverified, and React Aria's accessibility track record is stronger as far as I know"), and the known gap "Maintenance status of React Aria Components, Tailwind's current configuration approach and Radix (the fallback) is unverified".
+- **What changed:** the maintenance concern about Radix is **withdrawn**: it was talk I could not verify, and the release data does not support it. The reason for choosing React Aria is its accessibility record and that it is unstyled, so Tailwind styles it through its own `data-hovered:`, `data-selected:` and similar variants with no plugin. The spike checked both claims for our cases: five of the six components passed all 32 criteria, and `tailwindcss-react-aria-components` was not needed. **What this does not show:** Radix was never run against the same criteria, so the spike shows that React Aria is sufficient, not that it is better. Radix stays the fallback of rule 14, now with a maintenance check on record, and it is untested against our criteria.
+- **Evidence:** the "Maintenance (27h)" row of "Sub-step d2: results" in the brief, checked on 2026-10-29. `react-aria-components` 1.22.1 (2026-10-09): 5 stable releases in the last 90 days, 2 in the 90 before, 12 in 12 months; `adobe/react-spectrum` not archived, last push 2026-10-28. `radix-ui` 1.8.1 (2026-10-12): 3 stable releases in the last 90 days (5 were counted on 2026-10-21; the window moved); `radix-ui/primitives` not archived, last push 2026-10-14. Tests: the criteria files under `apps/web/test/spike/` (dialog, select, menu, tooltip and tabs, each with a naive version that fails), `state-styling.test.ts` (every state is styled with native variants, no brackets, and a test fails if the plugin appears in `package.json`) and `pins.test.ts` (exact pin, with a caret as the control). Notes N107 to N110.
+- **What the spike showed:** I had written that Radix might be neglected, and the numbers say it is not; React Aria wins on its accessibility record and on how cleanly it takes our styling, not because the alternative is abandoned.
+- **Caused by:** candidate amendment A12 of the project brief, applicable after S12 confirmed the choice (sub-step d2).
+- **No diagram changes:** the decision flow is unchanged (React Aria chosen, Radix the fallback); only the stated reason changed.
+
+### 2026-10-30: Tailwind cannot switch off arbitrary values, so lint is their only guard (A17)
+
+- **Original rule refined:** rule 1 ("Tailwind's default palette and arbitrary values are disabled or linted"), rule 11 (lint blocks hard-coded colors), the decision's "Strongest argument against Tailwind", and the consequence "Tailwind's token restriction depends on tooling whose availability I have not verified". The words "disabled or linted" **hold as written**; this entry says which of the two is true for each thing.
+- **What changed:** **Disabled, by construction:** the default palette, spacing, radii and type scale. `index.css` imports only `tailwindcss/preflight.css` and `tailwindcss/utilities.css`, never the default theme, so those classes do not exist; `--color-*: initial` is a second guard if a later import brings the theme back. **Linted, and only linted:** arbitrary values (`p-[13px]`, `bg-[#ff0000]`, `data-[open]:`, `w-(--x)`) and arbitrary opacity (`bg-text/40`). Tailwind compiles every one of them into a rule even with the default theme absent, so there is no second guard: if the lint rule is removed, the class works. The guards are `design:arbitrary-value`, `design:opacity` (an opacity is allowed only for a derived state listed in `derived-states.json`), `design:color-literal`, `design:token-role` and `design:inline-style` in `eslint.config.js`, and a scanner in `tools/` for CSS and HTML, which core ESLint cannot read. The fallback condition of "When B or C would be the right call" (Tailwind's token restriction cannot be held by config and lint) did not occur. **Limits, recorded in `docs/design-principles.md`:** lint reads strings, not classes, so a class assembled at run time is not seen, and there is no detector for a class that names nothing (note N101).
+- **Evidence:** notes N103 and N105. `apps/web/test/design/palette.test.ts` compiles the real stylesheet entry with Tailwind: the default palette and `p-5` make no class, the same tokens with the default theme imported make `bg-red-500` and `p-5`, and the block "known limits of Tailwind itself" shows `p-[13px]`, `bg-[#ff0000]`, `bg-text/40` and `data-[selected]:bg-accent` each producing a rule. `tools/test/lint-design.test.ts` proves each lint rule fails on its violating fixtures (75 annotated expectations in five fixtures, scope controls, bypass attempts) and on mutations of the real config, each caught and restored; `tools/test/design-css.test.ts` does the same for the scanner (a colour injected into the real `index.css` is flagged).
+- **What the spike showed:** Tailwind can remove its ready-made colours and sizes, but it cannot refuse a value you type in yourself, so the rule against typing one is enforced by our own lint and by nothing else.
+- **Caused by:** candidate amendment A17 of the project brief, raised by assumption 28 (step d1).
+- **No diagram changes:** "arbitrary values blocked" in the original diagrams stays true, because lint blocks them; this entry only says that lint is what blocks them.
+
+**The original text above is unchanged.**

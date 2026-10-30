@@ -1,0 +1,24 @@
+flowchart LR
+    %% ADR 0009, amended 2026-10-30 (candidate amendment A5): the toast is our own, not React Aria's.
+    %% Source of the diagram embedded in the Amendments section of docs/adr/0009-ui-styling-approach.md.
+    %% The original diagram, 0009-component-ownership.mmd, is unchanged. Keep this one and its embedded copy in sync.
+    subgraph RA["React Aria Components, where accessibility is hard"]
+        d["Dialog"]
+        m["Menu"]
+        s["Select"]
+        t["Tabs"]
+        tt["Tooltip"]
+    end
+    subgraph own["Our own components"]
+        b["Button"]
+        i["Input"]
+        bd["Badge"]
+        c["Card"]
+        tb["Table"]
+        ic["Icon"]
+        to["Toast<br/>always-mounted region and live region"]
+    end
+    RA --> styled["Styled with Tailwind and the semantic tokens"]
+    own --> styled
+    lib["React Aria UNSTABLE_ toast<br/>fails the live-region criteria<br/>banned by lint in apps/web/src"] -.->|"not used"| to
+    RA -.->|"fallback if verification fails (not needed for these five)"| radix["Radix UI, after checking its maintenance status"]
