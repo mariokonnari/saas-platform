@@ -296,8 +296,9 @@ describe("cleanup of the clones and of the leftovers (ADR 0008 rule 9)", SLOW, (
       session = new pg.Client({ connectionString: urlForDatabase(inUse) });
       await session.connect();
 
+      // Another run's global setup sweeps the same databases, so the final state is asserted (below), not
+      // who dropped `stale`; the returned names only have to leave out what must not be dropped.
       const dropped = await sweepStaleDatabases();
-      expect(dropped).toContain(stale);
       expect(dropped).not.toContain(fresh);
       expect(dropped).not.toContain(inUse);
       expect(dropped).not.toContain(template.name);

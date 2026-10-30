@@ -140,7 +140,12 @@ describe("migrations run on a real PostgreSQL (assumptions 3 and 16, S6)", SLOW,
     try {
       expect(createdAt(stale)).toBe(now - 2 * 3_600_000);
       expect(createdAt("saas_dev")).toBeUndefined();
-      expect(await dropStaleThrowawayDatabases(3_600_000, now)).toEqual([stale]);
+      // Test files run in several processes at once, and each sweeps stale spike_* databases when it creates
+      // its first one, so another process may have dropped `stale` before this call. So the test asserts the
+      // final state, not who dropped it; the returned names only have to leave out what must not be dropped.
+      const dropped = await dropStaleThrowawayDatabases(3_600_000, now);
+      expect(dropped).not.toContain(fresh);
+      expect(dropped).not.toContain(staleInUse);
       expect(await databaseExists(stale)).toBe(false);
       expect(await databaseExists(staleInUse)).toBe(true); // somebody is connected: not touched
       expect(await databaseExists(fresh)).toBe(true); // not old enough: not touched
