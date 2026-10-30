@@ -2,7 +2,7 @@
 
 The frontend direction (`CLAUDE.md` rule 11). It turns "Apple-like" from ADR 0009 into rules a reviewer can check against a screen, and it says which rules a machine already checks. Read it before any UI change.
 
-**Status: version 2.** Version 1 (sub-step d1) covered the tokens, type, spacing, motion, focus and the guards. The fonts (d3a), the `/design` page (d3b) and our own components (d3c: Button, Input, Card, Badge, Table and Icon; rules R18 to R21 and section 4) are in. The rules for the React Aria components and for permission-gated controls follow in d4 (see "Still to be written" at the end). Nothing here describes a component that does not exist yet.
+**Status: version 3, the close of the design foundation (step d).** Version 1 (d1) covered the tokens, type, spacing, motion, focus and the guards. Version 2 added the fonts (d3a), the `/design` page (d3b) and our own components (d3c). Version 3 adds the React Aria components and our toast (section 5), the rule for permission-gated controls (section 6), the dialog scrim decision (section 7), the do and don't lists (section 8) and how to run the checks (section 9). Nothing here describes a component that does not exist. Two things are rules on paper only, and the text says so where they appear: the permission rule has no screen or test yet (section 6), and several checks wait for a real browser or a person (section 10).
 
 Everyday analogy: a shop with a colour card. The card has seven swatches and nothing else. Anyone may paint with those seven, in the amounts listed, and a painter who brings a tin of their own is stopped at the door. This document is the shop's style guide; the lint and the tests are the doorman.
 
@@ -15,13 +15,13 @@ Everyday analogy: a shop with a colour card. The card has seven swatches and not
 | # | Rule | Checked by |
 |---|---|---|
 | R1 | **Seven colours, no others.** surface, text, muted, hairline, control-border, accent, danger. A colour is written as a token class (`text-muted`), never as a value. | Machine: `design:color-literal` and `design:default-palette` (ESLint), the CSS scanner, and the palette test (the default palette makes no class). |
-| R2 | **A state is a token at a fixed opacity.** The only mixes are hover-tint (`bg-text/6`), pressed-tint (`bg-text/10`), selected-tint (`bg-accent/10`), accent-hover (`bg-accent/90`), danger-hover (`bg-danger/90`) and scrim (`bg-text/50`, behind a dialog). | Machine: `design:opacity` allows exactly these, read from `derived-states.json`, and the contrast test classifies exactly these. |
+| R2 | **A state is a token at a fixed opacity.** The only mixes are hover-tint (`bg-text/6`), pressed-tint (`bg-text/10`), selected-tint (`bg-accent/10`), accent-hover (`bg-accent/90`), danger-hover (`bg-danger/90`) and scrim (`bg-text/50`, behind a dialog; section 7). | Machine: `design:opacity` allows exactly these, read from `derived-states.json`, and the contrast test classifies exactly these. |
 | R3 | **Text is `text` or `muted`.** `accent` is text only for links and the selected item; `danger` is text only for errors. `hairline` and `control-border` are never a text colour. | Machine for the last part (`design:token-role`). Review for the rest. |
 | R4 | **One primary action per region.** At most one accent-filled button in a card, dialog or page section. Everything else is secondary or ghost. | Review. |
-| R5 | **Accent means "act here" or "this is selected".** It is not decoration. Danger appears only on destructive actions and on errors, and a destructive action is confirmed in a dialog. | Review. |
+| R5 | **Accent means "act here" or "this is selected".** It is not decoration. Danger appears only on destructive actions and on errors, and a destructive action is confirmed in a dialog (R25). | Review. |
 | R6 | **Colour never carries meaning alone.** A status has a word (a badge says "Active"), an error has a message, a required field says so. | Machine for the components (d3c): a Badge's label is a string and an empty one is refused, and an Input's error is text with an icon, linked to the field. Review for everything else. |
 | R7 | **Lines are 1px.** `hairline` separates (card edge, divider, table rule) and has no contrast minimum. A control's own edge is `control-border`, which is held to 3:1. Using hairline on an input, select or outline button is a defect (ADR 0009 rule 19). | Machine for the colour roles (`design:token-role`, contrast test), and for the components (d3c) the rendered-class check: an interactive control's edge must be a classified UI-component pair, so a hairline edge on a button or an input fails. |
-| R8 | **No shadow except on a floating layer.** `shadow-float` belongs to popovers, menus, dialogs and toasts. A card has a hairline, not a shadow, and never both. | Review. |
+| R8 | **No shadow except on a floating layer.** `shadow-float` belongs to popovers, menus, dialogs, tooltips and toasts. A card has a hairline, not a shadow, and never both. | Review. |
 | R9 | **Hierarchy comes from size, weight and colour, not from boxes.** Before adding a border or a background to separate things, try space and type. A single view uses at most four sizes of the type scale. | Review. |
 | R10 | **Type: the scale and nothing else.** caption 12/16, small 13/20, body 15/24, heading-sm 17/24, heading 22/28, display 28/36. Text weight is 400 or 500. Weight 600 exists only inside the three heading utilities. | Machine: the scales test (closed list, line heights on the 4px grid, 600 only in heading utilities). |
 | R11 | **Space: the closed scale.** 0, 4, 8, 12, 16, 24, 32, 48, 64 px (`p-1` … `p-16`). A gap between groups is a multiple of 8. | Machine: the spacing scale is closed (`p-5` produces nothing) and each step is checked to be N × 4px. Review for the choice of step. |
@@ -31,10 +31,15 @@ Everyday analogy: a shop with a colour card. The card has seven swatches and not
 | R15 | **Fonts: SF by name, Inter as fallback.** `-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter Variable", system-ui, sans-serif`. No SF file ships. | Machine: the stack is in `tokens.css` and tested, and `fonts.test.ts` scans the production build and fails on any font that is not on the hash allowlist and on anything named like an SF font (d3a, note N111). |
 | R16 | **Icons: one set, stroke 1.5, hidden unless they mean something.** An icon next to a label is `aria-hidden`. An icon alone has an accessible name. | Machine (d3c): `design:icon-import` lets only `components/icon.tsx` import the icon library; `<Icon>` fixes the stroke at 1.5, hides an icon from assistive technology unless it has a `label`, and names the closed set. Review for what an icon means. The decision is note N102. |
 | R17 | **No inline style, no arbitrary value.** No `style` attribute, no `w-[13px]`, no `data-[open]:`, no `w-(--x)`. A state is written with a state variant (`data-selected:`), a size with the scale, and anything else is a named utility in `utilities.css`. | Machine: `design:inline-style`, `design:arbitrary-value`. |
-| R18 | **A control that cannot be used right now says why.** A disabled Button or Input shows a reason as text next to it, linked with `aria-describedby`; the types require the reason and an empty one is refused. This is the component half of the rule; whether a control is hidden or disabled for a role is the permission rule (d4). | Machine: the types (`disabled` needs `reason`), a runtime refusal, component tests. |
+| R18 | **A control that cannot be used right now says why.** A disabled Button or Input shows a reason as text next to it, linked with `aria-describedby`; the types require the reason and an empty one is refused. Whether a control is hidden or disabled for a role is R23. | Machine for Button and Input: the types (`disabled` needs `reason`), a runtime refusal, component tests. **Not covered:** a disabled option, menu item or tab (section 3, known gaps). |
 | R19 | **The label is the name, and a caller cannot restyle.** Button and Input take no `className`, no `style`, no `aria-label` and no `aria-labelledby`; an Input's id is generated so its label is always attached; a Button's and a Badge's label is a string. | Machine: the types close `className`, `style`, `id` and non-string labels; the hyphenated aria attributes, which TypeScript does not check, are refused at run time. |
 | R20 | **Loading is not disabled.** A loading Button is `aria-busy`, shows a spinner, keeps keyboard focus and ignores clicks, Enter and Space. A button that disables itself when pressed drops focus to the page. | Machine: component tests (focus stays, one call only, a loading submit does not submit twice). |
 | R21 | **A state is matched by the real state and by an attribute.** Our own components use the variants `hovered:`, `pressed:` and `actionable:` (in `utilities.css`): they match `:hover` (where a pointer can hover), `:active` and the attributes `data-hovered` and `data-pressed`, and only an enabled, non-busy control reacts. The focus ring also matches `[data-focus-visible]`. Only the `/design` page sets these attributes, to show a state without a pointer; no component does. | Machine: `class-rules.test.tsx` (exact class lists, each compiled and checked for the selectors it makes) and `states.test.tsx`. |
+| R22 | **Closed props, everywhere.** A component of ours, including the React Aria wrappers and the toast, has a closed list of props: content (a string, or children where the component is a container) and behaviour (a callback). It takes no `className`, no `style` and no id. A look that does not exist is added to the component, with a decision, and not passed in by one screen. | Machine for Button and Input: `@ts-expect-error` tests (class, style, id) that `tsc -b` checks, and the run-time refusals of R19. For Card, Badge, Table, Icon and the wrappers the prop types simply have no class or style, so TypeScript refuses one, but **no test says so** (review); the lint (R17, R26) closes the other doors. |
+| R23 | **A control the role can never use is hidden; one that is only unavailable now is disabled, with its reason.** The server decides, always. Section 6. | **Review only: no screen exists yet and no permission data.** The ADR 0009 test lands with the first gated screen (section 10). |
+| R24 | **An upgrade prompt is shown only to a role with the billing permission.** Every other role sees the reason and is told to ask an owner. Section 6. | Review only, as R23. |
+| R25 | **A destructive action is a danger Button that opens an alert dialog, and the dialog starts on Cancel.** The dialog says what will be lost, the confirm Button is danger, a click outside does not dismiss it. | Machine: `aria-page.test.tsx` (it is an `alertdialog`, focus starts on Cancel, the trigger and the confirm Button are danger, a click outside does not close it) and mutations 1 to 6 of d4a. |
+| R26 | **React Aria is imported inside `components/` only, and its `UNSTABLE_` exports are never used.** A screen imports our wrappers. | Machine: `design:react-aria` and `design:unstable-api`, with fixtures, scope controls and mutations of the real config (notes N107 and N108). |
 
 ## 2. The tokens
 
@@ -61,7 +66,7 @@ The default Tailwind theme is never imported (`index.css` imports only the reset
 
 ### Derived states
 
-hover-tint, pressed-tint, selected-tint, accent-hover and danger-hover are a token at an opacity over the surface (`derived-states.json`). They are not new tokens (ADR 0009 allows seven). The contrast test composites each over the surface, **rounded to whole channel values as an 8-bit screen does**, and checks every pair that uses it.
+hover-tint, pressed-tint, selected-tint, accent-hover, danger-hover and scrim are a token at an opacity over the surface (`derived-states.json`). They are not new tokens (ADR 0009 allows seven). The contrast test composites each over the surface, **rounded to whole channel values as an 8-bit screen does**, and checks every pair that uses it.
 
 ### Changing a value, a token or a derived state
 
@@ -99,7 +104,7 @@ flowchart TD
     fixtures -.-> contrast
 ```
 
-Source: [docs/diagrams/d1-design-guards.mmd](diagrams/d1-design-guards.mmd).
+Source: [docs/diagrams/d1-design-guards.mmd](diagrams/d1-design-guards.mmd). The guards added after d1 (the rendered-class check, the icon and React Aria import rules, the font scan) are in the table below and in [docs/diagrams/d3-design-page.mmd](diagrams/d3-design-page.mmd).
 
 | Guard | Where | Proven by |
 |---|---|---|
@@ -109,24 +114,32 @@ Source: [docs/diagrams/d1-design-guards.mmd](diagrams/d1-design-guards.mmd).
 | String rules in TSX (colours, arbitrary values, default palette, token roles, opacity, inline style) | `eslint.config.js`, proven by `tools/test/lint-design.test.ts` and fixtures | annotated expectations that must fail (one per form each rule has to catch), scope controls, bypass attempts, mutations of the real config |
 | Colours in CSS and HTML | `tools/src/design/css-colours.ts`, proven by `tools/test/design-css.test.ts` | Injected colours in the real `index.css` and `index.html` |
 | The focus ring is kept, and the icon library is imported in one file | `design:outline-none` and `design:icon-import` in `eslint.config.js`, proven by `tools/test/lint-design.test.ts` and its fixtures | Every spelling of each violation must fail; `components/icon.tsx` is allowed by its exact path and still obeys every other rule; mutations of the real config |
-| Every colour combination of the own components, read from the rendered page (text on its background in each state; a border against what is outside it) | `apps/web/test/components/class-rules.test.tsx` with `test/support/rendered-pairs.ts` | Muted text on an accent fill, a hairline edge on a button, an unclassified opacity and a hover tint on a disabled button must each be reported; mutations of the real components |
+| Every colour combination of the components, read from the rendered page (text on its background in each state; a border against what is outside it) | `apps/web/test/components/class-rules.test.tsx` and `test/design/aria-page.test.tsx`, with `test/support/rendered-pairs.ts` | Muted text on an accent fill, a hairline edge on a button, an unclassified opacity and a hover tint on a disabled button must each be reported; mutations of the real components |
+| React Aria stays inside `components/`; no `UNSTABLE_` export | `design:react-aria` and `design:unstable-api` in `eslint.config.js`, proven by `tools/test/lint-design.test.ts` | Fixtures, scope controls, mutations of the real config (d2) |
+| The wrappers behave: focus, keys, roles, announcements | `apps/web/test/spike/` (the d2 criteria, 37 of them) and `test/design/aria-page.test.tsx` (the wrappers on `/design`, every open state, with axe) | Each criterion also runs against a naive hand-rolled version that must fail; mutations of the real wrappers |
+| The scrim is one value in one place | `apps/web/test/design/scrim.test.ts` and `contrast.test.ts` | The overlay and `scrimClass` must agree and match `derived-states.json`; lowering the 3:1 bar or leaving the dialog edge unclassified turns tests red |
 
-**Tailwind cannot switch off arbitrary values.** `p-[13px]` and `bg-text/50` produce a rule (shown in `palette.test.ts`). For them the lint is the only guard, not a second one.
+**Tailwind cannot switch off arbitrary values.** `p-[13px]` and `bg-text/40` produce a rule (shown in `palette.test.ts`). For them the lint is the only guard, not a second one (ADR 0009, Amendments, A17).
 
 ### Known gaps
 
 - **Lint reads strings, not classes.** A class assembled at run time (`"bg-" + name`, or an interpolation inside a template string) is not seen. A string that merely looks like a violation (prose containing `#abcdef`) is flagged, and there is no inline exception (note N26): reword it.
 - **No dead-class detector.** A class that names nothing (a typo such as `text-mutted`, or a removed palette class) is silently ignored by Tailwind and not detected (decision note N101). The one exception is the `/design` page, whose test renders the page and checks that every class on it makes a rule.
-- **The contrast test checks the pair table, not the rendered page.** For our own components the rendered classes are also checked (d3c), so a combination they use that nobody classified is reported. It still cannot see a page's own markup that is not on `/design`, an image, a shadow, or forced-colors mode. A real-browser axe pass (colour-contrast, layout, focus) is planned for the auth step, when Playwright arrives (note N97).
+- **The contrast test checks the pair table, not the rendered page.** For our own components and the wrappers the rendered classes are also checked, so a combination they use that nobody classified is reported. It still cannot see a page's own markup that is not on `/design`, an image, a shadow, or forced-colors mode. A real-browser axe pass (colour-contrast, layout, focus) is planned for the auth step, when Playwright arrives (notes N97 and N100, and the landing table of the brief).
+- **jsdom cannot show layout, rendered contrast, hover timing, animation or speech.** A layout bug (the tab preview overflowing at 390 px, F-W6) was found only by a screenshot from a real browser. Every test of a wrapper is attribute-level.
 - **A filled button cannot get darker when pressed.** The closed palette only makes a fill lighter (a token at an opacity over the surface), and a lighter accent or danger fill fails the 4.5:1 of its white label. Pressed on Primary and Danger is the hover colour plus a 1px press-down (`translate-y-px`); on Secondary and Ghost it is the pressed tint. A new derived state would need its own contrast row and a decision.
+- **A disabled option, menu item or tab has no visible reason.** R18 is enforced for Button and Input only. The select and the tabs have no disabled state of their own, and a disabled option or menu item is only greyed. A screen that needs one must first add reason support to the wrapper, which is a decision; until then a thing the role can never use is hidden (R23).
 - **A table's scroll box is an extra Tab stop.** It is focusable so a keyboard user can scroll a wide table (axe: scrollable-region-focusable), on every table, wide or not.
 - **A loading Button announces nothing by itself.** It is `aria-busy` and shows a spinner, but `aria-busy` on a button is weakly supported by screen readers; the screen should say what is happening in a live region or a toast.
-- **A frozen state shows the CSS, not the behaviour.** `/design` shows hover, pressed and focus-visible with attributes. It cannot show hover timing, touch, or that the real pointer triggers them; the component tests prove the selectors, and a person tries the Default samples.
+- **Our toast has not been heard in a screen reader.** Its region and live region are always mounted and the tests prove the attributes and the focus, but speech is the manual pass (section 10).
+- **A frozen state shows the CSS, not the behaviour.** `/design` shows hover, pressed and focus-visible with attributes. It cannot show hover timing, touch, or that the real pointer triggers them; the component tests prove the selectors, and a person tries the live samples.
+- **The static previews can drift from the live components.** The option, menu-item, tab, tooltip and toast previews on `/design` use the same class lists with a state attribute set by hand; they are tested for being present and for their colours, not for markup equal to what opens (note N115).
+- **Dev-only rules ship in the production stylesheet.** Tailwind scans every source file, so the rules of `/design` and of components the application does not use yet are in the production CSS (25.7 kB). It is bytes only; narrowing the scan is a row of the landing table (finding F-C6).
 - **Appearance is reviewed by eye.** There is no visual regression test, and the Apple look is checked on an Apple device at the polish phase.
 
 ## 4. Our own components
 
-Plain elements over the seven tokens, in `apps/web/src/components/` (React Aria is for d4). Every one is shown in every state on `/design`; the states are listed in `apps/web/test/components/states.test.tsx`. The decisions are notes N113 and N114 of the brief; the flow is [docs/diagrams/d3-design-page.mmd](diagrams/d3-design-page.mmd).
+Plain elements over the seven tokens, in `apps/web/src/components/`. The React Aria components are in section 5. Every one is shown in every state on `/design`; the states are listed in `apps/web/test/components/states.test.tsx`. The decisions are notes N113 and N114 of the brief; the flow is [docs/diagrams/d3-design-page.mmd](diagrams/d3-design-page.mmd).
 
 | Component | What it is | States | What it establishes |
 |---|---|---|---|
@@ -137,12 +150,91 @@ Plain elements over the seven tokens, in `apps/web/src/components/` (React Aria 
 | **Table** | A real `<table>` with a required caption and scoped header cells. | default | Real table semantics; rules are hairline; rows have no hover tint because they are not interactive. |
 | **Icon** | One of a closed set (`alert`, `check`, `loading`, `plus`), 16px, stroke 1.5. | decorative (hidden) or labelled (an image with a name) | R16. The only file that imports the icon library. |
 
-**Rules a reviewer applies to a screen that uses them:** one primary Button per region (R4); a Button's label says the action ("Save changes", not "OK"); a disabled control gets a reason that a person can act on (R18); a destructive action is a danger Button that opens a confirmation (R5, d4). The stroke width is 1.5 in the icon library's 24px grid, so a 16px icon draws a stroke of about 1px.
+**Rules a reviewer applies to a screen that uses them:** one primary Button per region (R4); a Button's label says the action ("Save changes", not "OK"); a disabled control gets a reason that a person can act on (R18); a destructive action is a danger Button that opens a confirmation (R25). The stroke width is 1.5 in the icon library's 24px grid, so a 16px icon draws a stroke of about 1px.
 
-## Still to be written
+## 5. The React Aria components and our toast
 
-Added in later sub-steps, so that this document never describes something that does not exist:
+React Aria Components (ADR 0009 rule 12, verified in the d2 spike) supplies the behaviour that is easy to get wrong: focus trap and restore, keyboard navigation, typeahead, roles and announcements. We supply only the look, through the same seven tokens, in `apps/web/src/components/` (`dialog`, `select`, `menu`, `tooltip`, `tabs`, `toast`, with the class lists in `classes.ts`). A state is styled with Tailwind's native `data-hovered:`, `data-pressed:`, `data-selected:`, `data-focused:`, `data-disabled:` and `aria-expanded:` variants: no brackets and no plugin (note N110). A screen imports these wrappers and never `react-aria-components` (R26). The decisions are notes N107 to N110 and N115; the flow is [docs/diagrams/d2-react-aria-spike.mmd](diagrams/d2-react-aria-spike.mmd). Every one is on `/design`, live and as static previews of the states that need a pointer or a key.
 
-- **d4:** the rules for the React Aria components (Dialog, Menu, Select, Tabs, Tooltip, Toast), and **the rule for permission-gated controls** (ADR 0009, confirmed defaults): a control the role can never use is hidden; a control that is only temporarily unavailable (a plan limit) is disabled with a visible reason; an upgrade prompt is shown only to a role with the billing permission, and other roles are told to ask an owner. The server stays the source of truth (ADR 0004).
+| Component | What it is, and what it does for you | What a screen must still do |
+|---|---|---|
+| **Dialog** (`AppDialog`) | A modal: focus moves in and is trapped, Escape closes, focus returns to the trigger, the page behind is inert. With `destructive` it is an `alertdialog` with a danger trigger and a danger confirm Button, focus starts on Cancel, and a click outside does not dismiss it. The optional `confirm` is the action it asks about. A plain dialog starts focus on the dialog itself (React Aria's default). | Give it a title that names the decision, and say in the body what will be lost (R25). One primary action (R4). |
+| **Select** (`AppSelect`) | A label, a button and a listbox popover: arrows, Home, End, typeahead, Enter selects and closes. A hidden native `<select>` submits the value in a form. | Always pass a `label`. It has no disabled state of its own (section 3). |
+| **Menu** (`AppMenu`) | A button that opens a menu: arrows, typeahead, disabled items are skipped, Escape returns focus, `onAction` is called once with the id. | A menu is for actions; to choose a value use a Select. A disabled item has no visible reason (section 3). |
+| **Tabs** (`AppTabs`) | A tab list named by its `label`, a roving tabindex, arrows, Home and End, one panel reachable at a time. | Tabs switch views of one thing; they do not navigate between pages. |
+| **Tooltip** (`AppTooltip`) | A button with a tooltip that describes it: it shows at once on keyboard focus, after a short delay on hover, never on touch, and Escape dismisses it without moving focus. | A tooltip never carries information needed to finish a task (it does not appear on touch), and never replaces the button's own name. |
+| **Toast** (`ToastRegion`, our own) | A labelled region and a polite live region that are always in the page, a toast added inside them, F6 to reach the region, Escape to close a toast, hover and focus pause the timers, a dismiss button with a text name. A toast closes by itself after 5 seconds unless its timeout is 0. | A toast confirms something that already happened, in words. It is never the only place an error appears: an error a person must act on stays on the page next to the field (R6). |
 
-**Περίληψη:** Αυτό το έγγραφο μετατρέπει το «Apple-like» σε κανόνες που ελέγχονται: επτά χρώματα (tokens) και τίποτε άλλο, κλειστές κλίμακες για απόσταση, γραμματοσειρά και κίνηση, ορατό focus ring, και ανώτατο όριο αντίθεσης ανά ζεύγος. Ό,τι μπορεί να ελεγχθεί από μηχανή (lint, tests) ελέγχεται, και ό,τι όχι αναφέρεται ρητά ως γνωστό κενό. Στο d3c προστέθηκαν τα δικά μας components (Button, Input, Card, Badge, Table, Icon) με κανόνες R18 έως R21: ένα απενεργοποιημένο στοιχείο λέει πάντα γιατί, το label είναι το όνομα, το loading δεν είναι disabled, και κάθε κατάσταση ελέγχεται από πραγματικό και από «παγωμένο» χαρακτηριστικό. Οι κανόνες για τα components και για τα κουμπιά που εξαρτώνται από δικαιώματα προστίθενται στα d3 και d4.
+## 6. Permission-gated controls
+
+*Status: a rule for the first screens. No screen, role or permission data exists yet, so nothing implements it and no test covers it (section 10).*
+
+Everyday analogy: a hotel key card. The card opens the doors you may use and nothing else. You are not shown the door of a room you can never enter, but if the room is yours and the cleaner is inside right now, you see a sign on it saying why you cannot go in yet.
+
+The rule comes from ADR 0009 (confirmed defaults and the upgrade-prompt gap). It has two parts and a boundary.
+
+| Situation | The control is | What the person sees | Example |
+|---|---|---|---|
+| The role can **never** use it | **Hidden** (not rendered) | Nothing: no disabled button that can only fail | A member does not see "Delete organization" or the billing page link |
+| It is **unavailable only for now**, and the person can change that | **Disabled with a visible reason** (R18) | The control, greyed, with the reason as text beside it | "Invite member" while the plan limit is reached: "Your plan allows 5 members." |
+| A plan limit, and the role **has the billing permission** (R24) | Disabled, with the reason and an upgrade Button | The reason and "Upgrade plan" | The owner at the member limit |
+| A plan limit, and the role **lacks the billing permission** (R24) | Disabled, with the reason and no upgrade Button | The reason and "Ask an owner of this organization to upgrade." | A member or admin at the member limit |
+
+**The boundary.** "Never" means never *for this role*. A role that an owner could change is still hidden: the owner changing someone's role is a different moment, not a temporary state of the control. "Temporarily" means a state of the account or the data that changes by an action the person can take or ask for (a limit, an empty required field, a request already running).
+
+**The server is the source of truth (ADR 0004).** Hiding a control is display, not security. The page reads permissions only to decide what to show. The route behind a hidden control still refuses a role without the permission (a 403 for a member who lacks it, a 404 for a non-member, ADR 0011), and that refusal has its own negative test (`CLAUDE.md` rule 6). A UI test that a button is hidden never replaces it.
+
+**The strongest argument against hiding.** A person cannot ask for what they cannot see, and a hidden control makes the product look smaller than it is; many design systems show a disabled control with an explanation for exactly that reason. The answer here is that a disabled control whose reason is "your role is not allowed" gives the person nothing to do, adds clutter on every screen for every member, and invites the support request it was meant to prevent. The case where a person can act (a limit, with an owner to ask) is the case that keeps the visible control. If a screen finds a case that fits neither row, that is a decision for the owner and a note in the brief, not a choice made in a component.
+
+## 7. The dialog scrim
+
+The dimmed layer behind a dialog is the derived state **`scrim`: the `text` token at 50%** (owner's decision C of 2026-10-29, note N116), and its class is the constant `scrimClass` (`bg-text/50`). The reason is arithmetic, shown live on `/design` from the contrast function: at the 10% the spike inherited (the pressed tint), the dialog's hairline edge was 1.02:1 from the page and the white dialog 1.22:1, so a dialog stood out by its shadow alone. At 50% the dialog surface is **3.27:1** against the scrim (a UI-component boundary, held to 3:1, so the test fails if someone lightens the scrim) and the hairline edge 2.60:1 (decorative). 50% was the first of the five candidates (10, 20, 30, 40, 50) to reach 3:1.
+
+Two honest limits. WCAG 2.2 has no criterion for a scrim: 3:1 is our own bar, borrowed from the rule for a UI component's boundary. And 50% is the heaviest option and the least Apple-like; it costs nothing in legibility, because the content behind a modal is inert, but it costs lightness. If the dim is judged too heavy on a real device, the fallback is 40% with the surface pair reclassified as decorative, which is a decision and not an edit.
+
+## 8. Apple-like restraint: do and don't
+
+Each line is a rule from section 1, or a review habit that follows from one. A reviewer can say "this breaks R9" and be right.
+
+**Do**
+
+- Separate things with space and type first; reach for a line or a background only when that fails (R9).
+- Give each region one primary action and let everything else be quiet (R4).
+- Use `muted` for secondary text and keep the body at 15/24 (R3, R10).
+- Draw a card with a hairline and nothing else (R7, R8). Keep the shadow for what floats (R8).
+- Say what a control does in its label: "Save changes", "Invite member" (section 4).
+- Say why a control is unavailable, in words next to it (R18).
+- Keep icons small, thin and few, and give a lone icon a name (R16).
+- Use the space scale, and a multiple of 8 between groups (R11).
+- Let motion be a short fade or move that stops when asked (R14).
+
+**Don't**
+
+- Don't add a colour, a gradient or a tinted section background. Seven colours (R1, R2).
+- Don't use accent as decoration, or danger for anything but a destructive action or an error (R5).
+- Don't put a shadow on a card, or a border and a shadow on the same thing (R8).
+- Don't use more than four type sizes in one view, or a bold weight outside a heading (R9, R10).
+- Don't mark a state with colour alone: a status gets a word, an error gets a message (R6).
+- Don't use a hairline on an input, a select or an outline button (R7).
+- Don't remove or hide the focus ring, and don't write `outline-none` (R13).
+- Don't pass `className`, `style` or a size in brackets to a component or a class list (R17, R22).
+- Don't ship, name or imitate an SF font or an SF Symbol (R15).
+- Don't show a disabled button that can never be enabled for the role (R23).
+
+## 9. Running the checks
+
+- **`pnpm test`, then `pnpm guard`, in that order, and only after a full `pnpm test`.** The skipped-test guard reads the reports that the last full test run wrote (`reports/vitest/*.json`) and requires the protected tests to be in them. A filtered run of one test file overwrites that file's report, and the guard then reports `file-not-in-report` and `too-few-tests`. The guard is right to; the mistake is running it after a filtered run, or in a chain that runs it before the full `pnpm test`. Reproduced 10 of 10 in d3c.
+- **`pnpm dev`, then `/design`**, to look at every token, scale, component and state, with the computed contrast.
+- **Run the web tests once in the pinned Linux Node container at the end of a UI step** (a copy of the repository, installed with the frozen lockfile). In d2 it found three timing races that passed on Windows by luck (focus returning after a popover closes, finding F-T1).
+- **A UI change also needs the look checked by a person.** The tests prove structure and contrast, not appearance (sections 3 and 10).
+
+## 10. Left for later
+
+These are not forgotten; each is a row of the guardrail landing table in [the brief](project-brief.md#guardrail-landing-table-completed-in-b6), with where it lands and what must exist when it does:
+
+- the real-browser axe pass (colour-contrast, layout, focus), at the auth step, with Playwright and the `e2e` job;
+- the Apple device check and a manual screen-reader pass, at the polish phase;
+- narrowing Tailwind's source scan, at the polish step;
+- the permission-gated display tests of ADR 0009 (R23, R24), with the first screen that gates a control.
+
+**Περίληψη:** Αυτό το έγγραφο μετατρέπει το «Apple-like» σε κανόνες που ελέγχονται: επτά χρώματα (tokens) και τίποτε άλλο, κλειστές κλίμακες για απόσταση, γραμματοσειρά και κίνηση, ορατό focus ring, και ανώτατο όριο αντίθεσης ανά ζεύγος. Ό,τι μπορεί να ελεγχθεί από μηχανή (lint, tests) ελέγχεται, και ό,τι όχι αναφέρεται ρητά ως γνωστό κενό. Στην έκδοση 3 (κλείσιμο του βήματος d) προστέθηκαν: τα components του React Aria και το δικό μας toast· ο κανόνας για κουμπιά που εξαρτώνται από δικαιώματα (κρύβεται ό,τι ο ρόλος δεν μπορεί ποτέ να χρησιμοποιήσει, απενεργοποιείται με ορατό λόγο ό,τι είναι προσωρινά μη διαθέσιμο, το upgrade prompt το βλέπει μόνο ρόλος με δικαίωμα billing, και ο server αποφασίζει πάντα)· η απόφαση για το scrim των dialogs (50%, 3.27:1)· οι λίστες «κάνε» και «μην κάνεις» για την Apple-like λιτότητα· και η σημείωση να τρέχει το `pnpm guard` μόνο μετά από πλήρες `pnpm test`. Ο κανόνας για τα δικαιώματα είναι προς το παρόν κανόνας στο χαρτί, χωρίς οθόνη και χωρίς test· οι έλεγχοι σε πραγματικό browser και σε συσκευή Apple μένουν για αργότερα.
