@@ -66,6 +66,67 @@ export function startedAt(name: string): number | undefined {
   return Number.isFinite(time) ? time : undefined;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// The bootstrap lock (data foundation sub-step 7, decision D5, landing row "Make the bootstrap safe for concurrent
+// runs", found in step c2, note N94).
+//
+// The problem. Every run builds its own template database, and `bootstrapRoles` sets the three roles. Roles belong to
+// the SERVER, not to a database, so two runs at once change the same three rows of pg_authid, and PostgreSQL answers
+// the loser with "tuple concurrently updated". `bootstrapRoles` already holds an advisory lock, but a transaction-level
+// one, and advisory locks are per DATABASE: two runs have two template databases, so they take two different locks
+// and never see each other.
+//
+// The fix. One lock on ONE database that every run shares and nobody drops: `postgres`, which exists on every server.
+// It is a SESSION-level lock taken on a client of its own, opened for this and nothing else, and closed in `finally`:
+// ending the session releases it, even if the process is killed (the server notices the dead connection), so a crashed
+// run cannot hold it for ever.
+//
+// Why this does not break the scan against session-level advisory locks (tools/src/policy/db-sql-rules.ts, note N123):
+// that scan covers packages/db/src and packages/db/drizzle, the code that ships. A session lock is banned there
+// because on a POOLED connection it outlives the transaction and stays on a connection the next caller reuses
+// (note N59). Here there is no pool: the connection is dedicated, and it is closed, not returned. The harness is test
+// support, outside the scan, and a second test (tools/test/db-sql-rules.test.ts) holds that this is the ONLY session
+// lock of test support besides the spike's own evidence of N59.
+// ---------------------------------------------------------------------------------------------------------------
+
+/** The database that holds the lock. Advisory locks are per database, so every run must use the same one. */
+export const BOOTSTRAP_LOCK_DATABASE = "postgres";
+/** The text the lock key is hashed from. */
+export const BOOTSTRAP_LOCK_NAME = "saas-platform:harness-bootstrap";
+/** Longer than any bootstrap takes even with several runs queued, short enough that a stuck holder is an error. */
+const BOOTSTRAP_LOCK_WAIT_MS = 120_000;
+
+/**
+ * Runs `run` while holding the bootstrap lock. Used by `buildTemplate` around the role statements, and by nothing
+ * else. Waits at most `waitMs` for the lock, then fails with a message instead of hanging (`lock_timeout` is given
+ * to the connection at start, so no `SET` statement is needed).
+ */
+export async function withBootstrapLock<T>(
+  run: () => Promise<T>,
+  waitMs = BOOTSTRAP_LOCK_WAIT_MS,
+): Promise<T> {
+  const client = new pg.Client({
+    connectionString: urlForDatabase(BOOTSTRAP_LOCK_DATABASE),
+    options: `-c lock_timeout=${waitMs}`,
+  });
+  await client.connect();
+  try {
+    try {
+      await client.query("SELECT pg_advisory_lock(hashtext($1))", [BOOTSTRAP_LOCK_NAME]);
+    } catch (error) {
+      if ((error as { code?: string }).code === "55P03") {
+        throw new HarnessError(
+          `waited ${waitMs / 1000} s for the bootstrap lock on database "${BOOTSTRAP_LOCK_DATABASE}": another test run holds it, or one died while holding it (a dead session would have released it)`,
+        );
+      }
+      throw error;
+    }
+    return await run();
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
 async function withAdmin<T>(run: (client: pg.Client) => Promise<T>): Promise<T> {
   const client = new pg.Client({ connectionString: adminUrl() });
   await client.connect();
@@ -91,12 +152,15 @@ export async function buildTemplate(runId: string): Promise<TemplateInfo> {
   await withAdmin((admin) => admin.query(`CREATE DATABASE ${admin.escapeIdentifier(name)}`));
   try {
     const urls = roleUrlsFor(name);
-    await bootstrapRoles({
-      adminUrl: urlForDatabase(name),
-      runtimeUrl: urls.runtime,
-      migrationUrl: urls.migration,
-      erasureUrl: urls.erasure,
-    });
+    // The role statements are the only part that touches the server's roles: one run at a time (see above).
+    await withBootstrapLock(() =>
+      bootstrapRoles({
+        adminUrl: urlForDatabase(name),
+        runtimeUrl: urls.runtime,
+        migrationUrl: urls.migration,
+        erasureUrl: urls.erasure,
+      }),
+    );
     const migrate = await runOps(["migrate"], { MIGRATION_DATABASE_URL: urls.migration });
     if (migrate.code !== 0) {
       throw new HarnessError(

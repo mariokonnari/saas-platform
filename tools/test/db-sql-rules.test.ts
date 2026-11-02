@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -196,5 +196,69 @@ describe("the real packages/db source and migrations are clean", () => {
     expect(scanSessionLocks("enqueue.ts", mutated)).toHaveLength(1);
     expect(scanSessionSet("enqueue.ts", real, "ts")).toEqual([]);
     expect(scanSessionSet("enqueue.ts", mutated, "ts")).toHaveLength(1);
+  });
+});
+
+// Data foundation sub-step 7 (note N140). The scan above covers packages/db/src and packages/db/drizzle, the code that
+// ships, where a session-level advisory lock is banned because on a POOLED connection it outlives the transaction
+// (note N59). The test harness takes one on purpose: a lock on a dedicated client that is closed, not returned. That is
+// not a violation, because test support is outside the scan; but "outside the scan" must not become "anywhere", so the
+// files of packages/db/test that mention a session lock are held to this list, each with its reason, and the bootstrap
+// lock itself is held to the one file.
+describe("session-level locks outside the shipped code (the bootstrap lock of the harness, note N140)", () => {
+  const testRoot = path.join(repoRoot, "packages", "db", "test");
+  const walk = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+      entry.isDirectory()
+        ? walk(path.join(dir, entry.name))
+        : entry.name.endsWith(".ts")
+          ? [path.join(dir, entry.name)]
+          : [],
+    );
+  const relative = (file: string) => path.relative(repoRoot, file).replaceAll("\\", "/");
+  const testFiles = walk(testRoot);
+  const read = (file: string) => readFileSync(file, "utf8");
+
+  it("only these files of packages/db/test mention a session-level advisory lock, and a new one fails here", () => {
+    const found = testFiles
+      .filter((file) => scanSessionLocks(relative(file), read(file)).length > 0)
+      .map(relative)
+      .sort();
+    expect(found).toEqual([
+      "packages/db/test/advisory-lock.test.ts", // the evidence of note N59: a session lock on a pooled connection leaks
+      "packages/db/test/bootstrap-lock.test.ts", // asks whether the bootstrap lock is held, with try-lock and unlock
+      "packages/db/test/harness.test.ts", // the proof of the connection cap (step c2) holds sessions with locks
+      "packages/db/test/support/cap-hold.ts", // the body of every file of that proof
+      "packages/db/test/support/harness.ts", // the bootstrap lock: one dedicated client on the database postgres
+    ]);
+  });
+
+  it("the bootstrap lock is taken in one place: withBootstrapLock is defined and called only in the harness's own file", () => {
+    const supportFiles = testFiles.filter((file) =>
+      relative(file).startsWith("packages/db/test/support/"),
+    );
+    const users = supportFiles
+      .filter((file) => /\bwithBootstrapLock\b/.test(read(file)))
+      .map(relative);
+    expect(users).toEqual(["packages/db/test/support/harness.ts"]);
+    // And nothing the application ships knows about it.
+    for (const file of dbSqlFiles(repoRoot).ts) {
+      expect(read(file), file).not.toMatch(/withBootstrapLock|harness-bootstrap/);
+    }
+  });
+
+  it("the scan of the shipped code does not read test support, which is why the harness lock is not a violation", () => {
+    const scanned = [...dbSqlFiles(repoRoot).ts, ...dbSqlFiles(repoRoot).sql];
+    expect(scanned.length).toBeGreaterThan(10);
+    expect(scanned.some((file) => file.replaceAll("\\", "/").includes("packages/db/test"))).toBe(
+      false,
+    );
+    expect(scanDbSql(repoRoot)).toEqual([]); // and the shipped code is clean, with the harness lock in place
+  });
+
+  it("control: the same lock written in a file of packages/db/src IS flagged", () => {
+    const lock = 'await client.query("SELECT pg_advisory_lock(hashtext($1))", ["x"]);';
+    expect(scanSessionLocks("packages/db/src/database.ts", lock)).toHaveLength(1);
+    expect(scanSessionLocks("packages/db/test/support/harness.ts", lock)).toHaveLength(1); // the text is the same; where it lives is what the scan scope decides
   });
 });
