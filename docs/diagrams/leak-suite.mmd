@@ -1,0 +1,32 @@
+flowchart TD
+    %% Data foundation, sub-step 6: how the cross-tenant leak suite proves isolation (decision notes N138 and N139).
+    %% Source of the diagram embedded in docs/project-brief.md. Keep the two in sync.
+    fixture["Fixture, seeded as the migration role:<br/>organizations A and B, each with an owner, an admin, a member, a viewer and two projects,<br/>plus one person who is a member of BOTH (a member of A, the owner of B)"]
+    fixture --> attack
+
+    subgraph attack["Every attack runs as ALL FOUR ROLES of A, through the public API, as the runtime role"]
+        direction TD
+        a1["projects: get, list, rename and remove of B's ids;<br/>create with a hostile organization, creator and id"]
+        a2["memberships: get and list, with the person in both;<br/>organizations: get"]
+        a3["verifyMembership with B's id;<br/>no context: undefined, forged, cast, a spread copy"]
+        a4["20 interleaved calls of A and B on a shared pool, with failures between them;<br/>text that looks like SQL"]
+    end
+
+    attack --> answer{"What came back?"}
+    answer -->|"null, false, a refusal,<br/>or only A's rows"| readback["Read B's rows back AS THE TABLE OWNER, straight from the database:<br/>unchanged, same counts, tables still there?"]
+    answer -->|"a row of B,<br/>or a changed row of B"| leak["LEAK: the test fails"]
+    readback -->|"unchanged"| pass["The test passes"]
+    readback -->|"changed"| leak
+
+    reg["registry.ts: every tenant-owned model and operation,<br/>each with the tag of the tests that cover it"] --> checks["registry.test.ts fails when a tenant-owned table, an operation<br/>or a tag has no match on the other side"]
+    ctrl["Control: an unscoped raw SELECT really leaks,<br/>and the suite's own detector must flag it"] --> proof["The suite can fail"]
+    pass --> guard["tools/protected-suites.json lists the files with a minTests:<br/>pnpm guard fails on a skipped, a missing or a vanished test"]
+    checks --> guard
+    proof --> guard
+
+    classDef good fill:#d1fae5,stroke:#047857,color:#1f2937
+    classDef bad fill:#fecaca,stroke:#b91c1c,color:#1f2937
+    classDef second fill:#fde68a,stroke:#b45309,color:#1f2937
+    class pass,proof,guard good
+    class leak bad
+    class reg,checks,ctrl second

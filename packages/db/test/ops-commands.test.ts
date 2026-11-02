@@ -16,6 +16,7 @@ import {
   runOps,
   type OpsResult,
 } from "./support/ops-cli.js";
+import { realJournalLength } from "./support/kit.js";
 
 // Step c2, sub-step 1: the REAL `ops bootstrap` and `ops migrate` (decision D4), run as child processes
 // against a throwaway database on the real PostgreSQL, with the real roles saas_runtime, saas_migration
@@ -312,7 +313,7 @@ describe("ops migrate, the real command line", SLOW, () => {
       s,
       "SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations",
     );
-    expect(applied[0]!.n).toBe(1); // the baseline: there are no product tables yet
+    expect(applied[0]!.n).toBe(realJournalLength()); // every migration of the journal, once
 
     const jobs = await grantsIn(s, "pgboss");
     expect(jobs.length).toBeGreaterThan(5);
@@ -358,7 +359,7 @@ describe("ops migrate, the real command line", SLOW, () => {
       (
         await query<{ n: number }>(s, "SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations")
       )[0]!.n,
-    ).toBe(1);
+    ).toBe(realJournalLength()); // a second run applies nothing
     expect(await grantsIn(s, "pgboss")).toEqual(jobs);
   });
 

@@ -3,5 +3,5 @@
 
 // expect: no-restricted-imports boundary:db-deep static
 import a from "@saas/db/dist/src/migrate.js";
-// expect: no-restricted-imports boundary:db-deep relative
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative
 import b from "../../../packages/db/src/migrate.js";

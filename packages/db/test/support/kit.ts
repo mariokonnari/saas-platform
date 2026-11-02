@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -23,9 +24,19 @@ function findPackageRoot(): string {
 export const packageRoot = findPackageRoot();
 const kitBin = path.join(packageRoot, "node_modules", "drizzle-kit", "bin.cjs");
 
-/** The migrations folder and schema the spike commits. */
-export const spikeSchema = path.join(packageRoot, "spike", "schema.ts");
-export const spikeMigrations = path.join(packageRoot, "spike", "drizzle");
+/** The real schema entry and the real migrations folder (data foundation sub-step 3), which `ops migrate` runs. */
+export const realSchema = path.join(packageRoot, "src", "schema", "index.ts");
+export const realSchemaTables = path.join(packageRoot, "src", "schema", "tables.ts");
+export const realMigrations = path.join(packageRoot, "drizzle");
+/** How many migrations the committed journal lists: what `drizzle.__drizzle_migrations` holds once `ops migrate` has run. */
+export function realJournalLength(): number {
+  const journal = JSON.parse(
+    readFileSync(path.join(realMigrations, "meta", "_journal.json"), "utf8"),
+  ) as { entries: unknown[] };
+  return journal.entries.length;
+}
+/** The committed dump of the catalog the real migrations build (drift prong 2). */
+export const expectedCatalogFile = path.join(packageRoot, "expected-catalog.txt");
 
 export interface KitResult {
   code: number | null;
@@ -112,10 +123,7 @@ export interface PendingCheck {
  * The drift check (S6): would `drizzle-kit generate` create a migration for this schema file against this
  * migrations folder? It runs on a COPY of the folder, so a failing check never leaves a file behind.
  */
-export async function pendingMigrations(
-  schema: string = spikeSchema,
-  migrations: string = spikeMigrations,
-): Promise<PendingCheck> {
+export async function pendingMigrations(schema: string, migrations: string): Promise<PendingCheck> {
   const scratch = makeScratchFolder();
   try {
     const out = path.join(scratch.dir, "drizzle");

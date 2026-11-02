@@ -237,3 +237,7 @@ sequenceDiagram
 - **What the spike showed:** Two ways of ignoring capital letters in emails both work; we picked the one that needs no database add-on, and a test with mixed-case input will guard the lookup.
 - **Caused by:** candidate amendment A13 of the project brief, status "ready to apply" after the runnable spike (sub-step G), applied in the amendments pass of 2026-10-23.
 - **The original text above is unchanged.**
+
+### 2026-11-02: the evidence for the `lower(email)` rule moved (evidence relocation)
+
+- The evidence cited above (`packages/db/test/capabilities.test.ts`, 5a and 5b) was deleted with the database spike in data-foundation sub-step 4; the unique index on `lower(email)` is now shown on the real `users` table by `packages/db/test/schema-constraints.test.ts`, the upsert findings are re-shown in sub-step 5, and the rest is where the Evidence relocation table of the project brief (note N134) says (`main` at `91122cd` still has every deleted file (`git show 91122cd:<path>`)); the original text above is unchanged.

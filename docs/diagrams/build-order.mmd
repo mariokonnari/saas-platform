@@ -1,11 +1,11 @@
 flowchart LR
     subgraph P1["1. Foundation"]
         direction TB
-        A1["(a) Documentation<br/>verification pass<br/>DONE"] --> A2["(b) Scaffold, DONE<br/>b1 skeleton, b2 services and env,<br/>b3 lint and guard, b4 shells,<br/>b5 CI, b6 README"] --> A3["(c) Runnable spike, DONE,<br/>pending merge<br/>Drizzle + pg-boss in one transaction,<br/>composite FK, CHECK, advisory lock,<br/>Fastify route spikes, raw-SQL ban"] --> A3b["(c2) Test harness and roles<br/>migration and runtime roles,<br/>template database, per-file databases,<br/>cleanup, parallelism cap"] --> A4["(d) Design foundation, DONE,<br/>pending merge<br/>d1 tokens and guards,<br/>d2 React Aria spike,<br/>d3 /design and own components,<br/>d4 React Aria wrappers<br/>and the close-out documents"]
+        A1["(a) Documentation<br/>verification pass<br/>DONE"] --> A2["(b) Scaffold, DONE<br/>b1 skeleton, b2 services and env,<br/>b3 lint and guard, b4 shells,<br/>b5 CI, b6 README"] --> A3["(c) Runnable spike, DONE<br/>Drizzle + pg-boss in one transaction,<br/>composite FK, CHECK, advisory lock,<br/>Fastify route spikes, raw-SQL ban"] --> A3b["(c2) Test harness and roles, DONE<br/>migration and runtime roles,<br/>template database, per-file databases,<br/>cleanup, parallelism cap"] --> A4["(d) Design foundation, DONE<br/>d1 tokens and guards,<br/>d2 React Aria spike,<br/>d3 /design and own components,<br/>d4 React Aria wrappers<br/>and the close-out documents"]
     end
     subgraph P2["2. Identity"]
         direction TB
-        B1["Data and tenancy<br/>users, organizations, memberships,<br/>projects, scoped layer, leak suite"] --> B2["Jobs and email"] --> B3["Auth<br/>sessions, password reset via jobs,<br/>verification, rate limiting"]
+        B1["Data and tenancy, DONE,<br/>pending merge<br/>users, organizations, memberships,<br/>projects, scoped layer, leak suite,<br/>bootstrap lock"] --> B2["Jobs and email"] --> B3["Auth<br/>sessions, password reset via jobs,<br/>verification, rate limiting"]
     end
     subgraph P3["3. Teams"]
         direction TB
@@ -21,5 +21,5 @@ flowchart LR
     classDef stretch stroke-dasharray: 5 5
     classDef done fill:#d1fae5,stroke:#047857,color:#1f2937
     classDef pending fill:#fde68a,stroke:#b45309,color:#1f2937
-    class A1,A2 done
-    class A3,A4 pending
+    class A1,A2,A3,A3b,A4 done
+    class B1 pending

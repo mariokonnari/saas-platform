@@ -15,4 +15,5 @@ tools/guard-fixtures
 tools/.tmp-guard
 
 # Written by drizzle-kit generate (SQL, snapshots and the journal) and reviewed as SQL; do not reformat.
-packages/db/spike/drizzle
+# Its snapshots hold arrays, which Prettier would wrap differently.
+packages/db/drizzle

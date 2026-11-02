@@ -4,6 +4,7 @@ import { defineConfig } from "eslint/config";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import tseslint from "typescript-eslint";
+import relativeWorkspace from "./eslint-rules/relative-workspace.js";
 
 // ---------------------------------------------------------------------------------------------
 // Boundary rules (ADR 0001 rule 7, ADR 0007 rule 1 and its apps/ops amendment) and the
@@ -21,17 +22,14 @@ import tseslint from "typescript-eslint";
 //   `require`, `vi.importActual("pg")`, a path alias in a tsconfig or `package.json#imports`:
 //   syntax cannot see them. Second guard: pnpm's strict resolution, because apps do not list the
 //   driver as a dependency (assumption 18; proven once the driver is installed, in the spike).
-// - A relative path that reaches into another workspace in a shape the patterns below do not match,
-//   for example a sibling folder (`../ops/src/x.js`): text cannot tell it from a legitimate folder.
-//   Second guard: `tsc -b`, but only for a workspace the importing project does NOT reference
-//   (`rootDir: "src"` plus an explicit file list gives TS6059 and TS6307; shown for apps/api to
-//   apps/ops and apps/worker to tools, in both shapes).
-// - Only partly guarded: a relative path into a workspace the project DOES reference. TypeScript
-//   accepts it as part of the referenced project, so it bypasses the package's `exports`. Since the
-//   raw-SQL sub-step, `boundary:db-deep` bans it for packages/db only (and `@saas/db/<subpath>` for
-//   everyone). Every other workspace pair (api to packages/shared, a sibling folder) is still open.
-//   Decided: a general "no relative import across workspaces" rule is built, with fixtures, in the
-//   first sub-step of the data foundation, before any data-layer code, and it replaces that slice.
+// - A relative path into another workspace is banned by `boundary:relative-workspace` (note N18, built in
+//   the data foundation): see eslint-rules/relative-workspace.js. It resolves the specifier against the
+//   importing file and fails when the target is in a different workspace (apps/<x>, packages/<x>, tools),
+//   whatever the shape, including a sibling folder (`../ops/src/x.js`). Files of the repository root stay
+//   legal. TypeScript accepts such a path for a workspace the project references, so `tsc -b` was never a
+//   guard for those; for a workspace it does not reference it still is (TS6059 and TS6307). What syntax
+//   cannot see (a computed specifier, `new URL(..., import.meta.url)`) keeps the second guards: pnpm's
+//   strict resolution for the driver (assumption 18).
 // - `// eslint-disable` comments: `noInlineConfig` below makes them inert and ESLint warns about
 //   each one, and `--max-warnings 0` turns the warning into a failure.
 //
@@ -41,14 +39,15 @@ import tseslint from "typescript-eslint";
 // tools/test/design-css.test.ts covers the stylesheets.
 //
 // Raw SQL and the public surface of @saas/db (decision note N71):
-// - `boundary:db-deep`: only the public entry of @saas/db may be imported, never a subpath.
+// - `boundary:db-deep`: only the public entry of @saas/db may be imported, never a subpath. Its relative-path
+//   branch was replaced by `boundary:relative-workspace` (data foundation, note N18).
 // - `boundary:db-createjobs`: `createJobs` is banned by name in api, worker and ops until
 //   exceptions-register row #18 is closed (it returns a PgBoss, whose `getDb().executeSql` runs raw SQL).
 // - Inside packages/db/src: `boundary:raw-sql` (`sql` from drizzle-orm, `new SQL()`), `boundary:connection`
 //   (`pg`) and `boundary:raw-call` (`.execute()`, `.query()`, `.$client`). The last is name-based: there
 //   is no type information (note N23), so a renamed method escapes it. Each file that legitimately needs
 //   one of them has its own block at the bottom (DB_EXCEPTIONS), with a reason and a register row.
-// - The tests and the spike under packages/db are outside this scope on purpose (note N71).
+// - The tests under packages/db are outside this scope on purpose (note N71).
 // - What no rule here can see: a function in packages/db that returns a connection or an SQL object
 //   to an app. That is the job of tools/test/db-public-surface.test.ts, which reads the types.
 // ---------------------------------------------------------------------------------------------
@@ -105,11 +104,8 @@ const TOOLS = {
 const DB_DEEP = {
   tag: "boundary:db-deep",
   message:
-    "Import @saas/db only through its public entry, never a subpath or a relative path into packages/db (ADR 0001 rule 7, ADR 0007 rule 1). A deep import bypasses the package's `exports`.",
-  regex:
-    `^@saas${SEP}db${SEP}` +
-    `|(?:^|${SEP})node_modules${SEP}@saas${SEP}db${SEP}` +
-    `|${REACH}packages${SEP}db(?:${SEP}|$)`,
+    "Import @saas/db only through its public entry, never a subpath or a path into its node_modules folder (ADR 0001 rule 7, ADR 0007 rule 1). A deep import bypasses the package's `exports`. A relative path into packages/db is banned by boundary:relative-workspace.",
+  regex: `^@saas${SEP}db${SEP}` + `|(?:^|${SEP})node_modules${SEP}@saas${SEP}db${SEP}`,
 };
 
 /** @type {Boundary} */
@@ -219,9 +215,32 @@ function boundaryRules(boundaries, { tests, extra = [] }) {
 const CODE_FILES = ["**/*.{js,mjs,cjs,ts,tsx}"];
 const TEST_FILES = ["**/*.test.{ts,tsx}", "**/test/**/*.{ts,tsx}"];
 
-// What packages/db/src may not do (note N71). The tests and the spike under packages/db are outside
-// this list on purpose: they are not reachable through the package's `exports`.
+// What packages/db/src may not do (note N71). The tests under packages/db are outside this list on
+// purpose: they are not reachable through the package's `exports`.
 const SRC_BOUNDARIES = [OPS, TOOLS, RAW_SQL, DB_CONNECTION, RAW_CALL];
+
+// What packages/db/test/leak may not do (decision D6, note N120): the same three forms as the source, with a
+// message that says where the SQL goes instead. `.query()` is banned with `sql` and `pg` because a client that a
+// helper hands back can run raw SQL without importing either.
+const LEAK_BOUNDARIES = [
+  OPS,
+  TOOLS,
+  {
+    ...RAW_SQL,
+    message:
+      "No raw SQL in the cross-tenant leak suite (decision D6, note N120). Put the statement in a function of packages/db/test/support/leak-db.ts and give it a name that says what it shows.",
+  },
+  {
+    ...DB_CONNECTION,
+    message:
+      "No pg in the cross-tenant leak suite (decision D6, note N120): it attacks through the public API. A direct read of the database is a function of packages/db/test/support/leak-db.ts.",
+  },
+  {
+    ...RAW_CALL,
+    message:
+      "No .query(), .execute() or .$client in the cross-tenant leak suite (decision D6, note N120): a raw statement belongs in packages/db/test/support/leak-db.ts.",
+  },
+];
 
 /**
  * Who may import what. The first profile covers everything not matched by a later one. A later
@@ -232,8 +251,12 @@ const PROFILES = [
   // packages/db is the only place that may import the driver and the ORM, and may reach itself by
   // any path, so it has no DB_DEEP.
   { name: "packages-db", scopes: ["packages/db"], boundaries: [OPS, TOOLS] },
-  // Inside packages/db the production source is stricter than the tests and the spike.
+  // Inside packages/db the production source is stricter than the tests.
   { name: "packages-db-src", scopes: ["packages/db/src"], boundaries: SRC_BOUNDARIES },
+  // The cross-tenant leak suite writes no SQL and opens no connection (decision D6, note N120): it attacks through
+  // the public API, and what it asks the database directly lives in packages/db/test/support/leak-db.ts, which is
+  // outside this profile. The three tags are the in-package ones, so tools/test/lint-leak-profile.test.ts reads them.
+  { name: "packages-db-leak", scopes: ["packages/db/test/leak"], boundaries: LEAK_BOUNDARIES },
   // apps/web may not import @saas/db at all, and that pattern already covers every deep form.
   { name: "apps-web", scopes: ["apps/web"], boundaries: [DRIVER, OPS, TOOLS, WEB_DB] },
   // api, worker and ops may import the public entry of @saas/db, but not createJobs (row #18).
@@ -490,10 +513,11 @@ const designBlocks = [
 /**
  * The files of packages/db/src that legitimately use something the in-package boundaries ban
  * (decision note N71). One block per file, naming the exact path (no glob), lifting only what the
- * file needs, and each carries its row in the exceptions register of the brief. Rows #16 and #17
- * (the lock module and the email lookup and upsert) are Proposed: their blocks are added together
- * with their files, because a block for a file that does not exist is an exception granted in
- * advance. tools/test/lint-db-exceptions.test.ts checks every entry.
+ * file needs, and each carries its row in the exceptions register of the brief. Row #16 (the lock
+ * module) is Proposed: its block is added together with its file, because a block for a file that
+ * does not exist is an exception granted in advance. Row #23 (verifyMembership, in context.ts) has no
+ * entry here on purpose: that file uses nothing these rules ban, so there is nothing to lift.
+ * tools/test/lint-db-exceptions.test.ts checks every entry.
  * @type {{ file: string, lifts: string[], register: number, reason: string }[]}
  */
 export const DB_EXCEPTIONS = [
@@ -524,6 +548,27 @@ export const DB_EXCEPTIONS = [
     register: 19,
     reason:
       "bootstrapRoles creates the three database roles and sets the database- and schema-level access: CREATE ROLE, GRANT and REVOKE are SQL text, run as the admin on its own client.",
+  },
+  {
+    file: "packages/db/src/schema/tables.ts",
+    lifts: [RAW_SQL.tag],
+    register: 21,
+    reason:
+      "The schema describes the CHECK constraints and the lower(email) unique index with the sql tag, which the query builder cannot express; the file defines tables and runs no query.",
+  },
+  {
+    file: "packages/db/src/database.ts",
+    lifts: [DB_CONNECTION.tag],
+    register: 22,
+    reason:
+      "The database module owns the one pg pool and the single transaction entry point: it checks a client out of the pool and releases it in finally (the Drizzle issue #6241 workaround, note N64).",
+  },
+  {
+    file: "packages/db/src/email.ts",
+    lifts: [RAW_SQL.tag, RAW_CALL.tag],
+    register: 17,
+    reason:
+      "The email lookup and insert are the one place that owns lower(email): they use the sql tag and .execute() for lower(email) = lower($1) and INSERT ... ON CONFLICT (lower(email)) DO NOTHING, which the query builder cannot express.",
   },
 ];
 
@@ -561,6 +606,14 @@ export default defineConfig([
     linterOptions: { noInlineConfig: true, reportUnusedDisableDirectives: "error" },
   },
   ...boundaryBlocks,
+  // Every code file: no relative import into another workspace (note N18). A separate rule from the
+  // profiles' no-restricted-* options, so no profile block replaces it.
+  {
+    name: "boundaries/relative-workspace",
+    files: CODE_FILES,
+    plugins: { workspace: relativeWorkspace },
+    rules: { "workspace/no-cross-workspace-relative-import": "error" },
+  },
   ...designBlocks,
   // Last, so that they replace the packages-db-src block for their one file (see boundaryRules).
   ...exceptionBlocks,

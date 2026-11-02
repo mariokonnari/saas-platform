@@ -1,0 +1,37 @@
+sequenceDiagram
+    %% Data foundation, sub-step 5: how a request reaches tenant data (decision notes N135 and N136).
+    %% Source of the diagram embedded in docs/project-brief.md. Keep the two in sync.
+    autonumber
+    participant App as Caller (the API, later)
+    participant C as context.ts (verifyMembership, assertIssued)
+    participant D as database.ts (withOrganization, runInTransaction)
+    participant R as Repositories (bound to the context)
+    participant P as PostgreSQL (runtime role)
+
+    App->>C: verifyMembership(db, userId, organizationId from the request)
+    C->>P: ONE query: memberships WHERE user_id AND organization_id
+    alt a row
+        P-->>C: the row
+        C-->>App: a frozen VerifiedContext built from the row, recorded in a private WeakSet
+    else no row, or an id that is not a uuid
+        C-->>App: null, the same answer for an unknown organization and a non-member
+    end
+
+    App->>D: withOrganization(db, context, use)
+    D->>C: assertIssued(context)
+    alt not issued by verifyMembership (forged, cast, copied, missing)
+        C-->>D: throws before any connection is taken
+        D-->>App: rejected
+    else issued
+        D->>P: pool.connect(), then BEGIN on that client
+        D->>R: use(scope), repositories bound to this transaction and this context
+        R->>P: every statement restricted by the context's organization_id
+        alt use throws, or BEGIN failed
+            D->>P: ROLLBACK where a transaction began
+            D->>D: finally: client.release(true), the client is destroyed
+        else use returns
+            D->>P: COMMIT
+            D->>D: finally: client.release(false), the client goes back
+        end
+        D-->>App: the result, or the error
+    end

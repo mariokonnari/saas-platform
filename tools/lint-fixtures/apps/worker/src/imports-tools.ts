@@ -25,13 +25,18 @@ export const h = require("@saas/tools");
 import i = require("@saas/tools");
 // expect: no-restricted-syntax boundary:tools import-type
 export type J = import("@saas/tools").K;
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative
 // expect: no-restricted-imports boundary:tools relative
 import l from "../../../tools/src/skipped-test-guard/check.js";
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative-dynamic
 // expect: no-restricted-syntax boundary:tools relative-dynamic
 export const m = await import("../../../tools/src/skipped-test-guard/check.js");
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative-require
 // expect: no-restricted-syntax boundary:tools relative-require
 export const n = require("../../../tools/src/skipped-test-guard/check.js");
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative-reexport
 // expect: no-restricted-imports boundary:tools relative-reexport
 export * from "../../../tools/src/skipped-test-guard/check.js";
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative-import-type
 // expect: no-restricted-syntax boundary:tools relative-import-type
 export type O = import("../../../tools/src/skipped-test-guard/check.js").P;

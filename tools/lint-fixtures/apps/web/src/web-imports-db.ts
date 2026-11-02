@@ -25,13 +25,18 @@ export const h = require("@saas/db");
 import i = require("@saas/db");
 // expect: no-restricted-syntax boundary:web-db import-type
 export type J = import("@saas/db").K;
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative
 // expect: no-restricted-imports boundary:web-db relative
 import l from "../../../packages/db/src/index.js";
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative-dynamic
 // expect: no-restricted-syntax boundary:web-db relative-dynamic
 export const m = await import("../../../packages/db/src/index.js");
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative-require
 // expect: no-restricted-syntax boundary:web-db relative-require
 export const n = require("../../../packages/db/src/index.js");
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative-reexport
 // expect: no-restricted-imports boundary:web-db relative-reexport
 export * from "../../../packages/db/src/index.js";
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative-import-type
 // expect: no-restricted-syntax boundary:web-db relative-import-type
 export type O = import("../../../packages/db/src/index.js").P;

@@ -30,19 +30,19 @@ export type J = import("@saas/db/dist/src/migrate.js").K;
 import j from "@saas/db/";
 // expect: no-restricted-imports boundary:db-deep node-modules
 import k from "../../node_modules/@saas/db/dist/src/index.js";
-// expect: no-restricted-imports boundary:db-deep relative
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative
 import l from "../../../packages/db/src/migrate.js";
-// expect: no-restricted-imports boundary:db-deep relative-package-folder
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative-package-folder
 import m from "../../../packages/db";
-// expect: no-restricted-imports boundary:db-deep relative-backslash
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative-backslash
 import n from "..\\..\\..\\packages\\db\\src\\migrate.js";
-// expect: no-restricted-imports boundary:db-deep relative-type-only
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative-type-only
 import type { O } from "../../../packages/db/dist/src/index.js";
-// expect: no-restricted-syntax boundary:db-deep relative-dynamic
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative-dynamic
 export const p = await import("../../../packages/db/src/migrate.js");
-// expect: no-restricted-syntax boundary:db-deep relative-require
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative-require
 export const q = require("../../../packages/db/src/migrate.js");
-// expect: no-restricted-imports boundary:db-deep relative-reexport
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative-reexport
 export * from "../../../packages/db/src/migrate.js";
-// expect: no-restricted-syntax boundary:db-deep relative-import-type
+// expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative-import-type
 export type R = import("../../../packages/db/src/migrate.js").S;

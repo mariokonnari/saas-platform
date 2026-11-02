@@ -1,0 +1,48 @@
+table memberships
+  column id uuid NOT NULL DEFAULT gen_random_uuid()
+  column organization_id uuid NOT NULL
+  column user_id uuid NOT NULL
+  column role text NOT NULL
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint memberships_organization_id_organizations_id_fk FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE RESTRICT
+  constraint memberships_organization_id_user_id_unique UNIQUE (organization_id, user_id)
+  constraint memberships_pkey PRIMARY KEY (id)
+  constraint memberships_role_check CHECK ((role = ANY (ARRAY['owner'::text, 'admin'::text, 'member'::text, 'viewer'::text])))
+  constraint memberships_user_id_users_id_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT
+  index CREATE UNIQUE INDEX memberships_organization_id_user_id_unique ON public.memberships USING btree (organization_id, user_id)
+  index CREATE UNIQUE INDEX memberships_pkey ON public.memberships USING btree (id)
+table organizations
+  column id uuid NOT NULL DEFAULT gen_random_uuid()
+  column name text NOT NULL
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint organizations_name_check CHECK (((name ~ '[^[:space:]]'::text) AND (length(name) <= 200)))
+  constraint organizations_pkey PRIMARY KEY (id)
+  index CREATE UNIQUE INDEX organizations_pkey ON public.organizations USING btree (id)
+table projects
+  column id uuid NOT NULL DEFAULT gen_random_uuid()
+  column organization_id uuid NOT NULL
+  column name text NOT NULL
+  column created_by_user_id uuid NOT NULL
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint projects_created_by_user_id_users_id_fk FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE RESTRICT
+  constraint projects_name_check CHECK (((name ~ '[^[:space:]]'::text) AND (length(name) <= 200)))
+  constraint projects_organization_id_id_unique UNIQUE (organization_id, id)
+  constraint projects_organization_id_name_unique UNIQUE (organization_id, name)
+  constraint projects_organization_id_organizations_id_fk FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE RESTRICT
+  constraint projects_pkey PRIMARY KEY (id)
+  index CREATE UNIQUE INDEX projects_organization_id_id_unique ON public.projects USING btree (organization_id, id)
+  index CREATE UNIQUE INDEX projects_organization_id_name_unique ON public.projects USING btree (organization_id, name)
+  index CREATE UNIQUE INDEX projects_pkey ON public.projects USING btree (id)
+table users
+  column id uuid NOT NULL DEFAULT gen_random_uuid()
+  column email text NOT NULL
+  column name text NOT NULL
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column updated_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint users_email_check CHECK (((email !~ '[[:space:][:cntrl:]]'::text) AND ((length(email) >= 3) AND (length(email) <= 254))))
+  constraint users_name_check CHECK (((name ~ '[^[:space:]]'::text) AND (length(name) <= 200)))
+  constraint users_pkey PRIMARY KEY (id)
+  index CREATE UNIQUE INDEX users_email_lower_unique ON public.users USING btree (lower(email))
+  index CREATE UNIQUE INDEX users_pkey ON public.users USING btree (id)

@@ -12,6 +12,7 @@ import {
   snapshotGrants,
 } from "./support/grants.js";
 import { trackClones, type CloneDatabase, type Role } from "./support/harness.js";
+import { realJournalLength } from "./support/kit.js";
 import { roleUrlsFor, runOps } from "./support/ops-cli.js";
 
 // The proofs of the three real roles (step c2, sub-step 3; ADR 0007 and ADR 0008 rules 6 and 7), on clones of
@@ -319,7 +320,7 @@ describe(
         const history = await admin.query(
           "SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations",
         );
-        expect(history.rows[0].n).toBe(1); // the baseline only: pg-boss's tables are not in the history
+        expect(history.rows[0].n).toBe(realJournalLength()); // the journal only: pg-boss's tables are not in the history
         const schema = await admin.query(
           `SELECT pg_get_userbyid(nspowner) AS owner,
                 has_schema_privilege($1, 'pgboss', 'USAGE') AS runtime_usage,
@@ -508,7 +509,7 @@ describe("5. assumption 24, with the real roles: a clone of the migrated templat
         .rows[0].n,
       boss: (await owner.query("SELECT count(*)::int AS n FROM pgboss.version")).rows[0].n,
     }));
-    expect(state).toEqual({ migrations: 1, boss: 1 });
+    expect(state).toEqual({ migrations: realJournalLength(), boss: 1 });
     const diff = compareGrants(readManifest(), await as(clone, "admin", snapshotGrants));
     expect(isClean(diff), describeDiff(diff)).toBe(true);
     // The cap this run applies keeps all the files that run at once within the server's connections (harness.test.ts shows the formula and measures the peak).

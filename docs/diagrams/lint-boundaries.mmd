@@ -17,7 +17,8 @@ flowchart LR
     C --> R3["regex patterns in both rules"]
     D --> T["tsc -b: TS6059 and TS6307<br/>when the workspace is not referenced"]
     E --> P["pnpm strict resolution:<br/>the driver is not a dependency of apps<br/>(proven in the spike, step c)"]
-    F --> X["no guard yet<br/>a general ban is built first in the data foundation,<br/>before any data-layer code<br/>(packages/db is guarded since sub-step F: boundary:db-deep)"]
+    F --> X["boundary:relative-workspace (note N18, data foundation)<br/>eslint-rules/relative-workspace.js resolves the path<br/>and fails when it lands in another workspace,<br/>in every import form and path shape"]
+    D --> X
     G --> N["noInlineConfig: the comment is inert<br/>and ESLint warns, --max-warnings 0 fails"]
 
     R1 --> M["tools/test/lint-boundaries.test.ts<br/>lints fixtures through the ESLint Node API<br/>and expects the rule IDs and tags"]
@@ -28,6 +29,5 @@ flowchart LR
     classDef caught fill:#d1fae5,stroke:#047857,color:#1f2937
     classDef second fill:#fde68a,stroke:#b45309,color:#1f2937
     classDef gap fill:#fecaca,stroke:#b91c1c,color:#1f2937
-    class R1,R2,R3,N,M caught
+    class R1,R2,R3,N,M,X caught
     class T,P second
-    class X gap

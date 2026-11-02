@@ -321,3 +321,7 @@ sequenceDiagram
 - **What the spike showed:** The migration tool cannot describe partitioned tables and would delete their partitions if asked to sync, so we write the audit tables by hand and keep the tool away from them.
 - **Caused by:** candidate amendment A1 of the project brief, status "ready to apply" after the runnable spike (sub-step G), applied in the amendments pass of 2026-10-23.
 - **The original text above is unchanged.**
+
+### 2026-11-02: the evidence for A1 was deleted with the spike and moves to S11 (evidence relocation)
+
+- The evidence cited in the amendment of 2026-10-23 (`packages/db/test/migrations.test.ts`, "a hand-written PARTITION BY table survives drizzle-kit", and its stand-in table) was deleted with the database spike in data-foundation sub-step 4, so the claim has no running test until the first sub-step of the audit foundation (S11) re-proves it on the real audit tables; where to read the deleted test is in the Evidence relocation table of the project brief (note N134) (`main` at `91122cd` still has every deleted file (`git show 91122cd:<path>`)); the original text above is unchanged.

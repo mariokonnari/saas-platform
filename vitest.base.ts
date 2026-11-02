@@ -29,9 +29,10 @@ export function workspaceVitestConfig(
       allowOnly: false,
       // No automatic retries that hide a flaky security test (ADR 0008 confirmed defaults).
       retry: 0,
-      // Workspaces that have no tests yet (db, web) must not fail the run. The skipped-test guard,
-      // not this flag, protects the suites that must exist.
-      passWithNoTests: true,
+      // A workspace with no tests fails the run (note N20, turned off in the data foundation, when
+      // packages/shared got its first test): no workspace passes vacuously. The skipped-test guard
+      // protects the suites that must exist; this keeps every other workspace honest.
+      passWithNoTests: false,
       reporters: ["default", "json"],
       outputFile: {
         json: fileURLToPath(new URL(`./reports/vitest/${workspace}.json`, import.meta.url)),

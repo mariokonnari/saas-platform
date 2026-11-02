@@ -320,3 +320,11 @@ This ADR defines no data model, so it has no ER diagram.
 - **What it means in plain words:** someone with the master key creates the three staff keys once, in a way that is safe to repeat and never prints a password, and only the renovation crew's key can change the building.
 - **Caused by:** the plan of step c2 and the owner's decision D1 of 2026-10-23.
 - **The original text above is unchanged.**
+
+### 2026-11-02: the evidence for A1 is deleted with the spike and moves to S11 (the audit foundation)
+
+- The test cited above as A1's evidence (`packages/db/test/migrations.test.ts`, "a hand-written PARTITION BY table survives drizzle-kit") and its stand-in table (`packages/db/spike/drizzle/0001_partitioned_stand_in.sql`) were deleted with `packages/db/spike/` in data-foundation sub-step 4 (note N132), so A1 stands without a test that runs until the first sub-step of the audit foundation (checklist S11, landing table) re-proves it on the real audit tables (see the Evidence relocation table of the project brief (note N134)); the original text above is unchanged.
+
+### 2026-11-02: the evidence cited by A2, A11 and A13 was deleted with the spike and moved (evidence relocation)
+
+- The test files that A2 (`migrations.test.ts`), A11 and A13 (`capabilities.test.ts`) cite as evidence were deleted with `packages/db/spike/` in data-foundation sub-step 4, so each claim is now read where the Evidence relocation table of the project brief (note N134) says (the two drift prongs and the `lower(email)` index on the real folder and tables, the upsert findings re-shown in sub-step 5, the rest in git: `main` at `91122cd` still has every deleted file (`git show 91122cd:<path>`)); the original text above is unchanged.

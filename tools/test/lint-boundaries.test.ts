@@ -12,7 +12,11 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const fixturesDir = path.join(repoRoot, "tools", "lint-fixtures");
-const GUARDED_RULES = new Set(["no-restricted-imports", "no-restricted-syntax"]);
+const GUARDED_RULES = new Set([
+  "no-restricted-imports",
+  "no-restricted-syntax",
+  "workspace/no-cross-workspace-relative-import",
+]);
 
 interface Finding {
   line: number;
@@ -118,20 +122,36 @@ describe("ADR 0007 and ADR 0008: lint fixtures that must fail", () => {
       "import-equals",
     ];
     const requiredDeep = [
-      ...required,
+      // `relative` is not a form of this boundary any more: a relative path is the relative-workspace rule's.
+      ...required.filter((form) => form !== "relative"),
       "inline-type",
       "dynamic-template",
       "import-equals",
       "import-type",
       "node-modules",
       "trailing-slash",
-      "relative-package-folder",
-      "relative-backslash",
-      "relative-type-only",
-      "relative-dynamic",
-      "relative-require",
-      "relative-reexport",
-      "relative-import-type",
+    ];
+    // The relative-workspace rule (note N18): every import form, and every shape of path.
+    const requiredRelativeWorkspace = [
+      "static",
+      "type-only",
+      "inline-type",
+      "reexport",
+      "reexport-all",
+      "dynamic",
+      "dynamic-template",
+      "require",
+      "require-template",
+      "import-equals",
+      "import-type",
+      "backslash",
+      "folder",
+      "dot-segments",
+      "sibling-folder",
+      "sibling-prefix",
+      "case-variant",
+      "leaves-repository",
+      "root-to-workspace",
     ];
     const requiredByTag: Record<string, string[]> = {
       "boundary:driver": required,
@@ -140,6 +160,7 @@ describe("ADR 0007 and ADR 0008: lint fixtures that must fail", () => {
       "boundary:tools": required,
       // Raw SQL and the public surface of @saas/db (decision note N71).
       "boundary:db-deep": requiredDeep,
+      "boundary:relative-workspace": requiredRelativeWorkspace,
       "boundary:db-createjobs": [...requiredByName, "namespace"],
       "boundary:raw-sql": [
         ...requiredByName,
@@ -209,7 +230,11 @@ describe("ADR 0007 and ADR 0008: lint fixtures that must fail", () => {
       "apps/api/src/allowed-imports.ts",
       "packages/db/test/allowed-driver.ts",
       "packages/db/test/uses-sql-and-driver.ts",
-      "packages/db/spike/uses-sql-and-driver.ts",
+      "packages/db/test/leak/allowed.ts",
+      "packages/db/test/support/raw-sql-allowed.ts",
+      "apps/api/src/relative-workspace-allowed.ts",
+      "apps/api/vitest.config.ts",
+      "tools/vitest.config.ts",
       "packages/db/src/allowed-in-src.ts",
       "apps/api/src/db-public-entry-allowed.ts",
       "apps/web/src/allowed-imports.ts",
@@ -222,9 +247,9 @@ describe("ADR 0007 and ADR 0008: lint fixtures that must fail", () => {
     });
   });
 
-  describe("known gaps (each has a second guard or a later rule)", () => {
-    it("a sibling-folder path into packages/db is not caught (decision note N18, data foundation)", () => {
-      const fixture = "packages/shared/src/db-deep-known-gap.ts";
+  describe("known gaps (each has a second guard)", () => {
+    it("a computed specifier, new URL() and createRequire() into packages/db are not caught by the relative-workspace rule (note N18)", () => {
+      const fixture = "packages/shared/src/relative-known-gaps.ts";
       expect(fixtures).toContain(fixture);
       expect(parseExpectations(sources.get(fixture)!)).toEqual([]);
       expect(actualFindings(fixture)).toEqual([]);

@@ -10,3 +10,4 @@ export {
   shutdownTimeoutMsSchema,
 } from "./env.js";
 export { healthResponseSchema, type HealthResponse } from "./health.js";
+export { ROLES, roleSchema, type Role } from "./roles.js";

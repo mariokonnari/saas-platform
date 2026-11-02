@@ -1,11 +1,24 @@
 {
   "suites": [
     {
-      "name": "stand-in for the always-run suites (ADR 0008 rule 5)",
-      "workspace": "tools",
-      "files": ["test/protected/standin.test.ts"],
-      "minTests": 1,
-      "standIn": true
+      "name": "table classification (ADR 0001 rule 6)",
+      "workspace": "packages/db",
+      "files": ["test/classification.test.ts"],
+      "minTests": 30
+    },
+    {
+      "name": "cross-tenant leak suite (ADR 0001, ADR 0008 rule 5)",
+      "workspace": "packages/db",
+      "files": [
+        "test/leak/projects.test.ts",
+        "test/leak/memberships.test.ts",
+        "test/leak/organizations.test.ts",
+        "test/leak/verify.test.ts",
+        "test/leak/isolation.test.ts",
+        "test/leak/registry.test.ts",
+        "test/leak/control.test.ts"
+      ],
+      "minTests": 108
     }
   ]
 }

@@ -1,0 +1,35 @@
+flowchart TD
+    %% Data foundation, sub-step 4: how the table-classification test decides (decision note N131).
+    %% Source of the diagram embedded in docs/project-brief.md. Keep the two in sync.
+    clone["A clone of the template that the real ops migrate built<br/>(read as the admin; the catalog is the same for every role)"]
+    clone --> read["Read the catalog:<br/>tables, views, materialized views and foreign tables of public<br/>(partitions folded into their parent), their columns and foreign keys, and every other schema<br/>(pg_* and information_schema are skipped by name)"]
+    decl["packages/db/src/schema/classification.ts:<br/>a kind and a one-line reason for every table of public<br/>and for every other schema as a whole"]
+    read --> rules
+    decl --> rules
+
+    subgraph rules["The rules, each with a failing control"]
+        direction TD
+        r1{"Every table, view, materialized view or foreign table<br/>of public declared? Every declaration a real one?"} -->|"no"| f1["undeclared-table / stale-table"]
+        r2{"Every other schema declared?<br/>Every declaration a real schema?"} -->|"no"| f2["undeclared-schema / stale-schema"]
+        r3{"Each reason non-blank, on one line?<br/>Exactly one table scoped by its own id,<br/>and it is organizations?"} -->|"no"| f3["reason / root"]
+        r4{"Tenant-owned, not the root<br/>(a view can never pass this):<br/>organization_id exists and is NOT NULL?"} -->|"no"| f4["tenant-column"]
+        r5{"organization_id has a single-column<br/>foreign key to organizations(id)?"} -->|"no"| f5["tenant-fk"]
+        r6{"Each foreign key from a tenant-owned table to another<br/>tenant-owned table (the root aside) pairs<br/>organization_id with organization_id?"} -->|"no"| f6["composite-fk"]
+    end
+
+    rules -->|"all yes"| ok["No problem: the test passes"]
+    f1 --> bad
+    f2 --> bad
+    f3 --> bad
+    f4 --> bad
+    f5 --> bad
+    f6 --> bad["The test fails and names every problem"]
+    note6["Rule 6 has no real instance yet: no table is a child of a<br/>tenant-owned table. It is shown on scratch tables inside a rolled-back transaction."]
+    r6 -.- note6
+
+    classDef pass fill:#d1fae5,stroke:#047857,color:#1f2937
+    classDef fail fill:#fecaca,stroke:#b91c1c,color:#1f2937
+    classDef second fill:#fde68a,stroke:#b45309,color:#1f2937
+    class ok pass
+    class f1,f2,f3,f4,f5,f6,bad fail
+    class note6 second

@@ -1,0 +1,27 @@
+sequenceDiagram
+    %% Data foundation, sub-step 7: how the test harness serializes the role statements of two runs on one server (decision note N140).
+    %% Source of the diagram embedded in docs/project-brief.md. Keep the two in sync.
+    autonumber
+    participant R1 as Test run 1 (harness)
+    participant R2 as Test run 2 (harness)
+    participant L as Database "postgres": the one lock database
+    participant T1 as Run 1's template database
+    participant T2 as Run 2's template database
+    participant AU as pg_authid: the roles, one set per SERVER
+
+    Note over R1,AU: Advisory locks belong to a DATABASE, roles belong to the SERVER. Each run has its own template database, so a lock taken there would not meet the other run's. Both take the lock on "postgres".
+    R1->>T1: CREATE DATABASE (its own template)
+    R2->>T2: CREATE DATABASE (its own template)
+    R1->>L: open a dedicated client, lock_timeout 120 s, pg_advisory_lock(hashtext(name)) at SESSION level
+    L-->>R1: granted
+    R2->>L: open a dedicated client, pg_advisory_lock(hashtext(name))
+    Note over R2,L: waits, and shows as an ungranted advisory lock in pg_locks
+    R1->>AU: bootstrapRoles: CREATE or ALTER ROLE for the three saas_* roles (with its own retries)
+    R1->>L: end the client, which ends the session and so releases the lock (in finally)
+    L-->>R2: granted
+    R2->>AU: bootstrapRoles: the same statements, now alone
+    R2->>L: end the client (in finally)
+    alt R2 waits longer than lock_timeout
+        L-->>R2: 55P03, translated to a HarnessError that names the lock and the database
+    end
+    Note over R1,AU: Only the harness takes this lock. Shipped code (packages/db/src, packages/db/drizzle) takes no session-level lock at all, which a scan keeps true.
