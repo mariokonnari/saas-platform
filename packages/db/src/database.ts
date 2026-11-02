@@ -1,0 +1,108 @@
+import { drizzle } from "drizzle-orm/node-postgres";
+import pg from "pg";
+import { assertIssued, type VerifiedContext } from "./context.js";
+import { attachReader, type Database, type Tx } from "./handle.js";
+import {
+  organizationScope,
+  unscopedScope,
+  type OrganizationScope,
+  type UnscopedScope,
+} from "./repositories/scope.js";
+
+// The database module (register row 22): the one pool, and the one way a transaction runs. Everything an
+// application does with tenant data goes through `withOrganization`, and everything it does without an
+// organization goes through `withUnscoped`; both run on `runInTransaction` and nothing else does.
+
+/** Waiting longer than this for a free connection is an error, not a request that hangs for ever. */
+const CONNECTION_TIMEOUT_MS = 10_000;
+
+const pools = new WeakMap<Database, pg.Pool>();
+
+/**
+ * Opens the pool. The connection string is the RUNTIME role's, handed in by the caller: this module reads no
+ * environment variable. `onError` receives the errors of idle connections (a restarted server, say), which the
+ * pool discards by itself; with no listener an idle error would take the process down.
+ */
+export function createDatabase(options: {
+  connectionString: string;
+  max?: number;
+  onError?: (error: Error) => void;
+}): Database {
+  return databaseFromPool(
+    new pg.Pool({
+      connectionString: options.connectionString,
+      connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
+      ...(options.max === undefined ? {} : { max: options.max }),
+    }),
+    options.onError,
+  );
+}
+
+/**
+ * Wraps a pool that already exists. NOT exported from the package entry: `createDatabase` is the public way. It
+ * is a seam for tests that need a pool whose clients can be made to fail (the failing-BEGIN test of note N64).
+ */
+export function databaseFromPool(
+  pool: pg.Pool,
+  onError: (error: Error) => void = () => undefined,
+): Database {
+  pool.on("error", onError);
+  const database: Database = Object.freeze({ close: () => pool.end() });
+  pools.set(database, pool);
+  const reader = drizzle({ client: pool });
+  attachReader(database, (use) => use(reader));
+  return database;
+}
+
+function poolOf(database: Database): pg.Pool {
+  const pool = pools.get(database);
+  if (pool === undefined) throw new Error("this is not a Database made by createDatabase");
+  return pool;
+}
+
+/**
+ * THE ONE PLACE A TRANSACTION RUNS (a scan test fails on any other `.transaction(` in this package).
+ *
+ * Why not `drizzle(pool).transaction(...)`: Drizzle runs BEGIN before its try/finally, so when BEGIN fails the
+ * client it took from the pool is never given back, and a few such failures empty the pool (issue #6241,
+ * reproduced on 0.45.4, note N64). Here the client is checked out by us and released in `finally`, whatever
+ * happens, so nothing leaks.
+ *
+ * A client whose transaction failed is destroyed instead of returned (`release(true)`): after a failure the
+ * safe assumption is that nothing is known about the connection, and the next request gets a fresh one. A
+ * constraint violation is rare, so the cost is one reconnect.
+ */
+async function runInTransaction<T>(pool: pg.Pool, run: (tx: Tx) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  let failed = false;
+  try {
+    return await drizzle({ client }).transaction(run);
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    client.release(failed);
+  }
+}
+
+/**
+ * Runs `use` in one transaction, scoped to the organization of `context` and to nothing else. The context must be
+ * one that `verifyMembership` issued: a type error otherwise, and, because a type is erased, a refusal here at run
+ * time for a forged, cast, copied or missing one. The check runs before a connection is taken.
+ */
+export async function withOrganization<T>(
+  database: Database,
+  context: VerifiedContext,
+  use: (scope: OrganizationScope) => Promise<T>,
+): Promise<T> {
+  assertIssued(context);
+  return runInTransaction(poolOf(database), (tx) => use(organizationScope(tx, context)));
+}
+
+/** Runs `use` in one transaction with the scope for calls that have no organization: global tables only. */
+export async function withUnscoped<T>(
+  database: Database,
+  use: (scope: UnscopedScope) => Promise<T>,
+): Promise<T> {
+  return runInTransaction(poolOf(database), (tx) => use(unscopedScope(tx)));
+}

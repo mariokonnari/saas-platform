@@ -4,7 +4,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
-  checkPublicSurfaces,
+  analysePublicSurfaces,
+  compareWithAllowlist,
   compareWithKnownGaps,
   type KnownGap,
   type SurfaceViolation,
@@ -58,6 +59,17 @@ const clean = (name: string, text: string): Control => ({
 });
 
 const realText = readFileSync(realEntry, "utf8");
+/** The frozen allowlist of export names (note N73): edited only in the change that adds or removes an export. */
+const allowed = JSON.parse(
+  readFileSync(path.join(repoRoot, "tools", "src", "db-surface", "allowed-exports.json"), "utf8"),
+) as string[];
+// Controls for the allowlist: copies of the real entry (two folders below src, so the relative imports are moved up
+// two levels) with one export added and one removed. They share the program of the controls below.
+const copyOfReal = realText.replaceAll('from "./', 'from "../../');
+const nameControls = {
+  "adds an export nobody listed": `${copyOfReal}\nexport const surprise = 1;\n`,
+  "removes a listed export": copyOfReal.replace(/^export \{ enqueue \} from .*\n/m, ""),
+} as const;
 
 const controls: Control[] = [
   leak("re-exports sql", 'export { sql } from "drizzle-orm";', "sql", "name"),
@@ -181,7 +193,10 @@ const controls: Control[] = [
 ];
 
 const entryOf = (index: number) => path.join(virtualDir, `c${index}`, "entry.ts");
+const nameEntry = (key: keyof typeof nameControls) =>
+  path.join(virtualDir, `n-${key.replaceAll(" ", "-")}`, "entry.ts");
 let results: Map<string, SurfaceViolation[]>;
+let exportNames: Map<string, string[]>;
 const names = (violations: SurfaceViolation[]) => violations.map((v) => v.exportName);
 
 beforeAll(() => {
@@ -191,11 +206,20 @@ beforeAll(() => {
       virtualFiles[path.join(virtualDir, `c${index}`, file)] = text;
     }
   });
-  results = checkPublicSurfaces({
-    entries: [realEntry, ...controls.map((_, index) => entryOf(index))],
+  for (const key of Object.keys(nameControls) as (keyof typeof nameControls)[]) {
+    virtualFiles[nameEntry(key)] = nameControls[key];
+  }
+  const analysis = analysePublicSurfaces({
+    entries: [
+      realEntry,
+      ...controls.map((_, index) => entryOf(index)),
+      ...(Object.keys(nameControls) as (keyof typeof nameControls)[]).map(nameEntry),
+    ],
     tsconfig,
     virtualFiles,
   });
+  results = analysis.violations;
+  exportNames = analysis.exportNames;
 }, 120_000);
 
 describe("the real public entry of @saas/db", () => {
@@ -242,6 +266,57 @@ describe("the real public entry of @saas/db", () => {
     } catch (error) {
       expect((error as { code?: string }).code).toBe("MODULE_NOT_FOUND");
     }
+  });
+});
+
+describe("the frozen allowlist of export names (note N73)", () => {
+  it("the real entry exports exactly the names on the list: none added, none removed", () => {
+    expect(compareWithAllowlist(exportNames.get(realEntry)!, allowed)).toEqual({
+      added: [],
+      removed: [],
+    });
+  });
+
+  it("the list is sorted, has no duplicate, and is not empty (so an empty list cannot pass)", () => {
+    expect(allowed.length).toBeGreaterThan(30);
+    expect(allowed).toEqual([...allowed].sort());
+    expect(new Set(allowed).size).toBe(allowed.length);
+  });
+
+  it("has the names of the scoped layer, and none of its internals", () => {
+    for (const name of [
+      "createDatabase",
+      "verifyMembership",
+      "withOrganization",
+      "withUnscoped",
+      "VerifiedContext",
+    ]) {
+      expect(allowed, name).toContain(name);
+    }
+    for (const internal of [
+      "databaseFromPool",
+      "readOnce",
+      "assertIssued",
+      "attachReader",
+      "organizationScope",
+      "usersScope",
+    ]) {
+      expect(exportNames.get(realEntry), internal).not.toContain(internal);
+    }
+  });
+
+  it("negative control: an entry that adds an export nobody listed is reported as added", () => {
+    const names = exportNames.get(nameEntry("adds an export nobody listed"))!;
+    expect(compareWithAllowlist(names, allowed)).toEqual({ added: ["surprise"], removed: [] });
+  });
+
+  it("negative control: an entry that removes a listed export is reported as removed", () => {
+    const names = exportNames.get(nameEntry("removes a listed export"))!;
+    expect(compareWithAllowlist(names, allowed)).toEqual({ added: [], removed: ["enqueue"] });
+  });
+
+  it("a renamed export shows as one added and one removed", () => {
+    expect(compareWithAllowlist(["b", "c"], ["a", "c"])).toEqual({ added: ["b"], removed: ["a"] });
   });
 });
 

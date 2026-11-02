@@ -486,10 +486,11 @@ const designBlocks = [
 /**
  * The files of packages/db/src that legitimately use something the in-package boundaries ban
  * (decision note N71). One block per file, naming the exact path (no glob), lifting only what the
- * file needs, and each carries its row in the exceptions register of the brief. Rows #16, #17 and
- * #22 (the lock module, the email lookup and upsert, the database module) are Proposed: their blocks
- * are added together with their files, because a block for a file that does not exist is an exception
- * granted in advance. tools/test/lint-db-exceptions.test.ts checks every entry.
+ * file needs, and each carries its row in the exceptions register of the brief. Row #16 (the lock
+ * module) is Proposed: its block is added together with its file, because a block for a file that
+ * does not exist is an exception granted in advance. Row #23 (verifyMembership, in context.ts) has no
+ * entry here on purpose: that file uses nothing these rules ban, so there is nothing to lift.
+ * tools/test/lint-db-exceptions.test.ts checks every entry.
  * @type {{ file: string, lifts: string[], register: number, reason: string }[]}
  */
 export const DB_EXCEPTIONS = [
@@ -527,6 +528,20 @@ export const DB_EXCEPTIONS = [
     register: 21,
     reason:
       "The schema describes the CHECK constraints and the lower(email) unique index with the sql tag, which the query builder cannot express; the file defines tables and runs no query.",
+  },
+  {
+    file: "packages/db/src/database.ts",
+    lifts: [DB_CONNECTION.tag],
+    register: 22,
+    reason:
+      "The database module owns the one pg pool and the single transaction entry point: it checks a client out of the pool and releases it in finally (the Drizzle issue #6241 workaround, note N64).",
+  },
+  {
+    file: "packages/db/src/email.ts",
+    lifts: [RAW_SQL.tag, RAW_CALL.tag],
+    register: 17,
+    reason:
+      "The email lookup and insert are the one place that owns lower(email): they use the sql tag and .execute() for lower(email) = lower($1) and INSERT ... ON CONFLICT (lower(email)) DO NOTHING, which the query builder cannot express.",
   },
 ];
 

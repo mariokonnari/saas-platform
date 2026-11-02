@@ -53,8 +53,10 @@ beforeAll(async () => {
 }, 60_000);
 
 describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
-  it("has the five registered modules", () => {
+  it("has the seven registered modules", () => {
     expect(exceptions.map((e) => e.file).sort()).toEqual([
+      "packages/db/src/database.ts",
+      "packages/db/src/email.ts",
       "packages/db/src/jobs/enqueue.ts",
       "packages/db/src/jobs/install.ts",
       "packages/db/src/migrate.ts",
@@ -84,7 +86,7 @@ describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
     }
   });
 
-  it.each([13, 14, 15, 16, 17, 18, 19, 20, 21, 22])("the register has a row #%i", (row) => {
+  it.each([13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23])("the register has a row #%i", (row) => {
     expect(register.has(row), `row ${row}`).toBe(true);
   });
 
@@ -108,9 +110,27 @@ describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
       if (row < 13 || !/\|\s*Proposed\s*\|\s*$/.test(text)) continue;
       expect(blocked.has(row), `row #${row} is Proposed but has a scoped block`).toBe(false);
     }
-    // The rows the data foundation still has to build are Proposed today (16, 17 and 22).
-    for (const row of [16, 17, 22]) expect(register.get(row), `row #${row}`).toMatch(/Proposed/);
+    // The one row the data foundation does not build is Proposed today (16, the lock module). Rows 17 and 22
+    // were registered with their files in sub-step 5.
+    for (const row of [16]) expect(register.get(row), `row #${row}`).toMatch(/Proposed/);
   });
+
+  // Row 23 (verifyMembership) is an exception to ADR 0001 rule 5, not to the lint rules: it lifts nothing, so it has
+  // no block, and the file it names is linted with every in-package rule on and passes.
+  it(
+    "row #23 is Registered, names context.ts, has no block, and the real file is clean with every rule on",
+    async () => {
+      const text = register.get(23)!;
+      expect(text).toContain("packages/db/src/context.ts");
+      expect(text).toContain("verifyMembership");
+      expect(text).toMatch(/|s*Registereds*|s*$/);
+      expect(exceptions.some((e) => e.register === 23)).toBe(false);
+      expect(exceptions.some((e) => e.file === "packages/db/src/context.ts")).toBe(false);
+      const [result] = await eslint.lintFiles([path.join(repoRoot, "packages/db/src/context.ts")]);
+      expect(result!.messages).toEqual([]);
+    },
+    ESLINT_TEST_TIMEOUT_MS,
+  );
 
   it("row #18 records the createJobs gap that the surface test and the lint rule point at", () => {
     const text = register.get(18)!;
@@ -122,6 +142,8 @@ describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
   // the rules the exception lifts. A lift the file no longer needs fails here, and so does a use the
   // exception does not cover (which would mean the real file is not clean under its own block).
   it.each([
+    "packages/db/src/database.ts",
+    "packages/db/src/email.ts",
     "packages/db/src/migrate.ts",
     "packages/db/src/jobs/install.ts",
     "packages/db/src/jobs/enqueue.ts",

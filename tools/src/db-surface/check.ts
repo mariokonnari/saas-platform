@@ -16,7 +16,7 @@ import ts from "typescript";
 // What it does NOT see: a parameter type (an app that must pass in a Drizzle transaction is not a leak of
 // one), a function that returns something harmless today and a connection tomorrow (the types are checked
 // as they are), a leak through a `any`-typed export, and anything past the depth limit. The frozen
-// allowlist of export names, planned for the data foundation, is the second layer for those.
+// allowlist of export names (`compareWithAllowlist`, data foundation sub-step 5) is the second layer for those.
 
 /** Packages whose declarations must not appear in what the public entry returns or exports. */
 const BANNED_DECLARATIONS = /[\\/]node_modules[\\/](?:pg|@types[\\/]pg|drizzle-orm)[\\/]/;
@@ -196,11 +196,56 @@ function violationsOf(
   return violations.sort((a, b) => a.exportName.localeCompare(b.exportName));
 }
 
-/** Every violation of the public surface of each entry, keyed by the entry's path. */
-export function checkPublicSurfaces(options: SurfaceOptions): Map<string, SurfaceViolation[]> {
+/** The names an entry module exports (types included), sorted by code point. */
+function exportNamesOf(program: ts.Program, checker: ts.TypeChecker, entry: string): string[] {
+  const source = program.getSourceFile(entry);
+  const module = source && checker.getSymbolAtLocation(source);
+  if (!module) throw new Error(`entry not found: ${entry}`);
+  return checker
+    .getExportsOfModule(module)
+    .map((exported) => exported.getName())
+    .sort();
+}
+
+export interface SurfaceAnalysis {
+  /** Every violation of the public surface of each entry, keyed by the entry's path. */
+  violations: Map<string, SurfaceViolation[]>;
+  /** The export names of each entry, sorted: what the frozen allowlist is compared with. */
+  exportNames: Map<string, string[]>;
+}
+
+/** Both answers from ONE compiler program, which is the expensive part. */
+export function analysePublicSurfaces(options: SurfaceOptions): SurfaceAnalysis {
   const program = createProgram(options);
   const checker = program.getTypeChecker();
-  return new Map(options.entries.map((entry) => [entry, violationsOf(program, checker, entry)]));
+  return {
+    violations: new Map(
+      options.entries.map((entry) => [entry, violationsOf(program, checker, entry)]),
+    ),
+    exportNames: new Map(
+      options.entries.map((entry) => [entry, exportNamesOf(program, checker, entry)]),
+    ),
+  };
+}
+
+/** Every violation of the public surface of each entry, keyed by the entry's path. */
+export function checkPublicSurfaces(options: SurfaceOptions): Map<string, SurfaceViolation[]> {
+  return analysePublicSurfaces(options).violations;
+}
+
+/**
+ * The frozen allowlist of export names (data foundation sub-step 5, note N73): the second layer behind the type
+ * check above, which cannot see a parameter type, `any`, or a leak deeper than four levels. `added` are exports
+ * nobody listed, `removed` are listed names that are gone. Both must be empty: the list is edited, in review, in
+ * the same change that adds or removes an export.
+ */
+export function compareWithAllowlist(names: string[], allowed: string[]) {
+  const have = new Set(names);
+  const want = new Set(allowed);
+  return {
+    added: names.filter((name) => !want.has(name)).sort(),
+    removed: allowed.filter((name) => !have.has(name)).sort(),
+  };
 }
 
 export interface KnownGap {
