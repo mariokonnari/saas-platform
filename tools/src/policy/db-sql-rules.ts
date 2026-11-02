@@ -21,8 +21,8 @@ import path from "node:path";
 //
 // What a text scan cannot see: SQL built at run time from pieces, a statement split over two string literals
 // (the second one then starts with SET), and a mention inside a comment, which is flagged like code. There is
-// no inline exception (note N26): reword the comment. packages/db/test and packages/db/spike are out of scope
-// on purpose: the spike's controls use session-level locks and a plain SET to show what they do.
+// no inline exception (note N26): reword the comment. packages/db/test is out of scope on purpose: its
+// controls (the advisory-lock test) use session-level locks and a plain SET to show what they do.
 
 export type SqlRule = "session-lock" | "session-set" | "index-where";
 

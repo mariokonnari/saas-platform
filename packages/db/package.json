@@ -5,9 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
-    "generate": "drizzle-kit generate --config drizzle.config.ts",
-    "spike:migrate": "tsc -b && node dist/test/support/migrate-cli.js",
-    "spike:generate": "drizzle-kit generate --config spike/drizzle.config.ts"
+    "generate": "drizzle-kit generate --config drizzle.config.ts"
   },
   "exports": {
     ".": {

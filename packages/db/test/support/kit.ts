@@ -24,10 +24,6 @@ function findPackageRoot(): string {
 export const packageRoot = findPackageRoot();
 const kitBin = path.join(packageRoot, "node_modules", "drizzle-kit", "bin.cjs");
 
-/** The migrations folder and schema the spike commits. */
-export const spikeSchema = path.join(packageRoot, "spike", "schema.ts");
-export const spikeMigrations = path.join(packageRoot, "spike", "drizzle");
-
 /** The real schema entry and the real migrations folder (data foundation sub-step 3), which `ops migrate` runs. */
 export const realSchema = path.join(packageRoot, "src", "schema", "index.ts");
 export const realSchemaTables = path.join(packageRoot, "src", "schema", "tables.ts");
@@ -127,10 +123,7 @@ export interface PendingCheck {
  * The drift check (S6): would `drizzle-kit generate` create a migration for this schema file against this
  * migrations folder? It runs on a COPY of the folder, so a failing check never leaves a file behind.
  */
-export async function pendingMigrations(
-  schema: string = spikeSchema,
-  migrations: string = spikeMigrations,
-): Promise<PendingCheck> {
+export async function pendingMigrations(schema: string, migrations: string): Promise<PendingCheck> {
   const scratch = makeScratchFolder();
   try {
     const out = path.join(scratch.dir, "drizzle");

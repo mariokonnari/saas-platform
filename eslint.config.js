@@ -47,7 +47,7 @@ import relativeWorkspace from "./eslint-rules/relative-workspace.js";
 //   (`pg`) and `boundary:raw-call` (`.execute()`, `.query()`, `.$client`). The last is name-based: there
 //   is no type information (note N23), so a renamed method escapes it. Each file that legitimately needs
 //   one of them has its own block at the bottom (DB_EXCEPTIONS), with a reason and a register row.
-// - The tests and the spike under packages/db are outside this scope on purpose (note N71).
+// - The tests under packages/db are outside this scope on purpose (note N71).
 // - What no rule here can see: a function in packages/db that returns a connection or an SQL object
 //   to an app. That is the job of tools/test/db-public-surface.test.ts, which reads the types.
 // ---------------------------------------------------------------------------------------------
@@ -215,8 +215,8 @@ function boundaryRules(boundaries, { tests, extra = [] }) {
 const CODE_FILES = ["**/*.{js,mjs,cjs,ts,tsx}"];
 const TEST_FILES = ["**/*.test.{ts,tsx}", "**/test/**/*.{ts,tsx}"];
 
-// What packages/db/src may not do (note N71). The tests and the spike under packages/db are outside
-// this list on purpose: they are not reachable through the package's `exports`.
+// What packages/db/src may not do (note N71). The tests under packages/db are outside this list on
+// purpose: they are not reachable through the package's `exports`.
 const SRC_BOUNDARIES = [OPS, TOOLS, RAW_SQL, DB_CONNECTION, RAW_CALL];
 
 /**
@@ -228,7 +228,7 @@ const PROFILES = [
   // packages/db is the only place that may import the driver and the ORM, and may reach itself by
   // any path, so it has no DB_DEEP.
   { name: "packages-db", scopes: ["packages/db"], boundaries: [OPS, TOOLS] },
-  // Inside packages/db the production source is stricter than the tests and the spike.
+  // Inside packages/db the production source is stricter than the tests.
   { name: "packages-db-src", scopes: ["packages/db/src"], boundaries: SRC_BOUNDARIES },
   // apps/web may not import @saas/db at all, and that pattern already covers every deep form.
   { name: "apps-web", scopes: ["apps/web"], boundaries: [DRIVER, OPS, TOOLS, WEB_DB] },

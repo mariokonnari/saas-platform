@@ -14,9 +14,10 @@ import {
 // (note N55). The real repository must not run it from a package.json script, a workflow file or a
 // documented command, and each check has a negative control: a copy with one deliberate violation.
 //
-// What this does NOT cover: the spike's own test (packages/db/test/migrations.test.ts) runs `push` on
-// purpose, as the negative control that proves the tablesFilter is needed. It does so only against a
-// throwaway `spike_*` database. Code that builds a command at run time is invisible to a text check.
+// What this does NOT cover: code that builds a command at run time is invisible to a text check. (The
+// spike's test that ran `push` on purpose, against a throwaway database, was deleted in the data
+// foundation, sub-step 4, note N132; the strings below that name `spike/drizzle.config.ts` are only
+// samples for the matcher.)
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const read = (file: string) => readFileSync(path.join(repoRoot, file), "utf8");
