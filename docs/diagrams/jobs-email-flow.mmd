@@ -1,0 +1,34 @@
+sequenceDiagram
+    %% Jobs and email: the target flow of the demo (decision notes N142 to N150). Designed in sub-step 1, built in sub-steps 2 to 7.
+    %% Source of the diagram embedded in docs/project-brief.md. Keep the two in sync.
+    autonumber
+    actor Dev as Developer
+    participant Demo as demo:email (apps/worker, development only)
+    participant DB as PostgreSQL (runtime role)
+    participant W as Worker (createJobWorker, the only code that imports pg-boss, inside packages/db)
+    participant M as Mailer (SMTP, packages/core)
+    participant MP as Mailpit 127.0.0.1:8025
+
+    Dev->>Demo: pnpm demo:email alice@example.test
+    Demo->>DB: BEGIN (withUnscoped)
+    Demo->>DB: users.ensureByEmail (insert if absent, never overwrite)
+    Demo->>DB: scope.jobs.enqueue("email.send", { userId }) on the SAME transaction, policy short + singletonKey
+    alt commit
+        Demo->>DB: COMMIT, the user and the job exist together
+        Demo-->>Dev: job id and correlation id
+    else any failure, or an error swallowed inside the callback
+        Demo->>DB: ROLLBACK, no user and no job
+    end
+    W->>DB: claim the job (work, 1 at a time per slot)
+    W->>W: validate the payload (ids only), log queue, job id, attempt, correlation id
+    W->>DB: users.findById (unscoped scope) to get the address, which is never in the payload
+    W->>M: send(message, messageId from the dedupe key)
+    alt SMTP accepts
+        M->>MP: the message
+        W->>DB: complete the job
+    else transient failure
+        W->>DB: fail, retry with exponential backoff (5 retries, then the dead-letter queue and an error log)
+    else permanent failure (5xx)
+        W->>DB: complete as rejected, logged, no retry
+    end
+    Note over W,DB: A worker killed mid-job leaves the job active until expireInSeconds, then the supervisor retries it (proven: 4.4 s with expire 4 s, retry_count 1). If it died after the SMTP accept, the retry sends a second email: the accepted at-least-once window (ADR 0005)

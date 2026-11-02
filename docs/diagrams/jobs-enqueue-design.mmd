@@ -1,0 +1,17 @@
+flowchart TD
+    %% Jobs and email, sub-step 1: how a scope exposes the transaction for an atomic enqueue (decision notes N142 to N145).
+    %% Source of the diagram embedded in docs/project-brief.md and in the 2026-11-02 amendment of ADR 0005. Keep the copies in sync.
+    q{"How does a job join the transaction of a business write<br/>without the raw transaction reaching application code?"}
+    q --> A["A. A method on the scope: scope.jobs.enqueue(queue, payload)<br/>CHOSEN. The transaction is used inside packages/db and never returned"]
+    q --> B["B. Deferred: scope.jobs.after(...) collects jobs,<br/>database.ts sends them just before COMMIT"]
+    q --> C["C. An opaque TxHandle passed to enqueue(handle, context, ...)"]
+
+    A --> A1["Org scope: tenant queues only, organizationId taken from the context.<br/>Unscoped scope: system queues only (allowlist). The wrong kind is a type error and a run-time reject"]
+    A --> A2["Proven on pg-boss 12.38.0: send({db}) needs boss.start() (its queue lookup uses its own pool).<br/>A statement that fails inside the callback aborts the transaction,<br/>so a later enqueue THROWS and the commit silently rolls back everything, the earlier job too"]
+    B -.->|"against"| B1["No job id and no 'deduplicated' answer for the caller;<br/>a send failure shows up after the business code thinks it is done"]
+    C -.->|"against"| C1["Application code holds a transaction capability it can store or pass around;<br/>the caller must pass the organization correctly, which is the mistake to prevent"]
+
+    classDef chosen stroke-width:3px,fill:#d1fae5,stroke:#047857,color:#1f2937
+    classDef against fill:#fecaca,stroke:#b91c1c,color:#1f2937
+    class A chosen
+    class B1,C1 against

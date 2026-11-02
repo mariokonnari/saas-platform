@@ -328,3 +328,17 @@ This ADR defines no data model, so it has no ER diagram.
 ### 2026-11-02: the evidence cited by A2, A11 and A13 was deleted with the spike and moved (evidence relocation)
 
 - The test files that A2 (`migrations.test.ts`), A11 and A13 (`capabilities.test.ts`) cite as evidence were deleted with `packages/db/spike/` in data-foundation sub-step 4, so each claim is now read where the Evidence relocation table of the project brief (note N134) says (the two drift prongs and the `lower(email)` index on the real folder and tables, the upsert findings re-shown in sub-step 5, the rest in git: `main` at `91122cd` still has every deleted file (`git show 91122cd:<path>`)); the original text above is unchanged.
+
+### 2026-11-02: `packages/core` for server-side infrastructure, `pg-boss` only in `packages/db`, and a split public entry (jobs-and-email step)
+
+- **Original rule refined:** rule 10 ("Shared server-side logic gets its own package, created when first needed"), rule 1 (only `packages/db` touches the driver and raw SQL) and the amendment of 2026-10-21 that added `apps/ops`.
+- **What changed (decided by the owner, 2026-11-02):**
+  1. **The package is `packages/core`, created in the jobs-and-email step, for server-side infrastructure only: logging, graceful shutdown and mail.** It holds **no domain logic**, and it **imports nothing from `packages/db` and nothing from the apps** (it may import `packages/shared`). This is narrower than rule 10's example, which let such a package import `packages/db`; domain logic shared by the API and the worker (for example the Stripe mirror upsert) still needs its own decision when it first appears. The apps `api` and `worker` may import it; `apps/web` may not. **An import scan in `tools/` enforces it**, with a violating fixture for each direction.
+  2. **`pino` 10.4.0 is the logging library** (a direct dependency of `packages/core`; the API already runs it through Fastify). One redacting logger and one shutdown helper replace the two copies in `apps/api` and `apps/worker`, and the copies and their tests are deleted in the same change.
+  3. **`pg-boss` is imported only inside `packages/db`.** A lint rule bans it elsewhere, with a fixture for every import form (the `packages/db` tests keep access).
+  4. **`@saas/db` has two entries:** `@saas/db` (the scoped layer and the jobs facade, for `api` and `worker`) and `@saas/db/ops` (migrate, bootstrap, the pg-boss schema and queue creation, for `apps/ops`). The frozen allowlist of export names splits in two, the surface test runs on both, and the boundary rules let applications import only the first. The by-name ban of `createJobs` and its known-gap entry go away with the function.
+  5. **`createDatabase`'s `onError` becomes required**, and every app wires it to its logger.
+- **Evidence:** written by the sub-steps that build each item (the decision notes of the jobs-and-email step in the project brief). **Nothing in this entry is built yet.**
+- **What it means in plain words:** one shelf for the tools every server process needs, with a rule on the door that nothing about customers or money goes on it; and the vault key (`pg-boss`) stays in the vault.
+- **Caused by:** the landing rows "the shared server package", "split the public entry", "close register row 18" and "`createDatabase`'s `onError`", and the owner's decisions D3, D4 and D8 on the plan.
+- **The original text above is unchanged.**

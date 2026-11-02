@@ -286,3 +286,39 @@ sequenceDiagram
 - **What changed:** rule 8 defines a "system context" for jobs only. The project brief now defines one **unscoped context** used by system jobs and by API routes with no organization (login, password reset, the Stripe webhook route and the others on ADR 0011's explicit list). Jobs get the global-table allowlist only. API routes may also use a short list of named user-scoped functions (proposed, not yet confirmed). Enforcement is in code plus tests; a database-level system role is a listed stretch item. The rule that a system job cannot read or write tenant-owned tables is unchanged.
 - **Caused by:** the consistency review finding C-04.
 - **The original text above is unchanged.**
+
+### 2026-11-02: the jobs facade, the enqueue design and the job-context design (jobs-and-email step)
+
+- **Original rules refined:** rule 1 (enqueue in the same transaction), rule 2 (idempotent handlers), rule 3 (ids only), rule 4 (handlers build their tenant context from `organizationId`), rule 8 (the system context), the confirmed defaults (retries, dead letter, the worker as a separate entrypoint) and the known gap "At-least-once means rare duplicates".
+- **What changed (decided by the owner, 2026-11-02):**
+  1. **`pg-boss` is imported only inside `packages/db`.** Applications use a facade: `scope.jobs.enqueue(...)` for the producer side and `createJobWorker(...)` for the worker. `createJobs` leaves the application surface (exceptions-register row 18 closes in the same change), and the public entry splits into `@saas/db` (the scoped layer and the facade) and `@saas/db/ops` (migrate, bootstrap, the pg-boss schema and queue creation).
+  2. **The enqueue design is a method on the scope (option A).** `scope.jobs.enqueue(queue, payload)` runs on the scope's own transaction and never returns it. The organization scope accepts tenant queues and takes `organizationId` from the verified context, never from the caller; the unscoped scope accepts system queues only. A queue of the wrong kind is a type error and a run-time rejection (rule 8). Options B (jobs collected and sent just before COMMIT) and C (an opaque transaction handle) were rejected; the reasons are in the diagram below and in the decision notes of the project brief.
+  3. **A job never carries a `VerifiedContext`.** The payload is an envelope (version, correlation id) plus ids; it is validated with the registry's Zod schema at enqueue and again when the handler starts. The queue registry (`packages/shared`) is the one list of queue names, kinds (`system` or `tenant`), payload schemas and policies.
+  4. **The job-context design (recorded now, built later).** A handler of a **system** queue gets the unscoped scope (built in this step). A handler of a **tenant** queue gets a `JobContext`: organization-bound, issued only by the job layer after it finds the organization, carrying `organizationId` and no user and no role, with a narrower scope than a member's; a missing or foreign entity is a no-op (rule 4). A job that must act as a person calls `verifyActor()`, which verifies the membership again at run time and returns `null` once the person was removed (ADR 0002 rule 7). **Only the enqueue side is built in the jobs-and-email step.** The handler side of tenant jobs is built with the first real tenant job (orgs and invites); until then the real registry has system queues only and the tenant path is tested with a test-only registry. Exceptions-register row 24 stays Proposed with that trigger.
+  5. **Dedupe at enqueue** uses the queue policy `short` with a `singletonKey`, optionally with a time window. **No send-tracking table (ledger) is built now.** The duplicate window of the known gap stays, and is documented where it matters. A landing row adds a ledger when a duplicate email would cause harm or support needs delivery status.
+  6. **Retries and dead letter:** exponential backoff with a bounded number of attempts per queue, then a dead-letter queue that nothing consumes and an error log line; alerting and replay stay out of scope. **Session cleanup moves to the auth step:** it needs the `sessions` table, which that step creates; the jobs step's scheduled example is a test-only registry queue.
+- **Evidence (four experiments on pg-boss 12.38.0 and PostgreSQL 18.6, real output in the project brief, note N142):** `send({ db })` needs `start()` on the sender; a plain `singletonKey` does not dedupe, the policy `short` with a key does (while a job is queued) and `singletonSeconds` adds a slot-aligned window that a duplicate can straddle; `TestClock` drives cron and retry backoff without sleeps, and needs the right to create objects in the `pgboss` schema (so not the runtime role); a worker killed in the middle of a job leaves the job `active` until `expireInSeconds`, then it is retried and completed once by another worker.
+- **What it means in plain words:** the waiter writes the order ticket on the same page as the sale, but is never handed the ledger; the cooks (the worker) get a key to their own station when the order is read, never the waiter's badge; and a cook who vanishes mid-dish is noticed when the timer runs out, and the dish is cooked again.
+- **Diagrams:** [docs/diagrams/jobs-enqueue-design.mmd](../diagrams/jobs-enqueue-design.mmd) (embedded below), [docs/diagrams/jobs-context-design.mmd](../diagrams/jobs-context-design.mmd) and [docs/diagrams/jobs-email-flow.mmd](../diagrams/jobs-email-flow.mmd).
+- **Caused by:** exceptions-register row 18, the landing rows of the data foundation (the transaction exposure, a job never carries a context), and the owner's decisions D1 and D2 on the plan of the jobs-and-email step.
+- **The original text above is unchanged.**
+
+```mermaid
+flowchart TD
+    %% Jobs and email, sub-step 1: how a scope exposes the transaction for an atomic enqueue (decision notes N142 to N145).
+    %% Source of the diagram embedded in docs/project-brief.md and in the 2026-11-02 amendment of ADR 0005. Keep the copies in sync.
+    q{"How does a job join the transaction of a business write<br/>without the raw transaction reaching application code?"}
+    q --> A["A. A method on the scope: scope.jobs.enqueue(queue, payload)<br/>CHOSEN. The transaction is used inside packages/db and never returned"]
+    q --> B["B. Deferred: scope.jobs.after(...) collects jobs,<br/>database.ts sends them just before COMMIT"]
+    q --> C["C. An opaque TxHandle passed to enqueue(handle, context, ...)"]
+
+    A --> A1["Org scope: tenant queues only, organizationId taken from the context.<br/>Unscoped scope: system queues only (allowlist). The wrong kind is a type error and a run-time reject"]
+    A --> A2["Proven on pg-boss 12.38.0: send({db}) needs boss.start() (its queue lookup uses its own pool).<br/>A statement that fails inside the callback aborts the transaction,<br/>so a later enqueue THROWS and the commit silently rolls back everything, the earlier job too"]
+    B -.->|"against"| B1["No job id and no 'deduplicated' answer for the caller;<br/>a send failure shows up after the business code thinks it is done"]
+    C -.->|"against"| C1["Application code holds a transaction capability it can store or pass around;<br/>the caller must pass the organization correctly, which is the mistake to prevent"]
+
+    classDef chosen stroke-width:3px,fill:#d1fae5,stroke:#047857,color:#1f2937
+    classDef against fill:#fecaca,stroke:#b91c1c,color:#1f2937
+    class A chosen
+    class B1,C1 against
+```

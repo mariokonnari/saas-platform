@@ -72,9 +72,9 @@ Four phases, each step is one reviewable unit of work. The decisions (ADRs 0001 
    - **(c2) Test harness and roles: done and merged** (added in b6): the migration and runtime roles, the template database built by the real migration command (with the pg-boss schema step once the spike passes), per-file databases, cleanup, the parallelism cap, and the least-privilege tests of ADR 0008. It is the part of the original scaffold plan (its b3) that needs a real migration command, so it could not be built before the spike.
    - **(d) Design foundation: done and merged.** Four sub-steps, each reviewed on its own (the plan was approved on 2026-10-29; the decisions are notes N96 to N106 under "Design foundation decision notes (step d)"). **d1: Tailwind, the seven semantic tokens and the guards that hold them (done on its branch, `feat/design-foundation`).** **d2: the React Aria spike, done on its branch (GO for five components, our own toast; "Sub-step d2: results").** **d3, in three stops:** **d3a: self-hosted Inter and the font scan (done on its branch; "Sub-step d3a: results")**; **d3b: the dev-only `/design` page with the production-exclusion proof (done on its branch; "Sub-step d3b: results")**; **d3c: the five own components and the icons (done on its branch; "Sub-step d3c: results")**. **d4, in two stops:** **d4a: the React Aria wrappers and our toast on `/design`, with the scrim decision put to the owner (done on its branch; "Sub-step d4a: results"; the scrim decision is applied, note N116)**; **d4b: the close-out documents (done on its branch; "Sub-step d4b: results"): the final `docs/design-principles.md`, amendments A5, A12 and A17 applied to ADR 0009 on 2026-10-30, the indexes and the diagrams**. The hard-coded color and Tailwind arbitrary-value lint bans are built in d1.
 2. **Identity**
-   - **Data and tenancy: done, pending merge** (seven sub-steps on `feat/data-foundation`; "Data foundation decision notes (step e)" below, with the interview section at its end): creates the `users`, `organizations`, `memberships` and `projects` tables, the scoped data layer and the leak suite, and adds the bootstrap lock of the test harness. Organization selection is already decided (ADR 0011): the organization id is in the URL path and a single pre-handler verifies membership.
-   - **Jobs and email:** the email provider decision, the in-memory mailer and a local mail catcher, production use of pg-boss, retries and dead-letter handling, and the recurring session cleanup.
-   - **Auth:** sessions, password reset (sent through jobs), verification, and rate limiting, with the rate-limit storage decided in this step. "Verification" is read here as email-address verification, which is new in this order; its design is decided in the auth step.
+   - **Data and tenancy: done and merged** (`7684e1f`; seven sub-steps on `feat/data-foundation`; "Data foundation decision notes (step e)" below, with the interview section at its end): creates the `users`, `organizations`, `memberships` and `projects` tables, the scoped data layer and the leak suite, and adds the bootstrap lock of the test harness. Organization selection is already decided (ADR 0011): the organization id is in the URL path and a single pre-handler verifies membership.
+   - **Jobs and email: in progress** (plan approved 2026-11-02; seven sub-steps on `feat/jobs-and-email`; "Jobs and email decision notes (step f)" below): production use of pg-boss behind a facade inside `packages/db`, the worker with retries and a dead-letter queue, and a `Mailer` interface with an SMTP adapter and a local mail catcher (Mailpit). **The recurring session cleanup moves to the auth step** (it needs the `sessions` table; note N148), and the production email provider is decided at the deploy step (note N147).
+   - **Auth:** sessions, the recurring expired-session cleanup job (moved here from the jobs step), password reset (sent through jobs), verification, and rate limiting, with the rate-limit storage decided in this step. "Verification" is read here as email-address verification, which is new in this order; its design is decided in the auth step.
 3. **Teams:** audit foundation (verifying the partitioning behavior first), authorization foundation, orgs and invites (built behind the authorization foundation), projects (API/UI) and audit query endpoint/UI.
 4. **Money and ship:** Stripe, usage limits, security hardening, polish and deploy.
 
@@ -86,7 +86,7 @@ flowchart LR
     end
     subgraph P2["2. Identity"]
         direction TB
-        B1["Data and tenancy, DONE,<br/>pending merge<br/>users, organizations, memberships,<br/>projects, scoped layer, leak suite,<br/>bootstrap lock"] --> B2["Jobs and email"] --> B3["Auth<br/>sessions, password reset via jobs,<br/>verification, rate limiting"]
+        B1["Data and tenancy, DONE<br/>users, organizations, memberships,<br/>projects, scoped layer, leak suite,<br/>bootstrap lock"] --> B2["Jobs and email<br/>pg-boss facade, worker,<br/>retries, dead letter, mailer"] --> B3["Auth<br/>sessions, password reset via jobs,<br/>verification, rate limiting"]
     end
     subgraph P3["3. Teams"]
         direction TB
@@ -102,8 +102,8 @@ flowchart LR
     classDef stretch stroke-dasharray: 5 5
     classDef done fill:#d1fae5,stroke:#047857,color:#1f2937
     classDef pending fill:#fde68a,stroke:#b45309,color:#1f2937
-    class A1,A2,A3,A3b,A4 done
-    class B1 pending
+    class A1,A2,A3,A3b,A4,B1 done
+    class B2 pending
 ```
 
 Source: [docs/diagrams/build-order.mmd](diagrams/build-order.mmd). Keep the two in sync.
@@ -119,7 +119,7 @@ Each application table is created in exactly one step. Every table is classified
 | Foundation (c2) test harness and roles | none that last | The template database is built by the real migration command from an empty baseline. The pg-boss schema step is added to the migration command once the runnable spike passes. |
 | Foundation (d) design foundation | none | Frontend only. |
 | Identity: data and tenancy | `users` (global), `organizations` (tenant root), `memberships` (tenant-owned), `projects` (tenant-owned) | `memberships` includes its `role` column with the four-value database constraint (ADR 0004 rule 7; see the Amendments on ADR 0004). `users` has no credential columns yet. `projects` includes `created_by_user_id`. |
-| Identity: jobs and email | none beyond the pg-boss schema (infrastructure) | Any email send-tracking table is decided in this step and classified when created. |
+| Identity: jobs and email | none beyond the pg-boss schema (infrastructure) | No email send-tracking table is built in this step (decided 2026-11-02, note N144); a ledger would be classified when created. |
 | Identity: auth | `sessions` (global); credential storage for `users` (columns or a table); password-reset and email-verification token tables (global) | Each is classified when created. A rate-limit table exists only if this step chooses Postgres for rate-limit storage. |
 | Teams: audit foundation | `audit_logs`, `audit_subjects` (both tenant-owned, partitioned) | |
 | Teams: authorization foundation | none | The matrix lives in code. |
@@ -236,12 +236,13 @@ Status values: **Accepted** (decided in an ADR), **Registered** (listed by the r
 | 15 | The in-package raw-SQL rules (note N71) | **`enqueue` passes the `sql` tag to pg-boss.** `packages/db/src/jobs/enqueue.ts` may import `sql` from `drizzle-orm`. | 0005, 0007, N71 | `fromDrizzle(tx, sql)` is how pg-boss runs on the caller's Drizzle transaction (ADR 0005 rule 1). | Lifts only `boundary:raw-sql`, for this one file. No query text is written in it, and the helper sets `db`, so a caller cannot enqueue on another connection. Same meta-test. | Registered |
 | 16 | The in-package raw-SQL rules (note N71) | **The advisory-lock module** (planned file, its name is not fixed): `sql` for `pg_advisory_xact_lock` (ADR 0006, spike S7). | 0006, N71 | The lock is taken by a SQL function that the query builder cannot express. | The scoped block is added in the same change as the file, because a block for a file that does not exist grants an exception in advance. Lock keys derive from ids, never from request text; the two-transaction test from the spike moves into the real test suite. | Proposed |
 | 17 | The in-package raw-SQL rules (note N71) | **The email lookup and insert.** `packages/db/src/email.ts` may use the `sql` tag and `.execute()`. | 0002, N58, N71, N120 (D4) | The case-insensitive unique index is on `lower(email)`, so the lookup is `lower(email) = lower($1)` and the insert is `INSERT ... ON CONFLICT (lower(email)) DO NOTHING`, which Drizzle's `onConflictDoUpdate` cannot express (an expression target throws; shown in a test). | Lifts `boundary:raw-sql` and `boundary:raw-call` for this one file (a scoped block in `eslint.config.js`, no glob); `pg` stays banned there. The email is trimmed and compared only through `lower()` on both sides, in this one file. The statement never overwrites (D4: an overwriting upsert on a global table is a takeover vector). Tests: a different case returns the same user, two concurrent calls make one row, a second call never changes the name, and `tools/test/lint-db-exceptions.test.ts` shows the real file trips exactly the lifted rules. | Registered |
-| 18 | ADR 0007 rule 1 (no raw SQL reachable from an app), note N71 | **A known gap in the public surface: `createJobs` returns a `PgBoss`, and `PgBoss#getDb().executeSql(text, values)` runs raw SQL.** No app code calls `createJobs` today (checked 2026-10-23: no app imports `@saas/db` at all). | 0005, 0007, N71 | The jobs step decides the shape of the jobs API (the shared server package and the logger are decided there). Wrapping it now was out of scope for sub-step F. | Temporary. Banned by name in api, worker and ops (`boundary:db-createjobs`, which also bans `import()` and `require()` of `@saas/db` in those apps, because they cannot be checked by name). The surface test (`tools/test/db-public-surface.test.ts`) lists the export as the one known gap and fails if it disappears or if another appears. **Must be closed, by a narrow jobs facade or an accepted ADR amendment, before any app imports `createJobs`; the test entry, the lint rule and this row are removed in the same change.** | Registered |
+| 18 | ADR 0007 rule 1 (no raw SQL reachable from an app), note N71 | **A known gap in the public surface: `createJobs` returns a `PgBoss`, and `PgBoss#getDb().executeSql(text, values)` runs raw SQL.** No app code calls `createJobs` today (checked 2026-10-23: no app imports `@saas/db` at all). | 0005, 0007, N71 | The jobs step decides the shape of the jobs API (the shared server package and the logger are decided there). Wrapping it now was out of scope for sub-step F. | Temporary. Banned by name in api, worker and ops (`boundary:db-createjobs`, which also bans `import()` and `require()` of `@saas/db` in those apps, because they cannot be checked by name). The surface test (`tools/test/db-public-surface.test.ts`) lists the export as the one known gap and fails if it disappears or if another appears. **Must be closed, by a narrow jobs facade or an accepted ADR amendment, before any app imports `createJobs`; the test entry, the lint rule and this row are removed in the same change.** **Decided 2026-11-02 (ADR 0005 amendment): closed by the jobs facade in sub-step 2 of the jobs-and-email step.** | Registered |
 | 19 | The in-package raw-SQL rules (note N71) | **The role bootstrap module.** `packages/db/src/roles/bootstrap.ts` may import `pg` and call `.query()`. | 0007, N71 | It creates the three database roles and sets the database-level and schema-level access: `CREATE ROLE`, `GRANT` and `REVOKE` are SQL text that the query builder cannot express. | Lifts `boundary:connection` and `boundary:raw-call` for this one file (a scoped block in `eslint.config.js`); `sql` stays banned there. Role names are fixed constants, passwords are quoted by the driver (`escapeLiteral`), the module reads no environment variable (the caller passes the URLs), it is idempotent, and no error message or log prints a URL or a password (tested with a distinctive password). `tools/test/lint-db-exceptions.test.ts` shows the real file trips exactly the lifted rules. | Registered |
 | 20 | ADR 0001 rule 5 and the "Database roles" section of the brief (three roles, none of them held by the application) | **The admin credential (`ADMIN_DATABASE_URL`) and the `ops bootstrap` command.** A fourth credential that can create roles and databases. | 0007 (amendment of step c2), N81 | Roles belong to the server and not to one database, and the migration role must not hold `CREATEROLE`, so something with more rights has to create them once. | Read only by the loader of `ops bootstrap` and by the test harness. The loaders of the API, the worker, `ops migrate` and `ops erasure` do not expose it (tests), and a scan test fails if `ADMIN_DATABASE_URL` appears in any app or package source outside the ops env loader and usage text. No error or log prints a URL or a password. Never a runtime path: an operator runs the command once per server and database, and the test harness runs the same idempotent function on a throwaway server. | Registered |
 | 21 | The in-package raw-SQL rules (note N71) | **The schema definition.** `packages/db/src/schema/tables.ts` may import `sql` from `drizzle-orm`. | 0001, 0002, 0004, 0007, N58, N71 | The CHECK constraints (the four roles, non-blank names, the trimmed email) and the unique index on `lower(email)` are SQL expressions that the query builder cannot express (ADR 0007 rule 6, note N58). The schema describes them so that `drizzle-kit generate` writes the migration. | Lifts only `boundary:raw-sql`, for this one file (a scoped block in `eslint.config.js`, no glob). The file holds table definitions and runs no query: `.execute()`, `.query()` and `pg` stay banned there. An index predicate is an `sql` literal (the scan of note N123), the role list is `ROLES` from `packages/shared` and a test compares it with the catalog, the two drift prongs see every change to the schema or to a migration, and `tools/test/lint-db-exceptions.test.ts` shows the real file trips exactly the lifted rule. | Registered |
 | 22 | The in-package raw-SQL rules (note N71) | **The database module.** `packages/db/src/database.ts` may import `pg`: the one pool and the single transaction entry point (the Drizzle issue #6241 workaround, note N64). | 0001, 0007, N64, N71 | The data layer must check a client out of its own pool and release it in `finally`: Drizzle's own `transaction()` leaks the client when `BEGIN` fails (reproduced on 0.45.4). | Lifts only `boundary:connection`, for this one file (a scoped block in `eslint.config.js`, no glob); the connection string comes from the caller and the module reads no environment variable. `sql` and the raw calls stay banned there. A test makes `BEGIN` fail and shows no client is left; a scan fails on any `.transaction(` outside `runInTransaction`. `tools/test/lint-db-exceptions.test.ts` shows the real file trips exactly the lifted rule. | Registered |
 | 23 | ADR 0001 rule 5 (a tenant query is scoped to the context's organization), ADR 0011 rule 3 | **`verifyMembership`** in `packages/db/src/context.ts`: the one tenant read that takes a raw organization id (the client-supplied one), and the only code that builds a `VerifiedContext`. | 0001, 0002 rule 6, 0011, N120 | The membership check has to run before there is a context to scope by, so it cannot take its organization from one. | One query on `memberships` by `(user_id, organization_id)`: an unknown organization, a non-member and a malformed id all return `null` through the same path (ADR 0011). The result is frozen and recorded in a module-private `WeakSet`, and `withOrganization` rejects any context it did not issue (a forged, cast or copied object, `null`, `undefined`). **No lint block:** the function uses nothing the in-package rules ban, so there is nothing to lift; the guard is tests (the three cases identical, forged and cast contexts refused, mutations of the `WeakSet` check and of the query) and a scan that fails if `readOnce`, the one door to an unscoped read, is imported anywhere but `context.ts`. No repository function has an organization parameter (an arity test). | Registered |
+| 24 | ADR 0001 rule 5 (a tenant query is scoped to the context's organization), ADR 0005 rules 4 and 8 | **The organization-bound `JobContext`** (designed, not built): the second way to obtain a scope over tenant-owned tables, for the handler of a tenant job. | 0005 (amendment of 2026-11-02), N146 | A tenant job has no member at run time, and ADR 0005 rule 4 says the handler builds its tenant context from `organizationId`; `verifyMembership` cannot serve a job with no actor. | Issued only by the job layer after it finds the organization; carries `organizationId` and no user and no role; recorded in a private `WeakSet` and refused if forged, cast or copied; a narrower scope than a member's (no actor-dependent write); an optional `verifyActor()` verifies the membership again at run time. Guards, built with the code: tests, a scan of who may issue it, leak tests run from the job scope, and the removed-actor test. **Trigger: built with the first real tenant job (orgs and invites); until then the real registry has system queues only.** | Proposed |
 
 ADR 0005's system-context rule: **no exceptions for jobs.** Rows 10 to 12 apply to API routes only, and jobs never get them.
 
@@ -257,9 +258,9 @@ The order is fixed. Options are always presented first and the owner chooses (se
 | 0002 | [User, organization and membership data model](adr/0002-user-org-membership-model.md) | Accepted, amended 2026-10-21 (non-member gets 404; email snapshot lives in `audit_subjects`), and 2026-10-23 (amended by A13: `lower(email)`), and 2026-11-02 (the evidence relocated) |
 | 0003 | [Auth: sessions vs JWT](adr/0003-auth-sessions-vs-jwt.md) | Accepted, amended 2026-10-21 (non-member gets 404) |
 | 0004 | [RBAC model](adr/0004-rbac-model.md) | Accepted, amended 2026-10-21 (role column timing; non-member gets 404) |
-| 0005 | [Background jobs](adr/0005-background-jobs.md) | Accepted, amended 2026-10-21 (spike timing; the system context is the unscoped context) |
+| 0005 | [Background jobs](adr/0005-background-jobs.md) | Accepted, amended 2026-10-21 (spike timing; the system context is the unscoped context), and 2026-11-02 (the jobs facade, the enqueue design, the job-context design; session cleanup moves to the auth step) |
 | 0006 | [Stripe source of truth and webhook strategy](adr/0006-stripe-source-of-truth-and-webhooks.md) | Accepted, amended 2026-10-21 (narrow function for `stripe_events`), and 2026-10-23 (amended by A15: signature error never logged, tolerance is a recency check) |
-| 0007 | [Repo structure, stack and data access](adr/0007-repo-structure-and-stack.md) | Accepted, amended 2026-10-21 (capability checks move to the runnable spike; `apps/ops` added), and 2026-10-23 (amended by A1, A2, A11, A13, A14, A16: hand-written audit tables, exact Drizzle pins and two-prong drift check, `lower(email)`, `onRequest` hook, registered raw-SQL modules; and the step c2 amendment: a fourth ops command, `bootstrap`, and the admin credential), and 2026-11-02 (A1's evidence is deleted with the spike and moves to S11; the evidence of A2, A11 and A13 relocated) |
+| 0007 | [Repo structure, stack and data access](adr/0007-repo-structure-and-stack.md) | Accepted, amended 2026-10-21 (capability checks move to the runnable spike; `apps/ops` added), and 2026-10-23 (amended by A1, A2, A11, A13, A14, A16: hand-written audit tables, exact Drizzle pins and two-prong drift check, `lower(email)`, `onRequest` hook, registered raw-SQL modules; and the step c2 amendment: a fourth ops command, `bootstrap`, and the admin credential), and 2026-11-02 (A1's evidence is deleted with the spike and moves to S11; the evidence of A2, A11 and A13 relocated; `packages/core`, `pg-boss` only in `packages/db`, the split public entry) |
 | 0008 | [Testing strategy](adr/0008-testing-strategy.md) | Accepted |
 | 0009 | [UI styling approach](adr/0009-ui-styling-approach.md) | Accepted, amended 2026-10-30 (amended by A5, A12, A17: the toast is our own, the reason for React Aria is its accessibility record and not a Radix maintenance concern, lint is the only guard for arbitrary values) |
 | 0010 | [Audit log design](adr/0010-audit-log-design.md) | Accepted, amended 2026-10-21 (candidate ADR renumbered to 0012; erasure limits stated), and 2026-10-23 (amended by A1: hand-written partitioned tables), and 2026-11-02 (A1's evidence moves to S11) |
@@ -873,19 +874,19 @@ Each guardrail the scaffold cannot build yet, because what it checks does not ex
 | Route-group and route-registry spikes S8, S9, S10 (Fastify): route enumeration, one pre-handler on a `/organizations/:organizationId` group, raw body on one route | b4 builds only `/health`, no route-registration architecture | Step (c), the runnable spike | Assumptions 14, 37 and 6 proven at runtime, with the violating fixtures from the spike checklist. **Done (sub-step E, notes N67 to N70); proven, see assumptions 6, 14 and 37 and checklist S8 to S10** |
 | Drizzle and pg-boss spikes (S1 to S7) | Neither is installed | Step (c) | The transaction, composite foreign key, `citext`, drift check and advisory-lock results written next to the code. **Done (sub-steps B to D); results in the checklist and assumptions 1, 12, 16 and 17** |
 | **Raw-SQL ban** (ADR 0001, ADR 0007 rule 1) | Drizzle does not exist yet, so there is no SQL API to ban outside `packages/db` | Step (c) | The rule and a violating fixture for each form, in the style of the boundary fixtures. **Done (sub-step F, notes N71 to N76); assumption 19 is partly proven, see its row** |
-| `pg-boss` import rule (note N22) | ADR 0005 and ADR 0007 do not say where it may be imported | **The jobs-and-email step** (decided on 2026-10-23, note N80; step (c) had ended without deciding it) | The decision, taken with options at that step (today only `packages/db` imports `pg-boss`, and no app imports `@saas/db` at all), then the rule with fixtures. **Current lean, not a decision:** `pg-boss` is imported only inside `packages/db`, and the apps use a jobs facade, which would also close register row #18 (`createJobs`) |
+| `pg-boss` import rule (note N22) *(Decided 2026-11-02: `pg-boss` only in `packages/db`, ADR 0005 and 0007 amendments, note N145; built in sub-step 2.)* | ADR 0005 and ADR 0007 do not say where it may be imported | **The jobs-and-email step** (decided on 2026-10-23, note N80; step (c) had ended without deciding it) | The decision, taken with options at that step (today only `packages/db` imports `pg-boss`, and no app imports `@saas/db` at all), then the rule with fixtures. **Current lean, not a decision:** `pg-boss` is imported only inside `packages/db`, and the apps use a jobs facade, which would also close register row #18 (`createJobs`) |
 | Test harness: migration and runtime roles, template database built by the real migration command, per-file databases, cleanup, parallelism cap | No migration command or roles exist | **New step (c2)** | A real PostgreSQL, the migration command, and the least-privilege tests from ADR 0008. **All three sub-steps done (notes N81 to N91): the three roles, `ops bootstrap` and `ops migrate`; the test harness (template built by the real migrate, one clone per file, the cap computed from the server); the spike tests that use a real database moved onto it as the runtime role, the grants manifest, and the proofs with the real roles. The pull request stays a draft until the owner decides** |
 | Table-classification test (ADR 0001 rule 6) and the from-scratch migration check *(the migration check and both drift prongs on the real folder built in data-foundation sub-step 3, note N127; **the classification test built in sub-step 4, note N131**)* | There are no tables or migrations | Data foundation (Identity: data and tenancy) | The first tables, each classified (the `drizzle.__drizzle_migrations` table that the migrating role creates, note N54, and the pg-boss tables are infrastructure, register row 5), and a migration run from an empty database |
 | **General "no relative imports across workspaces" rule** *(Built in data-foundation sub-step 1, note N121.)* (note N18; sub-step F built a `packages/db`-only slice, `boundary:db-deep`, which this rule replaces) | Found while testing in b3. It is a **prerequisite**, not an option: without it a workspace the project references (api to `packages/shared` or `packages/db`) can reach internals and bypass the package's `exports` | **First sub-step of the data foundation, before any data-layer code** | The rule, with fixtures for each import form and for a sibling-folder shape, proven to fail, before `packages/db` gets its first source file |
 | **Frozen allowlist of export names for `@saas/db`** (note N73). **Built in data-foundation sub-step 5 (notes N135 and N136): `tools/src/db-surface/allowed-exports.json`, 32 names, compared with the real entry by the surface test.** | The public API is not real yet: today it is nine spike exports, and a frozen list would only be churn | **Data foundation**, when the first real data-layer functions exist | A test that fails if the public entry exports any name not on a reviewed list, next to the type-level surface test of sub-step F, which stays. Closes what the type check cannot see: a parameter type, `any`, and a leak deeper than four levels |
-| **Close exceptions-register row #18** (`createJobs` returns a `PgBoss`) | The jobs API is decided at the jobs step | **The jobs step, and in any case before any app imports `createJobs`** | A narrow jobs facade (or an accepted amendment), the by-name ban `boundary:db-createjobs` and the known-gap entry in `tools/test/db-public-surface.test.ts` removed in the same change |
+| **Close exceptions-register row #18** (`createJobs` returns a `PgBoss`) *(Decided 2026-11-02: sub-step 2 of the jobs step, note N145.)* | The jobs API is decided at the jobs step | **The jobs step, and in any case before any app imports `createJobs`** | A narrow jobs facade (or an accepted amendment), the by-name ban `boundary:db-createjobs` and the known-gap entry in `tools/test/db-public-surface.test.ts` removed in the same change |
 | **Tests in `packages/db/test` and raw SQL** (note N71). **Decided and built for the leak suite in sub-step 6 (decision D6, note N138): a scoped lint profile bans `sql`, `pg` and the raw calls in `packages/db/test/leak/**`, and raw SQL there lives only in `test/support/leak-db.ts`. The rest of `packages/db/test` is unchanged: the tests of the layer and of the schema may still use SQL.** | Sub-step F scopes the in-package rules to `packages/db/src` only, so the tests may use `sql` and `pg` freely | **Data foundation**, revisit then | Tests that exercise application code paths use the data-layer functions. Raw SQL in `packages/db/test` is limited to support helpers (seeding, catalog queries, fault injection). Decide whether a rule enforces it |
 | Role-name lint ban (ADR 0004) and the route-policy test | There is no authorization module and no route table | Authorization foundation (Teams) | The authorization module, the route registry, and a violating fixture for each |
 | Hard-coded color ban and Tailwind arbitrary-value ban (ADR 0009) | There is no CSS and no Tailwind | Design foundation (d) | Tailwind configured and the semantic tokens, with a violating fixture for each. **Built in d1 (notes N103 to N105):** lint rules for strings, a scanner for CSS and HTML, fixtures, meta-tests and mutations of the real files |
 | **Replace the stand-in protected suite** (note N21). **Built in data-foundation sub-step 6 (notes N138 and N139): the cross-tenant leak suite (seven files, 108 tests) replaced the stand-in in `tools/protected-suites.json`, `tools/test/protected/standin.test.ts` is deleted, and the guard's `standIn` support stays. The route-policy check joins at the authorization foundation.** | The real always-run suites do not exist | Data foundation: the **first real always-run suite, the cross-tenant leak suite** | The leak suite in `tools/protected-suites.json` with its real files and `minTests`, and the stand-in entry and file deleted in the same change. The route-policy test and the classification test join the manifest as they arrive. **The classification test joined in data-foundation sub-step 4 (note N131), with its `minTests`; the stand-in stays beside it until sub-step 6** |
 | **A real-signal shutdown test** (SIGTERM to the compiled api and worker) | Windows cannot deliver SIGTERM to Node's handlers (note N31), so it cannot run on the development machine | **Built in b5**, as the `signals` job and the script `pnpm signals`, on Linux CI as its own script, **not behind a platform condition**: on any other platform it fails with a message that it needs Linux (note N41) | Proven in a pinned Linux container on a copy of the repository, and on the CI runner at the first run |
-| **The shared server package** (logging and shutdown are duplicated between `api` and `worker`, notes N31 and N32) | A package for server-side code shared by the API and the worker needs an ADR 0007 amendment (rule 10), and the logging library is undecided | **Decided at the jobs step**, together with the `pino` decision | The ADR 0007 amendment, one redacting logger and one shutdown helper, and the duplicated copies and their tests deleted in the same change |
-| **Split the public entry of `@saas/db` into an app-facing and an ops-facing surface** (the owner's addition, 2026-10-30, note N120). *Added in the data foundation* | The one entry exports everything: the API and the worker can import `bootstrapRoles`, `migrateDatabase`, `installJobsSchema` and `createJobs`, which only `apps/ops` or the jobs step should reach. The data foundation freezes that list as it is (note N120) rather than reshape it twice | **The jobs step**, together with closing register row #18 and the jobs facade | Two entries in `package.json#exports` (for instance `@saas/db` for the scoped layer and `@saas/db/ops` for migrate, bootstrap and install), the boundary rules updated so apps import only the first and `apps/ops` the second, the frozen allowlist of export names split in two with it, and the surface test run on both |
+| **The shared server package** (logging and shutdown are duplicated between `api` and `worker`, notes N31 and N32) *(Decided 2026-11-02: `packages/core` and `pino` 10.4.0, ADR 0007 amendment, note N145; built in sub-step 4.)* | A package for server-side code shared by the API and the worker needs an ADR 0007 amendment (rule 10), and the logging library is undecided | **Decided at the jobs step**, together with the `pino` decision | The ADR 0007 amendment, one redacting logger and one shutdown helper, and the duplicated copies and their tests deleted in the same change |
+| **Split the public entry of `@saas/db` into an app-facing and an ops-facing surface** *(Decided 2026-11-02, built in sub-step 2.)* (the owner's addition, 2026-10-30, note N120). *Added in the data foundation* | The one entry exports everything: the API and the worker can import `bootstrapRoles`, `migrateDatabase`, `installJobsSchema` and `createJobs`, which only `apps/ops` or the jobs step should reach. The data foundation freezes that list as it is (note N120) rather than reshape it twice | **The jobs step**, together with closing register row #18 and the jobs facade | Two entries in `package.json#exports` (for instance `@saas/db` for the scoped layer and `@saas/db/ops` for migrate, bootstrap and install), the boundary rules updated so apps import only the first and `apps/ops` the second, the frozen allowlist of export names split in two with it, and the surface test run on both |
 | **Index the foreign-key columns the later steps read by** (the owner's note, 2026-10-30). *Added in the data foundation* | **PostgreSQL does not index a foreign-key column automatically** (it indexes only the referenced side's unique key). `memberships` has `UNIQUE (organization_id, user_id)`, which leads with `organization_id` and cannot serve a lookup by `user_id` alone, and `projects.created_by_user_id` has no index either. The data foundation reads memberships by the pair and lists projects by organization, so it needs neither | **The orgs step**, when it builds `listMyOrganizations(userId)` (register row 10): an index on `memberships (user_id)`. The projects step adds one on `projects (created_by_user_id)` if the `own` scope lists by creator | A migration that adds each index with a manifest-style check, or a catalog test that lists every foreign-key column that no index leads with, so a missing one is a decision and not an accident |
 | **`updated_at` has no trigger, and sub-step 5 must prove a rename moves it** (the owner's note, 2026-10-30). *Added in data-foundation sub-step 3.* **Built in sub-step 5 (note N136): the rename test shows `updated_at` later than before and than `created_at`, with the other columns unchanged, and a mutation that drops it from the update turns it red.** | The column is `DEFAULT now()` on insert and nothing refreshes it: the data layer sets it explicitly (`UPDATE (name, updated_at)` is the only column grant on `projects`, so the runtime role can write it and cannot be forced to). A rename that forgets `updated_at` would leave it silently stale | **Data foundation sub-step 5** (the projects repository), and every later update path (organizations, users, memberships if they get an `updated_at`) | A test that renames a project and shows `updated_at` moved to a later value than before (and than `created_at`) while `created_at`, `organization_id` and `created_by_user_id` did not, with a mutation of the repository that drops `updated_at` from the update turning it red; or a trigger if a second writer ever appears |
 | **Redaction patterns are extended** (note N29: redaction is by key name) | Sessions, CSRF tokens and Stripe do not exist yet | **When sessions, CSRF and Stripe arrive** (the auth step, then the Stripe step) | Session, csrf, signature and API-key names, and the `stripe-signature` header, each with a test through the real logger that fails if the pattern is removed |
@@ -899,7 +900,7 @@ Each guardrail the scaffold cannot build yet, because what it checks does not ex
 | **Apply the proven amendments to the ADRs** (A1, A2, A11, A13, A14, A15, A16). *Added in sub-step G.* **Done on 2026-10-23 (the amendments pass)** | Every sub-step said "applied after the spike, with the other proven amendments", and no step owns that | **A docs-only amendments pass, right after the spike pull request merges and before the data foundation** (accepted on 2026-10-23, note N80), because A13 changes the schema of `users` (ADR 0002) and A14 the hook stage of the organization group (ADR 0011) | One dated Amendments section per ADR, appended and never a rewrite; the ADR index marks each; the exceptions register and candidate amendments table updated in the same commit |
 | **A permanent test that apps cannot resolve the driver** (assumption 18). *Added in sub-step G.* **Built in data-foundation sub-step 2 (note N122), with a finding: it must ask a process with no `NODE_PATH`.** | Observed by hand on 2026-10-23, not in a test | **The data foundation**, with the first real data layer (accepted on 2026-10-23, note N80) | A test in `tools/` that resolves `pg` and `drizzle-orm` from every workspace except `packages/db` and fails if any succeeds, with `packages/db` as the control, and a mutation that adds the dependency to an app |
 | **Demonstrate that CI turns red on a violation** (assumptions 19 and 21). *Added in sub-step G* | No violating change was ever pushed | **The security hardening step** (accepted on 2026-10-23, note N80) | A throwaway branch with a deliberate violation (a skipped protected test and a boundary violation), **never merged**. CI runs only on pushes to `main` and on pull requests, so the branch is opened as a pull request to be seen failing in Actions, then closed unmerged. Recorded in the CI section of this brief |
-| **Jobs-step inputs from the spike** (notes N61 to N63; assumption 2). *Added in sub-step G* | The spike proved atomic enqueue, schedules and a worker `fetch` and `complete`, not the rest of the queue's behaviour | **Jobs and email step** | Payload validation (ids only, Zod, ADR 0005 rule 3) with the first real job; retries with backoff, the dead-letter state, cron once across workers and de-duplication keys, each with a test; the polling `work()` loop; the pg-boss maintenance pass creating its next `queue_stats` partition under the runtime role (not tested: it needs DDL); row #18 closed |
+| **Jobs-step inputs from the spike** (notes N61 to N63; assumption 2). *(Experiments run 2026-11-02, note N142: dedupe, clock, crash; the rest is built in sub-steps 3 and 5.)* *Added in sub-step G* | The spike proved atomic enqueue, schedules and a worker `fetch` and `complete`, not the rest of the queue's behaviour | **Jobs and email step** | Payload validation (ids only, Zod, ADR 0005 rule 3) with the first real job; retries with backoff, the dead-letter state, cron once across workers and de-duplication keys, each with a test; the polling `work()` loop; the pg-boss maintenance pass creating its next `queue_stats` partition under the runtime role (not tested: it needs DDL); row #18 closed |
 | **Inputs to step c2 beyond the role grants** (notes N63, N54). *Added in sub-step G.* **Done in step c2, sub-step 3 (N88 to N91), with two limits: the one-version pg-boss upgrade adds no table, so the re-grant of a new table is simulated; and the capabilities and migrations spike tests still run as the admin superuser on empty databases, see the row below** | No real roles or migrate command exist yet | **Step c2** | The migrate command runs the pg-boss schema install and its upgrade through pg-boss's migration plans (not run in the spike); the claims of assumptions 3 and 17 are re-shown with the real roles; `citext` is moot because the owner chose `lower(email)` (N66) |
 | **Advisory locks and `SET LOCAL` behind an external connection pooler** (assumption 12). *Added in sub-step G* | The spike used the `pg` pool only | **Hosting step (Money and ship: deploy)**, and whenever the hosting setup adds a pooler | A test or a documented check that a transaction-level lock and `SET LOCAL lock_timeout` behave as in N59 through the pooler's transaction mode |
 | **Spikes not run: S11, S12, S13**. *Added in sub-step G for completeness* | Each needs something that does not exist yet | S11: **audit foundation, first sub-step** (the build order says so). S12: **the design-foundation spike** (**done in d2, 2026-10-29**). S13: **the Stripe step** | The results written next to the SQL or the code, as for S1 to S10; then amendments A5, A6, A7, A8 and A12 are decided |
@@ -910,16 +911,16 @@ Each guardrail the scaffold cannot build yet, because what it checks does not ex
 | **`dropStaleThrowawayRoles` is untested, as the sweep of databases was.** *The owner's note, 2026-11-02, note N136 (notes only, nothing built)* | It runs once per test process, in `sweepOnce` next to the database sweep, and drops `spike_role_*` roles older than an hour; `throwaway-sweep.test.ts` (note N134) tests the databases and not the roles. A bug in it would drop a role, and nothing tests it | **With the removal of the spike tracker** (the row above), or earlier if `database.ts` of the test support is touched | A test of the final state only (note N119) like `throwaway-sweep.test.ts`: a stale role with a past-timestamp name is gone; a fresh one remains; one that a database still references remains; a decoy role named like a developer's (never `saas_runtime` or another real one) is untouched; mutations (age ignored, the name guard off, each bounded to `spike_role_*` and the decoy as in note N134), restored byte for byte |
 | **`projects.list()` has no limit.** *The owner's note, 2026-11-02, note N137* | It returns every project of the organization in one call, ordered by `(created_at, id)`. An organization with many projects would return them all, in one transaction, to one request | **The projects UI step** (Teams phase) | `list` takes a limit and a cursor (keyset on `(created_at, id)`, the order it already has) and the layer enforces a maximum page size; a test that a page never exceeds it and that the pages together hold every row once; the leak tests of sub-step 6 carry over to the paged form |
 | **Set `statement_timeout` and `idle_in_transaction_session_timeout`.** *The owner's note, 2026-11-02, note N137* | `database.ts` bounds the wait for a connection (10 s) and nothing else: a statement that never ends, or a transaction left open by a stuck caller, holds a pooled connection and its locks for as long as it likes | **The security hardening step** | Both set for the runtime role (`ALTER ROLE ... SET`, in a reviewed migration or the bootstrap, listed in the grants manifest if it belongs there) or in the pool options, with the values and the reason written next to them; a test that a long statement is cancelled and an idle transaction is ended, and that the connection is released afterwards (`runInTransaction` destroys a failed client); a mutation that removes the setting |
-| **`createDatabase`'s `onError` is optional and defaults to a no-op.** *The owner's note, 2026-11-02, note N137* | The default swallows the errors of idle connections, which hides a restarted or unreachable server. It exists only so that an idle error cannot take the process down | **The jobs step**, with the logging choice (the shared server package and the `pino` decision) | `onError` is **required**, so no caller can forget it, and every app wires it to its redacting logger (a test through the real logger that an idle-connection error is logged and that no connection string reaches the log); the no-op default and its comment are deleted |
-| **How a scope exposes the transaction for an atomic pg-boss enqueue** (ADR 0005 rule 1). *The owner's note, 2026-11-02, note N137* | The scopes hand out repositories and never the transaction, so `enqueue(boss, tx, ...)` has no way to run on the transaction of a `withOrganization` call; the plan's test that `enqueue` works through the data layer was therefore not built in sub-step 5 | **The jobs step**, which designs it together with closing register row 18 and the split of the public entry | A decided shape (for instance a method on the scope that enqueues in its own transaction, without ever returning the handle), presented with options and the strongest argument against; and the **enqueue-through-transaction test built there**: a commit leaves exactly one job, a rollback none, through `withOrganization`, with the scan of note N136 still failing on any other `.transaction(` |
+| **`createDatabase`'s `onError` is optional and defaults to a no-op.** *(Sub-step 2 makes it required; sub-step 4 wires it to the logger.)* *The owner's note, 2026-11-02, note N137* | The default swallows the errors of idle connections, which hides a restarted or unreachable server. It exists only so that an idle error cannot take the process down | **The jobs step**, with the logging choice (the shared server package and the `pino` decision) | `onError` is **required**, so no caller can forget it, and every app wires it to its redacting logger (a test through the real logger that an idle-connection error is logged and that no connection string reaches the log); the no-op default and its comment are deleted |
+| **How a scope exposes the transaction for an atomic pg-boss enqueue** (ADR 0005 rule 1). *(Decided 2026-11-02, option A, note N143; built in sub-step 3.)* *The owner's note, 2026-11-02, note N137* | The scopes hand out repositories and never the transaction, so `enqueue(boss, tx, ...)` has no way to run on the transaction of a `withOrganization` call; the plan's test that `enqueue` works through the data layer was therefore not built in sub-step 5 | **The jobs step**, which designs it together with closing register row 18 and the split of the public entry | A decided shape (for instance a method on the scope that enqueues in its own transaction, without ever returning the handle), presented with options and the strongest argument against; and the **enqueue-through-transaction test built there**: a commit leaves exactly one job, a rollback none, through `withOrganization`, with the scan of note N136 still failing on any other `.transaction(` |
 | **Only the request pre-handler may call `verifyMembership`.** *The owner's note, 2026-11-02, note N137* | Register row 23 has no lint block: the function uses nothing the in-package rules ban, so there was nothing to lift. Nothing yet restricts who may call it, and a handler that passes a client-supplied organization id straight to it would be the check the whole design rests on, done in the wrong place | **The authorization foundation** (with the pre-handler of ADR 0011 and the lint rule against casting to the context, decision D7) | A lint rule or a scan that fails on any call of `verifyMembership` outside the one file of the pre-handler (in `apps/api`), with a violating fixture for each import form and for a re-export; row 23 then gets its first lint guard and its text is updated in the same change |
 | **A `VerifiedContext` lives for one request, and a long-lived connection verifies again at use time.** *The owner's rule, 2026-11-02, note N139* | A context that was issued stays valid after the membership is deleted: the `WeakSet` records identity and not state (tested: removal takes effect on the next `verifyMembership`, not on a context held in memory). So a context must never outlive the request it was issued for, or removal would not be immediate (ADR 0002 rule 7) | **The authorization foundation**, with the request pre-handler (ADR 0011), and for any long-lived connection (ADR 0003) | The pre-handler calls `verifyMembership` on **every** request and passes the context down only inside that request; nothing keeps it (a session, a cache, a module-level variable or a class field), enforced by a lint rule or a scan for the type outside function scope, with a violating fixture for each form; **a long-lived connection (a WebSocket or an event stream) calls `verifyMembership` again at use time**, for each message or on an interval decided there with the strongest argument against; and an HTTP test that a member who is removed gets the 404 on their very next request, and on an open connection on the next message |
-| **A job never carries or keeps a `VerifiedContext`.** *The owner's rule, 2026-11-02, note N139* | A job runs later, possibly after the person who enqueued it was removed (ADR 0002 rule 7). A context cannot travel in a payload anyway: serialised, it comes back as a plain object, which `withOrganization` refuses (shown for a copy and a clone in the leak suite), but the design must not rely on that refusal | **The jobs step** (ADR 0005 rules 3 and 8) | Payloads carry ids only, validated by Zod (ADR 0005 rule 3); a tenant job gets its scope **at run time**, by verifying the membership again or by running in the explicit system context for work that has no actor, **a choice made at that step with options and the strongest argument against**, and recorded; a test that a job enqueued by a member who is removed before it runs does not act with that member's access (it is refused, or it runs as the system context by design), and one that puts a context object in its payload is rejected at enqueue time |
+| **A job never carries or keeps a `VerifiedContext`.** *(Decided 2026-11-02, note N146: the enqueue side is built in sub-step 3; the handler side and the removed-actor test land with the first tenant job in orgs and invites.)* *The owner's rule, 2026-11-02, note N139* | A job runs later, possibly after the person who enqueued it was removed (ADR 0002 rule 7). A context cannot travel in a payload anyway: serialised, it comes back as a plain object, which `withOrganization` refuses (shown for a copy and a clone in the leak suite), but the design must not rely on that refusal | **The jobs step** (ADR 0005 rules 3 and 8) | Payloads carry ids only, validated by Zod (ADR 0005 rule 3); a tenant job gets its scope **at run time**, by verifying the membership again or by running in the explicit system context for work that has no actor, **a choice made at that step with options and the strongest argument against**, and recorded; a test that a job enqueued by a member who is removed before it runs does not act with that member's access (it is refused, or it runs as the system context by design), and one that puts a context object in its payload is rejected at enqueue time |
 | **Drizzle 1.0 release-candidate estimate (S14)**. *Added in sub-step G* | Optional and timeboxed | **No step: it runs only if the owner asks** | A short written note on what differed in S1, S4, S5 and S6. It never changes the version in use |
 | **The server-wide semaphore for the test cap** (decision D3 of step c2). *Added in step c2* | Today only `packages/db` has database tests, and the cap is Vitest's `maxWorkers` computed from `SHOW max_connections`, with the root `pnpm test` running one workspace at a time. **Two test runs at once on one server are a documented limit** | **The first `apps/api` database test** (**re-pointed in data-foundation sub-step 7, note N141**: it was "data foundation, when a second workspace uses the harness", and none does; the leak suite of sub-step 6 lives in `packages/db`, so one workspace still runs at a time. The bootstrap lock of note N140 serializes only the role statements and caps no clones) | A semaphore of advisory-lock slots, held on one session per test file, that caps the clones of every run on the server; a control showing the peak never exceeds the limit with two runs at once, and exceeds it with the semaphore off |
 | **A count-bounded retry on the object-in-use error when cloning** (owner's request, 2026-10-26). *Added in step c2* | Several clones of one template at once worked on PostgreSQL 18.6 (ten at once, observed in the cap proof), but PostgreSQL's rule is that a template must have no other session while it is cloned, and that is not a documented guarantee for concurrent clones | **Only if concurrent clones ever flake in CI** (an `object_in_use` error, SQLSTATE `55006`, from `CREATE DATABASE ... TEMPLATE`) | A retry of `createClone` that is bounded by a count (a few attempts, a short fixed wait) and that retries on that one error code only, with a test that a persistent failure still ends in an error after the last attempt, and that any other error is not retried |
 | **The erasure role and the schema of the audit tables** (found in step c2, sub-step 3, note N90; **decided at the audit foundation, with the owner's lean recorded on 2026-10-26**) | Bootstrap gives the erasure role `CONNECT` and nothing else, and `public` is closed to it, so a table in `public` is not reachable even with `SELECT` on it (shown: without `USAGE` on the schema, the name is not found) | **Audit foundation**, when `audit_subjects` is created (ADR 0010) | **The owner's lean, not a decision: a dedicated audit schema, owned by the migration role, with `USAGE` on it for the erasure role only** (the runtime role gets what the audit tables need, and `public` stays closed to the erasure role). The migration that creates the schema grants explicitly, the grants manifest lists it, and the proof that the erasure role reaches nothing else stays. The options and the strongest argument against are presented at that step before anything is decided |
-| **`EXECUTE` on pg-boss's functions is `PUBLIC`'s** (note N83, listed in the grants manifest since sub-step 3). **Decided on 2026-10-26: it stays a documented limit** | PostgreSQL gives `PUBLIC` the right to run a new function. A role still needs `USAGE` on the schema to call one (shown for the erasure role), so only the runtime and migration roles can | **The security hardening step** (revisited there) | `REVOKE EXECUTE ... FROM PUBLIC` and an explicit grant to the runtime role in the re-grant step of `ops migrate`, if pg-boss's runtime path still works (a test), and the manifest lines change with it |
+| **`EXECUTE` on pg-boss's functions is `PUBLIC`'s** *(Kept for hardening on 2026-11-02, note N149; sub-step 5 adds a test that pins the current state.)* (note N83, listed in the grants manifest since sub-step 3). **Decided on 2026-10-26: it stays a documented limit** | PostgreSQL gives `PUBLIC` the right to run a new function. A role still needs `USAGE` on the schema to call one (shown for the erasure role), so only the runtime and migration roles can | **The security hardening step** (revisited there) | `REVOKE EXECUTE ... FROM PUBLIC` and an explicit grant to the runtime role in the re-grant step of `ops migrate`, if pg-boss's runtime path still works (a test), and the manifest lines change with it |
 | **The capabilities and migrations spike tests run as the admin superuser** (step c2, sub-step 3). **Decided on 2026-10-26: they stay as admin spike tests and are deleted at the data foundation. Built in data-foundation sub-step 4 (notes N131 to N133): deleted with `packages/db/spike/`** | They create empty `spike_*` databases with `ADMIN_DATABASE_URL` and run as the superuser, not as the migration role. They test Drizzle and the migration tooling, not privileges, so nothing in them depends on the role | **Data foundation**, when the first real migrations replace the spike's two-table schema | They are deleted with `packages/db/spike/`, and what they still prove (the migration tooling) is carried by the real migrations and by `ops migrate` on the harness |
 | **Prove the re-grant with a real table-adding pg-boss upgrade** (step c2, sub-step 3; **accepted by the owner on 2026-10-26**) | The one-version upgrade of pg-boss 12.38.0 (schema 45 to 46) adds no table, so the re-grant of a new table is shown with a simulated one | **The next pg-boss bump** (a schema version that adds a table) | The same upgrade-path test then runs a real added table, and the manifest gains its line in the commit that bumps pg-boss |
 | **Strengthen the two thinly covered comparison mutations** (step c2, sub-step 3; **accepted by the owner on 2026-10-26**). **Built in data-foundation sub-step 3 (note N128).** | Ignoring "in the manifest, not in the database" is caught by one test (the dropped-table control) and ignoring differences by one test (the privilege control), so a change to either test could leave a direction unchecked | **When the first real tables arrive** (data foundation) | More than one test per direction, on real tables with real grants: a table whose manifest line is stale, a dropped table, a widened and a narrowed grant, so that each of the two mutations is caught by at least two tests |
@@ -932,6 +933,12 @@ Each guardrail the scaffold cannot build yet, because what it checks does not ex
 | **Data-layer rules from the spike** (notes N57 to N59 and N66). The owner's list has five rules; three of them need a guard in the data layer. **Rules (1), (3) and (4) built in data-foundation sub-step 2 (note N123), as text scans over `packages/db/src` and `packages/db/drizzle`.** **Rule (4) and the harness (sub-step 7, note N140): the scan's scope stops at the shipped code, so the harness's own session-level lock for the role statements is not a violation; four more tests in `db-sql-rules.test.ts` fix that scope and the exact list of files that mention a session lock.** | Nothing in the repository enforces them yet: only the fifth has a guard | Data foundation, with the data layer's lint and tests | (1) Partial-index predicates are written with `sql` literals, **never `eq()`** (issue #4790 reproduces on 0.45.4): a test over the schema that fails on `eq(` inside an index `.where(`, and the drift prongs of N55 already fail on the placeholder when the migration is generated. (2) `citext` would need a hand-written `CREATE EXTENSION` migration ahead of the table: nothing to build unless `citext` is chosen (the owner chose `lower(email)`, N66). (3) **`SET LOCAL` for `lock_timeout`, never a plain `SET`**, and (4) **no session-level advisory lock with a pool** (`pg_advisory_lock`, `pg_advisory_unlock`): one lint or test rule over the SQL in `packages/db` that bans both, with a violating fixture for each. (5) `drizzle-kit push` stays forbidden: **already enforced** by `tools/test/no-drizzle-push.test.ts` (note N56), with a second piece of evidence in N57 |
 | **The real route registry and the organization group, from the Fastify spike** (notes N67 and N68, candidate amendment A14) | There is no authorization module and no route table yet, and `buildApp` registers `/health` itself | Authorization foundation (Teams) | The registry hook is installed **before any route is registered** (so `buildApp` is restructured); route-registering plugins are `async` functions, with a test or lint rule (a callback-style plugin turns a throw into an uncaught exception); every route declares one policy (`public`, `authenticated` or `organization` with a permission), and a missing or malformed one is refused at registration **and** by a CI test over the list; the registry expands method arrays and HEAD, and decides what to do with OPTIONS and `all()` (flagged until deliberately allowed); the organization group is one plain `async` plugin with an **`onRequest`** membership hook (not `preHandler`), one lookup, one 404 for a non-member and an unknown organization; the three-way registry check (under the prefix, organization-scoped, through the group) and the leak suite generated from the registry; the lint rule against casting to the verified-context type (**deferred here by the owner on 2026-10-30, note N120:** the type is born in the data foundation but nothing outside `packages/db` uses it until this step's pre-handler exists, and the runtime check in the data layer is the real guard; build the lint rule with the pre-handler) |
 | **Stripe SDK to `dependencies`, and the webhook route's error handling** (notes N69, candidate amendment A15) | `stripe` is a dev dependency of `apps/api` (added for the spike); the webhook route is spike code | Stripe step (Money and ship) | `stripe` moves from `devDependencies` to `dependencies` of the package that owns the Stripe module (and a boundary rule keeps the SDK import inside it, ADR 0006); the real route keeps the raw-body parser scoped to its own plugin, catches the SDK's signature error and logs a fixed message only; the redaction extension of the earlier row gets a test that a `StripeSignatureVerificationError` reaching the global handler does not put the signature or the payload in the log (the spike's leaking control is the pattern); the 300-second tolerance and the future-timestamp limit are recorded |
+| **Mailpit as a CI service container.** *The owner's decision, 2026-11-02, note N147* | CI has PostgreSQL and no mail catcher, so the Mailpit contract test (its own Vitest config and script, outside `pnpm test`, because the skipped-test guard forbids conditional skips) does not run in CI | **The security hardening step** | A `mailpit` service in the `check` job with the same pinned image tag as `compose.yaml`, the contract test run in that job and joining the protected suites with a `minTests`, `tools/test/ci-workflow.test.ts` updated, and a control that a wrong port fails it |
+| **The production email provider.** *The owner's decision, 2026-11-02, note N147* | No provider research now: the `Mailer` interface and an SMTP adapter are built, and a provider needs a domain, a bill and a deliverability check that exist only at the deploy step | **Money and ship: deploy** | A decision with options and the strongest argument against; an adapter or an SMTP configuration for the chosen provider; sender-domain authentication (SPF, DKIM, DMARC) written down; the production environment refinement (TLS required, the in-memory transport refused) tested |
+| **An email send ledger** (a table of deliveries). *The owner's decision, 2026-11-02, note N144* | Not built: enqueue-time dedupe (`short` plus a `singletonKey`) and the documented duplicate window of ADR 0005 stand in for it | **When a duplicate email would cause harm, or support needs delivery status** | A global table with a unique dedupe key, state and timestamps and no address or body, classified, granted column by column and listed in the manifest; the unscoped allowlist change with its reason; claim, send, mark in the handler; the crash-after-send test updated to show the window narrowed |
+| **The recurring expired-session cleanup job** (ADR 0003 rule 7). *Moved from the jobs step on 2026-11-02, note N148* | It needs the `sessions` table, which the auth step creates | **The auth step** | A system queue in the registry with a cron, a handler through the unscoped scope that deletes only expired sessions, the cron-once test with the real table, and a test that it cannot touch a tenant-owned table |
+| **The tenant `JobContext` and the removed-actor test** (register row 24). *Added 2026-11-02, note N146* | Designed in the ADR 0005 amendment; no real tenant job exists, so the handler side has no caller | **Orgs and invites** (the first tenant job) | The context, its `WeakSet`, its narrower scope, `verifyActor()`, leak tests from the job scope, a test that a job enqueued by a member who is removed before it runs does not act with that member's access, and register row 24 moved to Registered with its guard |
+| **`COMMIT` on an aborted transaction acts as `ROLLBACK` and raises no error, so `withOrganization` can return normally with nothing saved.** *The owner's note, 2026-11-02, found in experiment (a) of note N142* | After a statement fails inside the callback and the error is swallowed, the transaction is aborted; PostgreSQL then answers `COMMIT` as a `ROLLBACK` without an error (shown: the callback returned, nothing was thrown, and the earlier job and any business rows were gone). The caller believes the work was saved. `runInTransaction` (register row 22) does not look at what the commit did | **The security hardening step** | `runInTransaction` detects it (for example the command tag of the commit, `ROLLBACK` where `COMMIT` was expected) and throws a distinct error, after the client is destroyed as for any failure; a test that swallows a failed statement inside `withOrganization` and `withUnscoped` and asserts the call rejects; a control that an ordinary commit resolves; a mutation that removes the check; the scan of note N136 still failing on any other `.transaction(`. The jobs step proves the fact (sub-step 3 test) and does not fix it |
 
 ### b4: api, worker, ops and web shells (2026-10-21)
 
@@ -2257,13 +2264,471 @@ That CI itself turns red on a violation (nobody pushed a violation); the same at
 
 **Περίληψη:** οκτώ ερωτήσεις με σύντομες απαντήσεις: το verified context (type + `WeakSet`), το ένα transaction path (#6241), το classification test, το leak suite με registry, η μοναδικότητα ανά organization και τα composite keys, τα column-level grants, το bootstrap lock και τι δεν αποδεικνύουν τα tests· η λίστα «What I would do next» ξεκινά από τα HTTP attacks στο authorization foundation.
 
+## Jobs and email decision notes (step f)
+
+The second step of the Identity phase: production use of pg-boss behind a facade, the worker, retries and dead letters, and email through a mailer interface to a local mail catcher. No auth, sessions, routes, UI, Stripe or audit tables. The plan was approved on 2026-11-02 with changes (decisions D1 to D9, notes N143 to N151) and is built in seven sub-steps on the branch `feat/jobs-and-email`, each ending with a review and one push.
+
+| Sub-step | Content | Status |
+|---|---|---|
+| 1 | Four experiments on pg-boss with real output; then the ADR 0005 and 0007 amendments, register rows, notes, diagrams, stale statuses fixed | Built (N142 to N151) |
+| 2 | pg-boss containment: the queue registry and Zod payload schemas in `packages/shared`, the `pg-boss` import rule with fixtures, the split public entry, row 18 closed, `onError` required | Planned |
+| 3 | Atomic enqueue through `scope.jobs.enqueue` (both scopes), the failed-statement test, `ensureQueues` in `ops migrate`, payload hygiene, a test-only tenant queue | Planned |
+| 4 | `packages/core`: one pino logger and one shutdown helper, the import scan, api and worker switched, the old copies deleted | Planned |
+| 5 | The worker runtime: `createJobWorker`, the handler registry, retry and dead letter, the system context, cron once with a test-only queue, the kill test, the `PUBLIC EXECUTE` pin test | Planned |
+| 6 | Email: the `Mailer` interface, the SMTP and in-memory transports, templates, the environment schema, the `email.send` handler, the Mailpit contract test | Planned |
+| 7 | The dev-only demo command, `docs/local-development.md`, README, brief notes, landing rows, the interview section | Planned |
+
+### Sub-step 1: the four experiments and what they proved (2026-11-02)
+
+Sources of the diagrams: [docs/diagrams/jobs-enqueue-design.mmd](diagrams/jobs-enqueue-design.mmd), [docs/diagrams/jobs-context-design.mmd](diagrams/jobs-context-design.mmd) and [docs/diagrams/jobs-email-flow.mmd](diagrams/jobs-email-flow.mmd). Keep the copies in sync. **Not rendered** (no Mermaid renderer is installed), checked by eye only.
+
+```mermaid
+flowchart TD
+    %% Jobs and email, sub-step 1: how a scope exposes the transaction for an atomic enqueue (decision notes N142 to N145).
+    %% Source of the diagram embedded in docs/project-brief.md and in the 2026-11-02 amendment of ADR 0005. Keep the copies in sync.
+    q{"How does a job join the transaction of a business write<br/>without the raw transaction reaching application code?"}
+    q --> A["A. A method on the scope: scope.jobs.enqueue(queue, payload)<br/>CHOSEN. The transaction is used inside packages/db and never returned"]
+    q --> B["B. Deferred: scope.jobs.after(...) collects jobs,<br/>database.ts sends them just before COMMIT"]
+    q --> C["C. An opaque TxHandle passed to enqueue(handle, context, ...)"]
+
+    A --> A1["Org scope: tenant queues only, organizationId taken from the context.<br/>Unscoped scope: system queues only (allowlist). The wrong kind is a type error and a run-time reject"]
+    A --> A2["Proven on pg-boss 12.38.0: send({db}) needs boss.start() (its queue lookup uses its own pool).<br/>A statement that fails inside the callback aborts the transaction,<br/>so a later enqueue THROWS and the commit silently rolls back everything, the earlier job too"]
+    B -.->|"against"| B1["No job id and no 'deduplicated' answer for the caller;<br/>a send failure shows up after the business code thinks it is done"]
+    C -.->|"against"| C1["Application code holds a transaction capability it can store or pass around;<br/>the caller must pass the organization correctly, which is the mistake to prevent"]
+
+    classDef chosen stroke-width:3px,fill:#d1fae5,stroke:#047857,color:#1f2937
+    classDef against fill:#fecaca,stroke:#b91c1c,color:#1f2937
+    class A chosen
+    class B1,C1 against
+```
+
+```mermaid
+flowchart TD
+    %% Jobs and email, sub-step 1: how a handler gets its data access. DESIGNED HERE, ONLY THE ENQUEUE SIDE IS BUILT in this step
+    %% (decision note N146). Source of the diagram embedded in docs/project-brief.md. Keep the two in sync.
+    enq["Enqueue (inside the business transaction)<br/>payload = envelope + ids only.<br/>NEVER a VerifiedContext, a role or a user object"]
+    enq --> run["Worker claims the job, validates the payload with the registry's Zod schema"]
+    run --> kind{"scope of the queue<br/>in the registry"}
+    kind -->|"system"| sys["ctx.unscoped(use): the global-table allowlist only (ADR 0005 rule 8).<br/>BUILT in this step"]
+    kind -->|"tenant"| ten["JobContext, organization-bound: issued by the job layer after it finds the organization,<br/>carries organizationId only (no user, no role), recorded in a private WeakSet.<br/>Narrower scope than a member's. A missing or foreign entity is a no-op.<br/>NOT BUILT: built with the first real tenant job (orgs and invites). Register row 24, Proposed"]
+    ten --> actor{"does the job act as the person?"}
+    actor -->|"no (default)"| done1["Runs bound to the organization<br/>(authorization happened when the action was accepted, ADR 0005 rule 4)"]
+    actor -->|"yes: optional ctx.verifyActor()"| va["verifyMembership(db, actorUserId, organizationId) again at run time:<br/>null after the person was removed, and the job refuses (ADR 0002 rule 7)"]
+
+    classDef built fill:#d1fae5,stroke:#047857,color:#1f2937
+    classDef later fill:#fde68a,stroke:#b45309,color:#1f2937
+    class sys built
+    class ten,va later
+```
+
+```mermaid
+sequenceDiagram
+    %% Jobs and email: the target flow of the demo (decision notes N142 to N150). Designed in sub-step 1, built in sub-steps 2 to 7.
+    %% Source of the diagram embedded in docs/project-brief.md. Keep the two in sync.
+    autonumber
+    actor Dev as Developer
+    participant Demo as demo:email (apps/worker, development only)
+    participant DB as PostgreSQL (runtime role)
+    participant W as Worker (createJobWorker, the only code that imports pg-boss, inside packages/db)
+    participant M as Mailer (SMTP, packages/core)
+    participant MP as Mailpit 127.0.0.1:8025
+
+    Dev->>Demo: pnpm demo:email alice@example.test
+    Demo->>DB: BEGIN (withUnscoped)
+    Demo->>DB: users.ensureByEmail (insert if absent, never overwrite)
+    Demo->>DB: scope.jobs.enqueue("email.send", { userId }) on the SAME transaction, policy short + singletonKey
+    alt commit
+        Demo->>DB: COMMIT, the user and the job exist together
+        Demo-->>Dev: job id and correlation id
+    else any failure, or an error swallowed inside the callback
+        Demo->>DB: ROLLBACK, no user and no job
+    end
+    W->>DB: claim the job (work, 1 at a time per slot)
+    W->>W: validate the payload (ids only), log queue, job id, attempt, correlation id
+    W->>DB: users.findById (unscoped scope) to get the address, which is never in the payload
+    W->>M: send(message, messageId from the dedupe key)
+    alt SMTP accepts
+        M->>MP: the message
+        W->>DB: complete the job
+    else transient failure
+        W->>DB: fail, retry with exponential backoff (5 retries, then the dead-letter queue and an error log)
+    else permanent failure (5xx)
+        W->>DB: complete as rejected, logged, no retry
+    end
+    Note over W,DB: A worker killed mid-job leaves the job active until expireInSeconds, then the supervisor retries it (proven: 4.4 s with expire 4 s, retry_count 1). If it died after the SMTP accept, the retry sends a second email: the accepted at-least-once window (ADR 0005)
+```
+
+| Note | Decision | Reason | Revisit when |
+|---|---|---|---|
+| N142 | **The four experiments (pg-boss 12.38.0, drizzle-orm 0.45.4, pg 8.23.1, PostgreSQL 18.6, a throwaway database each; the scripts were deleted, and **the exact script text, the commands and the raw output of every run are in "The record of the four experiments" below the table, which is the only record**).** **(a) Does `boss.send(..., { db })` work without `start()`? No.** A never-started instance: `send` with `{ db: fromDrizzle(tx, sql) }` throws `Database not opened. Call start() before using pg-boss, or again after stop().` (the queue lookup that `send` makes goes through pg-boss's own pool, not through the transaction), the rollback case leaves no row. With `start()` (pool `max: 1`, `migrate: false`, no supervision, no scheduler): a committed transaction leaves one job in state `created`; a forced rollback leaves none (the earlier job stays). **So the sender inside `Database` must be started, once, before the first enqueue**, and the queue must already be committed (its lookup is outside the transaction). **The owner's extra test (D1), run:** inside one callback, a job is enqueued, then `select 1/0` fails and the error is swallowed; a **later enqueue in the same callback throws** `current transaction is aborted, commands ignored until end of transaction block`; if the callback then returns normally, the commit does not throw **and nothing was kept, the earlier job included** (rows after: only the committed job from before). So a swallowed error cannot leave a job behind. **(b) Which mechanism dedupes?** Five queue setups, each with two sends of the same key and one of another key, then the first job fetched and completed and the same key sent again: **`standard` + `singletonKey` only: no dedupe** (the second send returns an id, 3 rows); `standard` + `singletonKey` + `singletonSeconds: 3600`: the second send returns **`null`**, and after completion the same key is still refused inside the window; `short`, `stately` and `exclusive` + `singletonKey`: the second send returns `null` while the first is queued, **and after the first completes the same key is accepted again**. **The window is slot-aligned:** with a 4 s window, a send 1 s later in the same slot returns `null`, a send in the next slot creates a job (`singleton_on` shows slots `…:40` and `…:44`), and **two sends 1.2 s apart that straddle a slot boundary both create a job** (a duplicate got through). `short` + key + window: a second send in the next slot, with the first still queued, returns `null` (the queue policy covers what the window cannot). **Chosen: policy `short` + `singletonKey` for enqueue-time dedupe, a window only where a repeat after completion matters, and neither is a guarantee** (note N144). **(c) Does `TestClock` exist and work as the type file says? Yes, with a cost.** `new PgBoss({ clock: new TestClock(start), ... })`: time moves only by `tick()` and `setTime()`. Two workers, `schedule: true`, a `* * * * *` schedule: over 186 virtual seconds four jobs were created (`start_after` 00:00:01, 00:01:00, 00:02:00, 00:03:00; the first fires at once), **each was processed exactly once** although two workers were polling (`["w2:1","w2:1","w2:1","w2:1"]` in the second run, `w1` in the first). A queue with `retryLimit: 2`, `retryDelay: 30`, `retryBackoff: true` and a handler that always throws: attempts at virtual 00:03:06, 00:04:02 and 00:05:15 (jittered backoff), then state `failed`. **The cost:** `attach()` creates a table and replaces the function `pgboss.job_now()` (read in `clock.js`: `CREATE TABLE`, `CREATE OR REPLACE FUNCTION`), so a test with a clock needs the right to create objects in the `pgboss` schema (the migration role or the admin, in a clone of its own) and **never runs as the runtime role**; the cron and backoff tests are written that way. A `DeprecationWarning` (`client.query()` while a query is running) is printed by `pg` 8.23.1 under the clock; it is noted, not fixed. **(d) A worker abandoned in the middle of a job, in-process.** First attempt (not a crash): `stop({ graceful: false })` on the worker that holds the job moved the job to `retry` at once, so it proves nothing about a crash. **Second attempt, a real child process killed with SIGKILL while its handler hangs:** the job stays `active` with `retry_count 0` after the kill; a second instance with supervision on (`superviseIntervalSeconds: 1`, queue `expireInSeconds: 4`) moves it to `retry` after **4.4 s**, and **1.3 s later it is `completed` with `retry_count 1` after one run of the second worker's handler**. **None of the four contradicts the plan; (a) and (b) change two details** (the sender must be started, and dedupe is the policy `short` plus a key, not a key alone). | Each claim of the plan about pg-boss was either never run or run on another path (the spike used `fetch` and `complete`, not `work`, and no clock). A design built on a guess about a library is a guess. | A pg-boss upgrade (the experiments become tests in sub-steps 3 and 5); the first queue whose repeat after completion matters |
+| N143 | **The enqueue design is option A, a method on the scope (decision D1, 2026-11-02).** `scope.jobs.enqueue(queue, payload, options)` on both scopes, running on the scope's own transaction through the helper of register row 15, never returning it. The organization scope takes `organizationId` from the verified context and accepts tenant queues; the unscoped scope accepts system queues only; a queue of the other kind is a type error and a run-time rejection. **Options B and C and the strongest argument against each** are in the diagram. **Strongest argument against A:** the scope was "repositories only", `packages/db` now knows the job registry, and a job with no data change needs an empty `withUnscoped` transaction. **Answer:** one door is one thing to prove, and the registry is data in `packages/shared`. **Required test (the owner's):** after a failed statement inside the callback, a later enqueue in the same callback also fails and nothing is kept (shown in N142 (a); it becomes a permanent test in sub-step 3 with a mutation). **Περίληψη:** το `jobs.enqueue` είναι μέθοδος του scope· το transaction δεν βγαίνει ποτέ έξω και ένα καταπιωμένο σφάλμα δεν αφήνει job. | A job that outlives a rolled-back change is a phantom email; the safe path must be the only path, as in the data layer. | The first need for a job outside any data change (an empty `withUnscoped` is the answer today) |
+| N144 | **Dedupe at enqueue, no send ledger, and the duplicate window that stays (decision D6, 2026-11-02).** Dedupe is the queue policy `short` plus a `singletonKey` (N142 (b)). **No `email_deliveries` table is built.** The window of ADR 0005's known gap stays and is stated: (1) a worker that sends and dies before it completes the job sends a second email on the retry (N142 (d) shows the retry); (2) the same key enqueued again after the first job completed creates a second job under `short`; (3) a window closes only inside one slot. **Strongest argument against no ledger:** the "idempotent handler" test then proves less than a ledger would, because a handler run twice for two jobs with one key sends twice. **Answer:** the owner chose not to build a table, its migration and its allowlist change for a duplicate that ADR 0005 already accepted for notification emails; the test shows the window exactly instead of hiding it. **Landing row:** add a ledger when a duplicate email would cause harm or support needs delivery status. **Περίληψη:** χωρίς πίνακα καταγραφής αποστολών· dedupe με `short` + `singletonKey` και τεκμηριωμένο παράθυρο διπλότυπου. | A table for a risk that was accepted in writing is cost without a decision behind it. | The landing row's trigger |
+| N145 | **`pg-boss` only in `packages/db`, `packages/core`, pino and the split entry (decisions D3 and D4, 2026-11-02; the rules are in the ADR 0007 and 0005 amendments of the same date).** The import rule closes the lean of note N80 and register row 18 in sub-step 2. `packages/core` holds logging, shutdown and mail only, with no domain logic, and imports nothing from `packages/db` or the apps (an import scan enforces it, sub-step 4). `pino` 10.4.0 is a direct dependency of `packages/core`. **Strongest argument against `packages/core`:** a generic name attracts unrelated code; the scan and the written rule are the answer. **Strongest argument against pino:** one more direct dependency and the redaction tied to its options; it is already in the lockfile through Fastify. **Περίληψη:** το `pg-boss` εισάγεται μόνο στο `packages/db`· το `packages/core` είναι μόνο υποδομή (logging, shutdown, mail). | A rule must come from a decision (N22); the decision now exists. | Sub-steps 2 and 4 |
+| N146 | **The job-context design is recorded now and only the enqueue side is built (decision D2, 2026-11-02).** The design is in the ADR 0005 amendment and the second diagram: system queues get the unscoped scope; tenant queues get an organization-bound `JobContext` (no user, no role, narrower scope, issued only by the job layer) and an optional `verifyActor()` that verifies again at run time. **Built in this step:** the registry's `scope: "system" | "tenant"`, the enqueue side for both, and the system-job context. **Not built:** the tenant handler side, until the first real tenant job in orgs and invites. The real registry has system queues only; a test-only registry with one tenant queue tests the tenant enqueue (atomic through `withOrganization`). **Register row 24 is Proposed** with that trigger. **Strongest argument against designing it now and building it later:** a design with no caller is written against a guess (the argument of decision D7 of the data foundation). **Answer:** only the sentence is recorded; the code waits for its first caller. **Landing rows (the data foundation's):** "a job never carries a `VerifiedContext`" is half closed here (the enqueue-time rejection, sub-step 3) and half in orgs and invites (the removed-actor test). **Περίληψη:** το σχέδιο του `JobContext` καταγράφεται τώρα, χτίζεται μαζί με το πρώτο tenant job. | The register must hold an exception before it is built (the rule of the register), and the owner's landing row asked for the choice to be recorded at this step. | Orgs and invites (the first tenant job) |
+| N147 | **Email: the interface and the SMTP adapter only; the provider is decided at the deploy step (decision D5, 2026-11-02).** `Mailer` is an interface in `packages/core`; the adapters are an SMTP transport (Mailpit in development) and an in-memory fake. No provider research now; a landing row puts the decision at the deploy step. **`nodemailer` 10.1.7 is approved (D8) on one condition, checked before it is added:** the install probe under the pinned pnpm, `pnpm audit`, its licence and its advisory history, with `allowBuilds` and `pnpm-workspace.yaml` unchanged. **Facts read on 2026-11-02, not yet the probe:** MIT-0, no dependencies, ships its own types (`dist/cjs/nodemailer.d.ts`, so no `@types`), no `install`, `postinstall` or `preinstall` script in the registry metadata (a `prepare` script exists; pnpm does not run it for a registry tarball), released 2026-10-18; 10.3.1 (2026-10-29) is four days old and the major releases often (10.0.15 on 2026-10-05, 10.3.1 on 2026-10-29), which is why 10.1.7 is pinned. `pino` 10.4.0: MIT, released 2026-10-02, already in the lockfile. **Strongest argument against nodemailer:** a large package with a fast release cadence for one transport. **Περίληψη:** μόνο ο SMTP adapter και η διεπαφή Mailer· ο πάροχος παραγωγής αποφασίζεται στο deploy. | A provider chosen before there is a domain, a bill and a deliverability need is a guess. | The deploy step; sub-step 6 (the checks before the install) |
+| N148 | **Scheduling and the clock in tests; session cleanup moves to the auth step (decision D9, 2026-11-02).** The recurring expired-session cleanup needs the `sessions` table, which the auth step creates, so it moves there (the build order, the landing table and ADR 0003's consumer are updated). The scheduled example of this step is a **test-only registry queue** with a cron, so there is no fake real job. The cron-once test uses `TestClock` (N142 (c)) and therefore runs as the migration role in its own clone. **Στα ελληνικά:** το καθάρισμα sessions πάει στο auth step· το παράδειγμα cron είναι ουρά μόνο για test. | A job that cleans a table that does not exist would be a fake. | The auth step |
+| N149 | **`PUBLIC` keeps `EXECUTE` on pg-boss's functions, a documented limit for the hardening step (decision D7, 2026-11-02).** Sub-step 5 adds a test that pins the current state (the manifest already lists the lines; the test fails if the privilege changes without a decision). **Strongest argument against waiting:** this is the first step that runs pg-boss's functions as the runtime role, so it is the cheapest moment to prove a `REVOKE`. **Answer:** a hardening change inside an already large step; the pin makes the change visible when it comes. | The landing row of 2026-10-26 already says so; the pin test is new. | The security hardening step |
+| N150 | **The demo script (decision D9).** `pnpm --filter @saas/worker demo:email <address>` lives in `apps/worker`, runs only in development, **refuses to run when `NODE_ENV=production` (a test)** and is not part of the production start script. It upserts a user and enqueues one `email.send` job in one transaction. **Strongest argument against it in the worker app:** a user-creating script ships beside production code. **Answer:** the refusal is tested and the script is not in the start script; it is the smallest honest demo. | A step that ends in a visible result is easier to review. | Sub-step 7 |
+| N151 | **Stale statuses fixed in sub-step 1 (2026-11-02).** The build order, its diagram (both copies) and the README row said the data foundation was "pending merge"; it was merged (`7684e1f` is on `main`, and its CI run is green, confirmed by the owner). The "Jobs and email" line no longer lists the session cleanup. New landing rows: Mailpit as a CI service container (hardening), the production provider decision (deploy), the email ledger (trigger in N144), the session cleanup job (auth), and the tenant `JobContext` (orgs and invites). | A status that lies is a bug (CLAUDE.md rule 12). | Each step's close-out |
+| N152 | **Notes for sub-step 3 (the owner's, 2026-11-02, recorded before the code).** **(1) The sender inside `Database` is started with `supervise: false`, `schedule: false`, `migrate: false` and `createSchema: false`:** only the worker supervises and schedules, so an API process never runs the maintenance pass or the cron scheduler, and never changes the schema (it is started once, with a small pool, because `send({ db })` needs `start()`, N142 (a)). `start()` on the runtime role with these settings is the path N63 proved. **(2) `ensureQueues` creates `email.send` with the policy `short`** (N142 (b)), in `ops migrate` under the migration role, from the registry. **Dedupe is best-effort** (a repeat after completion is accepted again, and a window can be straddled), so the ledger trigger row stays as it is (N144). **Strongest argument against `short`:** a second email for the same key is refused only while the first is still queued, so it protects against a double click and not against a late repeat. **Answer:** that is the duplicate we chose to accept, and the test shows both cases. **Περίληψη:** ο αποστολέας μέσα στο `Database` ξεκινά χωρίς supervise/schedule/migrate· η ουρά `email.send` δημιουργείται με policy `short` και το dedupe είναι best-effort. | The producer side must not hold powers that belong to the worker or to the migrate command, and a policy chosen from a guess is the thing the experiments replaced. | Sub-step 3 |
+
+
+### The record of the four experiments: scripts and raw output (note N142)
+
+The scripts were deleted after the run, so this section is the only record. **Versions:** pg-boss 12.38.0, drizzle-orm 0.45.4, pg 8.23.1, PostgreSQL 18.6 (`postgres:18.6-trixie`, the project's container on port 54320), Node 24.22.0, run on 2026-11-02. **How:** the files sat in `packages/db/exp-tmp/` (so that `pg`, `pg-boss` and `drizzle-orm` resolved), the admin URL of `.env.example` was inline in `common.mjs` (replaced below by the environment variable `ADMIN_DATABASE_URL`, to keep a credential-shaped string out of the notes), and each file was run from `packages/db` as `node exp-tmp/<file>.mjs` (`a.mjs` twice: without and with the argument `started`), under `timeout 60` to `timeout 110`. Every run made its own database `exp_jobs_<random>` with `CREATE DATABASE`, installed pg-boss's schema by starting an instance with migrating on, and dropped the database with `FORCE` at the end. The output is shown as printed (`tail` or `grep -v Deprec` only removed noise lines; the one `DeprecationWarning` of experiment (c) is quoted in N142).
+
+`common.mjs` (shared by all):
+
+```js
+import pg from "pg";
+import { PgBoss, fromDrizzle } from "pg-boss";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { sql } from "drizzle-orm";
+export { PgBoss, fromDrizzle, drizzle, sql, pg };
+const ADMIN = process.env.ADMIN_DATABASE_URL; // the run used the .env.example admin URL inline
+export async function makeDb() {
+  const name = "exp_jobs_" + Math.random().toString(36).slice(2, 10);
+  const admin = new pg.Client({ connectionString: ADMIN });
+  await admin.connect();
+  await admin.query(`CREATE DATABASE ${name}`);
+  await admin.end();
+  const url = ADMIN.replace(/\/saas_dev$/, "/" + name);
+  const setup = new PgBoss({ connectionString: url, supervise: false, schedule: false });
+  setup.on("error", (e) => console.error("setup error", e.message));
+  await setup.start();
+  return { name, url, setup };
+}
+export async function dropDb(name, setup) {
+  await setup.stop({ close: true, graceful: false });
+  const admin = new pg.Client({ connectionString: ADMIN });
+  await admin.connect();
+  await admin.query(`DROP DATABASE ${name} WITH (FORCE)`);
+  await admin.end();
+}
+export const mk = (url, extra = {}) => {
+  const b = new PgBoss({ connectionString: url, migrate: false, createSchema: false, supervise: false, schedule: false, ...extra });
+  b.on("error", (e) => console.error("boss error", e.message));
+  return b;
+};
+export async function count(url, q) {
+  const c = new pg.Client({ connectionString: url }); await c.connect();
+  const r = await c.query("select state, count(*)::int n from pgboss.job where name=$1 group by state order by state", [q]);
+  await c.end(); return JSON.stringify(r.rows);
+}
+```
+
+**(a) `a.mjs`**, run as `node exp-tmp/a.mjs` and as `node exp-tmp/a.mjs started`:
+
+```js
+import { makeDb, dropDb, mk, fromDrizzle, drizzle, sql, pg, count } from "./common.mjs";
+const STARTED = process.argv[2] === "started";
+const { name, url, setup } = await makeDb();
+await setup.createQueue("q.a");
+const boss = mk(url, { max: 1 });
+if (STARTED) await boss.start();
+console.log("--- mode:", STARTED ? "boss.start() called (pool max 1)" : "boss NEVER started");
+const client = new pg.Client({ connectionString: url }); await client.connect();
+const db = drizzle({ client });
+const msg = (e) => e?.cause?.message ?? e?.message;
+try {
+  const id = await db.transaction((tx) => boss.send("q.a", { n: 1 }, { db: fromDrizzle(tx, sql) }));
+  console.log("committed tx -> job id:", id, "| rows:", await count(url, "q.a"));
+} catch (e) { console.log("send with {db} THREW:", msg(e)); }
+try {
+  await db.transaction(async (tx) => { await boss.send("q.a", { n: 2 }, { db: fromDrizzle(tx, sql) }); throw new Error("forced rollback"); });
+} catch (e) { console.log("rollback case threw:", msg(e)); }
+console.log("rows after rollback case:", await count(url, "q.a"));
+if (STARTED) {
+  // D1 extra: a statement fails inside the callback, the error is swallowed, then a later enqueue.
+  try {
+    await db.transaction(async (tx) => {
+      await boss.send("q.a", { n: 4 }, { db: fromDrizzle(tx, sql) });
+      try { await tx.execute(sql`select 1/0`); } catch (e) { console.log("swallowed:", msg(e)); }
+      try { const id = await boss.send("q.a", { n: 5 }, { db: fromDrizzle(tx, sql) }); console.log("LATER enqueue returned:", id); }
+      catch (e) { console.log("LATER enqueue THROWS:", msg(e)); }
+    });
+    console.log("callback returned normally, commit attempted and did not throw");
+  } catch (e) { console.log("transaction ended with error:", msg(e)); }
+  console.log("rows after swallowed-error case (job n=1 only expected):", await count(url, "q.a"));
+  await boss.stop({ close: true, graceful: false });
+}
+await client.end(); await dropDb(name, setup); process.exit(0);
+```
+
+Raw output, never started:
+
+```
+--- mode: boss NEVER started
+send with {db} THREW: Database not opened. Call start() before using pg-boss, or again after stop().
+rollback case threw: Database not opened. Call start() before using pg-boss, or again after stop().
+rows after rollback case: []
+```
+
+Raw output, started:
+
+```
+--- mode: boss.start() called (pool max 1)
+committed tx -> job id: 51e8b663-8089-4674-a41f-3b59ad7bfb1a | rows: [{"state":"created","n":1}]
+rollback case threw: forced rollback
+rows after rollback case: [{"state":"created","n":1}]
+swallowed: division by zero
+LATER enqueue THROWS: current transaction is aborted, commands ignored until end of transaction block
+callback returned normally, commit attempted and did not throw
+rows after swallowed-error case (job n=1 only expected): [{"state":"created","n":1}]
+```
+
+**(b) `b.mjs`** (policies), run as `node exp-tmp/b.mjs`:
+
+```js
+import { makeDb, dropDb, mk, count } from "./common.mjs";
+const { name, url, setup } = await makeDb();
+const boss = mk(url, { max: 2 }); await boss.start();
+const cases = [
+  { label: "standard + singletonKey only", queue: { policy: "standard" }, opts: { singletonKey: "k1" } },
+  { label: "standard + singletonKey + singletonSeconds=3600", queue: { policy: "standard" }, opts: { singletonKey: "k1", singletonSeconds: 3600 } },
+  { label: "short + singletonKey", queue: { policy: "short" }, opts: { singletonKey: "k1" } },
+  { label: "stately + singletonKey", queue: { policy: "stately" }, opts: { singletonKey: "k1" } },
+  { label: "exclusive + singletonKey", queue: { policy: "exclusive" }, opts: { singletonKey: "k1" } },
+];
+let i = 0;
+for (const c of cases) {
+  const q = `q.b${i++}`;
+  await boss.createQueue(q, c.queue);
+  const r1 = await boss.send(q, { n: 1 }, c.opts);
+  const r2 = await boss.send(q, { n: 2 }, c.opts);
+  const r3 = await boss.send(q, { n: 3 }, { ...c.opts, singletonKey: "k2" });
+  console.log(`\n[${c.label}]\n  send#1 same key -> ${r1 ? "id" : r1}; send#2 same key -> ${r2 ? "id" : r2}; send#3 other key -> ${r3 ? "id" : r3}\n  rows: ${await count(url, q)}`);
+  // complete the first job, then same key again (dedupe after completion?)
+  const jobs = await boss.fetch(q, { batchSize: 1 });
+  if (jobs.length) { await boss.complete(q, jobs[0].id); }
+  const r4 = await boss.send(q, { n: 4 }, c.opts);
+  console.log(`  after fetch+complete of one job, same key again -> ${r4 ? "id" : r4}; rows: ${await count(url, q)}`);
+}
+await boss.stop({ close: true, graceful: false }); await dropDb(name, setup); process.exit(0);
+```
+
+```
+[standard + singletonKey only]
+  send#1 same key -> id; send#2 same key -> id; send#3 other key -> id
+  rows: [{"state":"created","n":3}]
+  after fetch+complete of one job, same key again -> id; rows: [{"state":"created","n":3},{"state":"completed","n":1}]
+
+[standard + singletonKey + singletonSeconds=3600]
+  send#1 same key -> id; send#2 same key -> null; send#3 other key -> id
+  rows: [{"state":"created","n":2}]
+  after fetch+complete of one job, same key again -> null; rows: [{"state":"created","n":1},{"state":"completed","n":1}]
+
+[short + singletonKey]
+  send#1 same key -> id; send#2 same key -> null; send#3 other key -> id
+  rows: [{"state":"created","n":2}]
+  after fetch+complete of one job, same key again -> id; rows: [{"state":"created","n":2},{"state":"completed","n":1}]
+
+[stately + singletonKey]
+  send#1 same key -> id; send#2 same key -> null; send#3 other key -> id
+  rows: [{"state":"created","n":2}]
+  after fetch+complete of one job, same key again -> id; rows: [{"state":"created","n":2},{"state":"completed","n":1}]
+
+[exclusive + singletonKey]
+  send#1 same key -> id; send#2 same key -> null; send#3 other key -> id
+  rows: [{"state":"created","n":2}]
+  after fetch+complete of one job, same key again -> id; rows: [{"state":"created","n":2},{"state":"completed","n":1}]
+```
+
+**(b) `b2.mjs`** (the window is slot-aligned), run as `node exp-tmp/b2.mjs`:
+
+```js
+import { makeDb, dropDb, mk, count, pg } from "./common.mjs";
+const { name, url, setup } = await makeDb();
+const boss = mk(url, { max: 2 }); await boss.start();
+await boss.createQueue("q.w", { policy: "standard" });
+const W = 4; // window seconds
+const c = new pg.Client({ connectionString: url }); await c.connect();
+// align to the start of a slot so the result is predictable
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const msToNext = () => { const s = Date.now() / 1000; return (W - (s % W)) * 1000; };
+await wait(msToNext() + 50);
+const t0 = Date.now();
+const a = await boss.send("q.w", { n: 1 }, { singletonKey: "k", singletonSeconds: W });
+await wait(W * 1000 - (Date.now() - t0) - 100 > 0 ? 1000 : 0);
+const b = await boss.send("q.w", { n: 2 }, { singletonKey: "k", singletonSeconds: W });
+console.log("same slot, 1s apart: #2 ->", b ? "id (NOT deduped)" : null);
+await wait(msToNext() + 50); // cross the boundary
+const d = await boss.send("q.w", { n: 3 }, { singletonKey: "k", singletonSeconds: W });
+console.log("next slot (window elapsed, only", W, "s): #3 ->", d ? "id (new job)" : null);
+const r = await c.query("select singleton_on from pgboss.job where name='q.w' order by created_on");
+console.log("singleton_on slots:", r.rows.map((x) => x.singleton_on?.toISOString()));
+// slot-straddling: two sends 1s apart across a boundary
+await wait(msToNext() - 600); const e1 = await boss.send("q.w", { n: 4 }, { singletonKey: "k2", singletonSeconds: W });
+await wait(1200); const e2 = await boss.send("q.w", { n: 5 }, { singletonKey: "k2", singletonSeconds: W });
+console.log("straddling a slot boundary, 1.2s apart: #1", e1 ? "id" : null, "#2", e2 ? "id (duplicate got through)" : null);
+await c.end(); await boss.stop({ close: true, graceful: false }); await dropDb(name, setup); process.exit(0);
+```
+
+```
+same slot, 1s apart: #2 -> null
+next slot (window elapsed, only 4 s): #3 -> id (new job)
+singleton_on slots: [ '2026-11-02T13:32:40.000Z', '2026-11-02T13:32:44.000Z' ]
+straddling a slot boundary, 1.2s apart: #1 id #2 id (duplicate got through)
+```
+
+**(b) `b3.mjs`** (`short` plus key plus window), run as `node exp-tmp/b3.mjs`:
+
+```js
+import { makeDb, dropDb, mk, count } from "./common.mjs";
+const { name, url, setup } = await makeDb();
+const boss = mk(url, { max: 2 }); await boss.start();
+await boss.createQueue("q.s", { policy: "short" });
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const W = 4; const msToNext = () => (W - ((Date.now() / 1000) % W)) * 1000;
+const o = { singletonKey: "k", singletonSeconds: W };
+await wait(msToNext() - 700); // land 0.7s before a slot boundary
+const a = await boss.send("q.s", { n: 1 }, o);
+await wait(1000);             // now in the NEXT slot, first job still queued
+const b = await boss.send("q.s", { n: 2 }, o);
+console.log("short+window: #1", a ? "id" : null, "| #2 (next slot, #1 still queued) ->", b ? "id (leaked)" : null);
+const f = await boss.fetch("q.s", { batchSize: 1 }); await boss.complete("q.s", f[0].id);
+const c = await boss.send("q.s", { n: 3 }, o);
+console.log("after #1 completed, same slot as #2 ->", c ? "id" : null, "| rows", await count(url, "q.s"));
+await boss.stop({ close: true, graceful: false }); await dropDb(name, setup); process.exit(0);
+```
+
+```
+short+window: #1 id | #2 (next slot, #1 still queued) -> null
+after #1 completed, same slot as #2 -> id | rows [{"state":"created","n":1},{"state":"completed","n":1}]
+```
+
+**(c) `c.mjs`** (`TestClock`), final version after one added query (the first run, below, was before it), run as `node exp-tmp/c.mjs`:
+
+```js
+import { makeDb, dropDb, mk, count, pg } from "./common.mjs";
+import { TestClock } from "pg-boss";
+const { name, url, setup } = await makeDb();
+await setup.createQueue("q.cron"); await setup.createQueue("q.retry", { retryLimit: 2, retryDelay: 30, retryBackoff: true });
+const clock = new TestClock("2026-01-01T00:00:00Z");
+const mkw = (id) => mk(url, { max: 3, clock, supervise: false, schedule: true, cronMonitorIntervalSeconds: 1, cronWorkerIntervalSeconds: 1 });
+const w1 = mkw(1), w2 = mkw(2); const runs = [];
+await w1.start(); await w2.start();
+await w1.work("q.cron", { pollingIntervalSeconds: 0.5 }, async (jobs) => { runs.push("w1:" + jobs.length); });
+await w2.work("q.cron", { pollingIntervalSeconds: 0.5 }, async (jobs) => { runs.push("w2:" + jobs.length); });
+await w1.schedule("q.cron", "* * * * *", {});
+console.log("virtual now:", new Date(clock.now()).toISOString());
+for (let m = 1; m <= 3; m++) { await clock.tick(60_000); await new Promise((r) => setTimeout(r, 400)); await clock.tick(2000); await new Promise((r) => setTimeout(r, 400)); }
+console.log("virtual now:", new Date(clock.now()).toISOString(), "| handler runs over 3 virtual minutes with 2 workers:", JSON.stringify(runs));
+console.log("rows:", await count(url, "q.cron"));
+{ // the added query
+  const cc = new pg.Client({ connectionString: url }); await cc.connect();
+  const r = await cc.query("select singleton_on, start_after from pgboss.job where name=$1 order by start_after", ["q.cron"]);
+  console.log("cron jobs singleton_on:", r.rows.map((x) => x.singleton_on?.toISOString().slice(11, 19) + "/after " + x.start_after.toISOString().slice(11, 19)).join(" | "));
+  await cc.end();
+}
+// retry backoff on virtual time
+const attempts = [];
+await w1.work("q.retry", { pollingIntervalSeconds: 0.5 }, async (jobs) => { attempts.push(new Date(clock.now()).toISOString().slice(11, 19)); throw new Error("boom"); });
+await w1.send("q.retry", { n: 1 });
+for (let i = 0; i < 12; i++) { await clock.tick(15_000); await new Promise((r) => setTimeout(r, 250)); }
+console.log("retry attempts at virtual times:", attempts.join(" "), "| rows:", await count(url, "q.retry"));
+await w1.stop({ close: true, graceful: false }); await w2.stop({ close: true, graceful: false }); await dropDb(name, setup); process.exit(0);
+```
+
+Raw output of the first run (before the added query):
+
+```
+(node:2848) DeprecationWarning: Calling client.query() when the client is already executing a query is deprecated and will be removed in pg@9.0. Use async/await or an external async flow control mechanism instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+virtual now: 2026-01-01T00:00:00.000Z
+virtual now: 2026-01-01T00:03:06.000Z | handler runs over 3 virtual minutes with 2 workers: ["w1:1","w1:1","w1:1","w1:1"]
+rows: [{"state":"completed","n":4}]
+retry attempts at virtual times: 00:03:06 00:04:02 00:05:15 | rows: [{"state":"failed","n":1}]
+```
+
+Raw output of the second run (filtered with `grep "cron jobs\|handler runs"`):
+
+```
+virtual now: 2026-01-01T00:03:06.000Z | handler runs over 3 virtual minutes with 2 workers: ["w2:1","w2:1","w2:1","w2:1"]
+cron jobs singleton_on: undefined/after 00:00:01 | undefined/after 00:01:00 | undefined/after 00:02:00 | undefined/after 00:03:00
+```
+
+The lines of `clock.js` that show the cost (found with `grep -n -i "create\|alter\|job_now\|set_config\|set \|grant" dist/clock.js`): line 142 `CREATE TABLE ${plans.clockTable(schema)} (now timestamp with time zone NOT NULL);`, line 143 `${plans.createClockFunction(schema, { replace: true, body: plans.clockOverrideBody(schema) })}`, line 160 `${plans.createClockFunction(schema, { replace: true })}` (the restore), line 189 `UPDATE ${plans.clockTable(schema)} SET now = to_timestamp($1)`.
+
+**(d) first attempt `d.mjs`** (not a crash; kept because its result is itself a finding), run as `node exp-tmp/d.mjs`:
+
+```js
+import { makeDb, dropDb, mk, pg } from "./common.mjs";
+const { name, url, setup } = await makeDb();
+await setup.createQueue("q.d", { expireInSeconds: 3, retryLimit: 2, retryDelay: 1 });
+const q = new pg.Client({ connectionString: url }); await q.connect();
+const row = async () => (await q.query("select state, retry_count, started_on is not null as started from pgboss.job where name='q.d'")).rows[0];
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const A = mk(url, { max: 3 }); await A.start();
+let aRan = 0;
+await A.work("q.d", { pollingIntervalSeconds: 0.5 }, async () => { aRan++; await new Promise(() => {}); }); // hangs forever
+await A.send("q.d", { n: 1 });
+while (!(await row())?.started) await wait(200);
+console.log("A took the job:", JSON.stringify(await row()), "| A handler runs:", aRan);
+await A.stop({ close: true, graceful: false, wait: false }).catch((e) => console.log("A.stop:", e.message));
+console.log("A abandoned (pool closed, handler never finished):", JSON.stringify(await row()));
+const B = mk(url, { max: 3, supervise: true, superviseIntervalSeconds: 1, monitorIntervalSeconds: 1 }); await B.start();
+const bRuns = []; await B.work("q.d", { pollingIntervalSeconds: 0.5 }, async (jobs) => { bRuns.push(jobs[0].id.slice(0, 8)); });
+const t0 = Date.now(); let last = "";
+while (Date.now() - t0 < 20000) { const r = JSON.stringify(await row()); if (r !== last) { console.log(((Date.now() - t0) / 1000).toFixed(1) + "s", r, "B runs:", bRuns.length); last = r; } if (bRuns.length && (await row()).state === "completed") break; await wait(300); }
+await B.stop({ close: true, graceful: false }); await q.end(); await dropDb(name, setup); process.exit(0);
+```
+
+```
+A took the job: {"state":"active","retry_count":0,"started":true} | A handler runs: 1
+A abandoned (pool closed, handler never finished): {"state":"retry","retry_count":0,"started":true}
+0.0s {"state":"retry","retry_count":0,"started":true} B runs: 0
+1.3s {"state":"completed","retry_count":1,"started":true} B runs: 1
+```
+
+**(d) second attempt, a real kill:** `d-child.mjs` (the child) and `d2.mjs` (the parent), run as `node exp-tmp/d2.mjs`:
+
+```js
+// d-child.mjs
+import { mk } from "./common.mjs";
+const A = mk(process.argv[2], { max: 3 }); await A.start();
+await A.work("q.d", { pollingIntervalSeconds: 0.5 }, async () => { console.log("CHILD took the job"); await new Promise(() => {}); });
+await A.send("q.d", { n: 1 });
+```
+
+```js
+// d2.mjs
+import { makeDb, dropDb, mk, pg } from "./common.mjs";
+import { spawn } from "node:child_process";
+const { name, url, setup } = await makeDb();
+await setup.createQueue("q.d", { expireInSeconds: 4, retryLimit: 2, retryDelay: 1 });
+const q = new pg.Client({ connectionString: url }); await q.connect();
+const row = async () => (await q.query("select state, retry_count from pgboss.job where name='q.d'")).rows[0];
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const child = spawn(process.execPath, ["exp-tmp/d-child.mjs", url], { stdio: ["ignore", "pipe", "inherit"] });
+await new Promise((res) => child.stdout.on("data", (d) => { if (String(d).includes("took")) res(); }));
+console.log("child holds the job:", JSON.stringify(await row()));
+child.kill("SIGKILL"); await new Promise((r) => child.on("exit", r));
+console.log("child SIGKILLed (no stop, no cleanup):", JSON.stringify(await row()));
+const B = mk(url, { max: 3, supervise: true, superviseIntervalSeconds: 1, monitorIntervalSeconds: 1 }); await B.start();
+const bRuns = []; await B.work("q.d", { pollingIntervalSeconds: 0.5 }, async (jobs) => { bRuns.push(1); });
+const t0 = Date.now(); let last = "";
+while (Date.now() - t0 < 25000) { const r = JSON.stringify(await row()); if (r !== last) { console.log(((Date.now() - t0) / 1000).toFixed(1) + "s", r, "| B handler runs:", bRuns.length); last = r; } if (bRuns.length && (await row()).state === "completed") break; await wait(300); }
+await B.stop({ close: true, graceful: false }); await q.end(); await dropDb(name, setup); process.exit(0);
+```
+
+```
+child holds the job: {"state":"active","retry_count":0}
+child SIGKILLed (no stop, no cleanup): {"state":"active","retry_count":0}
+0.0s {"state":"active","retry_count":0} | B handler runs: 0
+4.4s {"state":"retry","retry_count":0} | B handler runs: 0
+5.7s {"state":"completed","retry_count":1} | B handler runs: 1
+```
+
+(The 4.4 s and 1.3 s of the note are the intervals between these lines: the job went `retry` 4.4 s after the supervisor started, and `completed` 1.3 s after that.)
+
 ## Risks and gaps
 
 - **Stripe comes last.** It is the most interview-visible feature and also the one that depends on everything before it. If time runs short, it is Stripe and hardening that get squeezed. Mitigation: keep each earlier step small, and decide early whether a thin Stripe slice (checkout, one webhook, idempotency) can be pulled forward if the schedule slips.
 - **Eight skill areas is still a lot.** Marking OAuth, custom roles and RLS as stretch helps, but the core is substantial. We cut from the end of a phase, not by weakening tests or diagrams.
 - **Stripe needs test mode and a way to receive webhooks locally.** This adds tooling (e.g. Stripe CLI) that we have not chosen yet.
 - **Production concerns beyond a solo project** (scale, multi-region, compliance) are out of reach. We name them as known limits rather than imply otherwise.
-- **No UI before the design foundation step.** `CLAUDE.md` rule 11 references `docs/design-principles.md`. It now exists (version 3, final for step (d), written across d1 to d4b), including the rule for permission-gated controls. Step (d) is done, pending merge, so product screens may follow the data and auth steps; the rule for permission-gated controls has no test until the first screen that gates a control (landing table).
+- **No UI before the design foundation step.** `CLAUDE.md` rule 11 references `docs/design-principles.md`. It now exists (version 3, final for step (d), written across d1 to d4b), including the rule for permission-gated controls. Step (d) is done and merged, so product screens may follow the data and auth steps; the rule for permission-gated controls has no test until the first screen that gates a control (landing table).
 
 ## Process
 
