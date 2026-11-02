@@ -219,6 +219,29 @@ const TEST_FILES = ["**/*.test.{ts,tsx}", "**/test/**/*.{ts,tsx}"];
 // purpose: they are not reachable through the package's `exports`.
 const SRC_BOUNDARIES = [OPS, TOOLS, RAW_SQL, DB_CONNECTION, RAW_CALL];
 
+// What packages/db/test/leak may not do (decision D6, note N120): the same three forms as the source, with a
+// message that says where the SQL goes instead. `.query()` is banned with `sql` and `pg` because a client that a
+// helper hands back can run raw SQL without importing either.
+const LEAK_BOUNDARIES = [
+  OPS,
+  TOOLS,
+  {
+    ...RAW_SQL,
+    message:
+      "No raw SQL in the cross-tenant leak suite (decision D6, note N120). Put the statement in a function of packages/db/test/support/leak-db.ts and give it a name that says what it shows.",
+  },
+  {
+    ...DB_CONNECTION,
+    message:
+      "No pg in the cross-tenant leak suite (decision D6, note N120): it attacks through the public API. A direct read of the database is a function of packages/db/test/support/leak-db.ts.",
+  },
+  {
+    ...RAW_CALL,
+    message:
+      "No .query(), .execute() or .$client in the cross-tenant leak suite (decision D6, note N120): a raw statement belongs in packages/db/test/support/leak-db.ts.",
+  },
+];
+
 /**
  * Who may import what. The first profile covers everything not matched by a later one. A later
  * profile replaces the earlier ones for its files, so it lists every boundary that applies to them.
@@ -230,6 +253,10 @@ const PROFILES = [
   { name: "packages-db", scopes: ["packages/db"], boundaries: [OPS, TOOLS] },
   // Inside packages/db the production source is stricter than the tests.
   { name: "packages-db-src", scopes: ["packages/db/src"], boundaries: SRC_BOUNDARIES },
+  // The cross-tenant leak suite writes no SQL and opens no connection (decision D6, note N120): it attacks through
+  // the public API, and what it asks the database directly lives in packages/db/test/support/leak-db.ts, which is
+  // outside this profile. The three tags are the in-package ones, so tools/test/lint-leak-profile.test.ts reads them.
+  { name: "packages-db-leak", scopes: ["packages/db/test/leak"], boundaries: LEAK_BOUNDARIES },
   // apps/web may not import @saas/db at all, and that pattern already covers every deep form.
   { name: "apps-web", scopes: ["apps/web"], boundaries: [DRIVER, OPS, TOOLS, WEB_DB] },
   // api, worker and ops may import the public entry of @saas/db, but not createJobs (row #18).

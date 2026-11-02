@@ -1,0 +1,180 @@
+import type pg from "pg";
+
+// The ONLY raw SQL of the cross-tenant leak suite (decision D6, note N120): `test/leak/**` may not import `sql`
+// or `pg` or call `.query()` (a scoped lint profile, note N138), so everything the suite asks the database
+// directly, as the table owner or as the runtime role, is a function here, with a name that says what it shows.
+//
+// "Directly" is the point. The leak suite attacks through the PUBLIC API of the data layer; when it then asks
+// "is the other organization's row still the same?", the answer must not come from the layer under test.
+
+export interface ProjectRow {
+  id: string;
+  organization_id: string;
+  name: string;
+  created_by_user_id: string;
+  created_at: Date;
+  updated_at: Date;
+}
+
+/** `"ok"` when the statement worked, otherwise its SQLSTATE (or `"error"` for something that has none). */
+async function outcome(run: () => Promise<unknown>): Promise<string> {
+  try {
+    await run();
+    return "ok";
+  } catch (error) {
+    return (error as { code?: string }).code ?? "error";
+  }
+}
+
+/** The table owner (migration role) for seeding and for reading rows back, and the runtime role for what it must NOT do. */
+export function leakDb(owner: pg.Client, runtime: pg.Client) {
+  const rows = async <T extends pg.QueryResultRow>(text: string, values: unknown[] = []) =>
+    (await owner.query<T>(text, values)).rows;
+
+  return {
+    // ---- reading rows back, as the owner -------------------------------------------------------------------
+    async projectRow(id: string): Promise<ProjectRow | undefined> {
+      return (await rows<ProjectRow>("SELECT * FROM projects WHERE id = $1", [id]))[0];
+    },
+    async projectIdsOf(organizationId: string): Promise<string[]> {
+      const found = await rows<{ id: string }>(
+        "SELECT id FROM projects WHERE organization_id = $1",
+        [organizationId],
+      );
+      return found.map((row) => row.id).sort();
+    },
+    async projectCount(): Promise<number> {
+      return (await rows<{ n: number }>("SELECT count(*)::int AS n FROM projects"))[0]!.n;
+    },
+    async tableExists(name: string): Promise<boolean> {
+      return (
+        await rows<{ found: boolean }>("SELECT to_regclass($1) IS NOT NULL AS found", [
+          `public.${name}`,
+        ])
+      )[0]!.found;
+    },
+    async organizationRow(id: string) {
+      return (
+        await rows<{ id: string; name: string }>(
+          "SELECT id, name FROM organizations WHERE id = $1",
+          [id],
+        )
+      )[0];
+    },
+    async membershipUserIds(organizationId: string): Promise<string[]> {
+      const found = await rows<{ user_id: string }>(
+        "SELECT user_id FROM memberships WHERE organization_id = $1",
+        [organizationId],
+      );
+      return found.map((row) => row.user_id).sort();
+    },
+    async membershipRole(organizationId: string, userId: string): Promise<string | undefined> {
+      return (
+        await rows<{ role: string }>(
+          "SELECT role FROM memberships WHERE organization_id = $1 AND user_id = $2",
+          [organizationId, userId],
+        )
+      )[0]?.role;
+    },
+    /** The column lists of the UNIQUE constraints of a table, read from the catalog. */
+    async uniqueConstraints(table: string): Promise<string[][]> {
+      const found = await rows<{ columns: string[] }>(
+        `SELECT ARRAY(SELECT a.attname::text FROM unnest(c.conkey) WITH ORDINALITY AS u(attnum, ord)
+                        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = u.attnum
+                       ORDER BY u.ord) AS columns
+           FROM pg_constraint c WHERE c.conrelid = ('public.' || $1)::regclass AND c.contype = 'u'`,
+        [table],
+      );
+      return found.map((row) => row.columns);
+    },
+
+    // ---- changing the world, as the owner ------------------------------------------------------------------
+    async deleteMembership(organizationId: string, userId: string): Promise<void> {
+      await owner.query("DELETE FROM memberships WHERE organization_id = $1 AND user_id = $2", [
+        organizationId,
+        userId,
+      ]);
+    },
+    /** A SQLSTATE or "ok": the database's own constraints, shown without the data layer. */
+    insertMembership(organizationId: string, userId: string, role: string): Promise<string> {
+      return outcome(() =>
+        owner.query(
+          "INSERT INTO memberships (organization_id, user_id, role) VALUES ($1, $2, $3)",
+          [organizationId, userId, role],
+        ),
+      );
+    },
+
+    // ---- the composite key, on a scratch child table of the real `projects` --------------------------------
+    async createScratchChild(): Promise<void> {
+      await owner.query(`
+        CREATE TABLE leak_scratch_child (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          organization_id uuid NOT NULL REFERENCES organizations (id),
+          project_id uuid NOT NULL,
+          FOREIGN KEY (organization_id, project_id) REFERENCES projects (organization_id, id)
+        )`);
+    },
+    insertScratchChild(organizationId: string, projectId: string): Promise<string> {
+      return outcome(() =>
+        owner.query(
+          "INSERT INTO leak_scratch_child (organization_id, project_id) VALUES ($1, $2)",
+          [organizationId, projectId],
+        ),
+      );
+    },
+    /** Points the existing child of `organizationId` at another project: an UPDATE, not only an INSERT. */
+    moveScratchChild(organizationId: string, projectId: string): Promise<string> {
+      return outcome(() =>
+        owner.query("UPDATE leak_scratch_child SET project_id = $2 WHERE organization_id = $1", [
+          organizationId,
+          projectId,
+        ]),
+      );
+    },
+    async dropScratchChild(): Promise<void> {
+      await owner.query("DROP TABLE IF EXISTS leak_scratch_child");
+    },
+
+    // ---- what the RUNTIME role must not be able to do to memberships --------------------------------------
+    runtimeInsertMembership(organizationId: string, userId: string, role: string): Promise<string> {
+      return outcome(() =>
+        runtime.query(
+          "INSERT INTO memberships (organization_id, user_id, role) VALUES ($1, $2, $3)",
+          [organizationId, userId, role],
+        ),
+      );
+    },
+    runtimeUpdateMembershipRole(
+      organizationId: string,
+      userId: string,
+      role: string,
+    ): Promise<string> {
+      return outcome(() =>
+        runtime.query(
+          "UPDATE memberships SET role = $3 WHERE organization_id = $1 AND user_id = $2",
+          [organizationId, userId, role],
+        ),
+      );
+    },
+    runtimeDeleteMembership(organizationId: string, userId: string): Promise<string> {
+      return outcome(() =>
+        runtime.query("DELETE FROM memberships WHERE organization_id = $1 AND user_id = $2", [
+          organizationId,
+          userId,
+        ]),
+      );
+    },
+
+    // ---- the control: a read that does NOT go through the data layer, and does leak ------------------------
+    /** Every project of every organization: what a forgotten `WHERE organization_id = ...` looks like. */
+    async unscopedProjects(): Promise<{ id: string; organizationId: string }[]> {
+      const found = await rows<{ id: string; organization_id: string }>(
+        "SELECT id, organization_id FROM projects",
+      );
+      return found.map((row) => ({ id: row.id, organizationId: row.organization_id }));
+    },
+  };
+}
+
+export type LeakDb = ReturnType<typeof leakDb>;

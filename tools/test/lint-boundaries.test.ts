@@ -230,6 +230,8 @@ describe("ADR 0007 and ADR 0008: lint fixtures that must fail", () => {
       "apps/api/src/allowed-imports.ts",
       "packages/db/test/allowed-driver.ts",
       "packages/db/test/uses-sql-and-driver.ts",
+      "packages/db/test/leak/allowed.ts",
+      "packages/db/test/support/raw-sql-allowed.ts",
       "apps/api/src/relative-workspace-allowed.ts",
       "apps/api/vitest.config.ts",
       "tools/vitest.config.ts",
