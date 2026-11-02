@@ -3,7 +3,8 @@ import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { PgBoss } from "pg-boss";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, expectTypeOf, inject, it } from "vitest";
-import { createJobs, enqueue, type EnqueueOptions } from "../src/index.js";
+import { enqueue, type EnqueueOptions } from "../src/jobs/enqueue.js";
+import { createJobs } from "../src/jobs/runtime.js";
 import { ROLE_NAMES } from "../src/roles/names.js";
 import { trackClones, type CloneDatabase } from "./support/harness.js";
 

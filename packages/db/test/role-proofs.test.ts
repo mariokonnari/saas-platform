@@ -1,7 +1,7 @@
 import pg from "pg";
 import { getRollbackPlans } from "pg-boss";
 import { afterAll, describe, expect, inject, it } from "vitest";
-import { createJobs } from "../src/index.js";
+import { createJobs } from "../src/jobs/runtime.js";
 import { ROLE_NAMES } from "../src/roles/names.js";
 import { PERMISSION_DENIED, refused } from "./support/failure.js";
 import {

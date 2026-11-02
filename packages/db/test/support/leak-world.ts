@@ -54,6 +54,7 @@ export async function startLeakWorld(
       max,
       connectionTimeoutMillis: options.connectionTimeoutMs ?? 2000,
     }),
+    () => undefined, // a test clone: an idle-connection error is not what this test is about
   );
   const app = { database };
 
@@ -101,7 +102,7 @@ export function openCountingDatabase(clones: Clones, clone: CloneDatabase) {
     max: 2,
     connectionTimeoutMillis: 5000,
   });
-  const database = databaseFromPool(pool);
+  const database = databaseFromPool(pool, () => undefined); // a test clone: an idle error is not the subject here
   return {
     database,
     /** How many times a connection was taken from the pool. */

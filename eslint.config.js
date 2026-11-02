@@ -39,10 +39,14 @@ import relativeWorkspace from "./eslint-rules/relative-workspace.js";
 // tools/test/design-css.test.ts covers the stylesheets.
 //
 // Raw SQL and the public surface of @saas/db (decision note N71):
-// - `boundary:db-deep`: only the public entry of @saas/db may be imported, never a subpath. Its relative-path
-//   branch was replaced by `boundary:relative-workspace` (data foundation, note N18).
-// - `boundary:db-createjobs`: `createJobs` is banned by name in api, worker and ops until
-//   exceptions-register row #18 is closed (it returns a PgBoss, whose `getDb().executeSql` runs raw SQL).
+// - `boundary:db-deep`: @saas/db has exactly two entries, `@saas/db` and `@saas/db/ops` (ADR 0007 amendment of
+//   2026-11-02); any other subpath is banned. Its relative-path branch was replaced by
+//   `boundary:relative-workspace` (data foundation, note N18).
+// - `boundary:db-ops`: `@saas/db/ops` (migrate, bootstrap, the pg-boss schema) is for apps/ops only. Every other
+//   profile bans it, and apps/web bans all of @saas/db.
+// - `boundary:pgboss`: `pg-boss` is imported only inside packages/db (ADR 0005 amendment of 2026-11-02, note N145).
+//   It closed exceptions-register row #18 (`createJobs` returned a PgBoss, whose `getDb().executeSql` runs raw SQL):
+//   the facade is the only way an app reaches the queue, and a surface test fails if a pg-boss type is exported.
 // - Inside packages/db/src: `boundary:raw-sql` (`sql` from drizzle-orm, `new SQL()`), `boundary:connection`
 //   (`pg`) and `boundary:raw-call` (`.execute()`, `.query()`, `.$client`). The last is name-based: there
 //   is no type information (note N23), so a renamed method escapes it. Each file that legitimately needs
@@ -104,17 +108,25 @@ const TOOLS = {
 const DB_DEEP = {
   tag: "boundary:db-deep",
   message:
-    "Import @saas/db only through its public entry, never a subpath or a path into its node_modules folder (ADR 0001 rule 7, ADR 0007 rule 1). A deep import bypasses the package's `exports`. A relative path into packages/db is banned by boundary:relative-workspace.",
-  regex: `^@saas${SEP}db${SEP}` + `|(?:^|${SEP})node_modules${SEP}@saas${SEP}db${SEP}`,
+    "Import @saas/db only through its two entries, @saas/db and @saas/db/ops, never another subpath or a path into its node_modules folder (ADR 0001 rule 7, ADR 0007 rule 1 and its amendment of 2026-11-02). A deep import bypasses the package's `exports`. A relative path into packages/db is banned by boundary:relative-workspace.",
+  // The lookahead lets exactly `@saas/db/ops` through (it is judged by DB_OPS); `ops/`, `ops.js` and `OPS` are deep.
+  regex: `^@saas${SEP}db${SEP}(?!ops$)` + `|(?:^|${SEP})node_modules${SEP}@saas${SEP}db${SEP}`,
 };
 
 /** @type {Boundary} */
-const DB_CREATE_JOBS = {
-  tag: "boundary:db-createjobs",
+const DB_OPS = {
+  tag: "boundary:db-ops",
   message:
-    "createJobs is banned in apps until exceptions-register row #18 is closed: it returns a PgBoss, and getDb().executeSql runs raw SQL. import() and require() of @saas/db are banned with it, because they cannot be checked by name.",
-  regex: `^@saas${SEP}db$`,
-  importNames: ["createJobs"],
+    "@saas/db/ops (migrate, bootstrap, the pg-boss schema and queue creation) is for apps/ops only (ADR 0007 amendment of 2026-11-02). The API and the worker hold the runtime role and import @saas/db.",
+  regex: `^@saas${SEP}db${SEP}ops$`,
+};
+
+/** @type {Boundary} */
+const PGBOSS = {
+  tag: "boundary:pgboss",
+  message:
+    "Only packages/db may import pg-boss (ADR 0005 amendment of 2026-11-02, note N145). Its PgBoss object can run raw SQL (getDb().executeSql), so an app uses the facade: scope.jobs.enqueue and createJobWorker from @saas/db.",
+  regex: `^pg-boss(?:${SEP}|$)` + `|(?:^|${SEP})node_modules${SEP}pg-boss(?:${SEP}|$)`,
 };
 
 /** @type {Boundary} */
@@ -247,7 +259,7 @@ const LEAK_BOUNDARIES = [
  * profile replaces the earlier ones for its files, so it lists every boundary that applies to them.
  */
 const PROFILES = [
-  { name: "default", scopes: null, boundaries: [DRIVER, OPS, TOOLS, DB_DEEP] },
+  { name: "default", scopes: null, boundaries: [DRIVER, OPS, TOOLS, DB_DEEP, DB_OPS, PGBOSS] },
   // packages/db is the only place that may import the driver and the ORM, and may reach itself by
   // any path, so it has no DB_DEEP.
   { name: "packages-db", scopes: ["packages/db"], boundaries: [OPS, TOOLS] },
@@ -258,13 +270,15 @@ const PROFILES = [
   // outside this profile. The three tags are the in-package ones, so tools/test/lint-leak-profile.test.ts reads them.
   { name: "packages-db-leak", scopes: ["packages/db/test/leak"], boundaries: LEAK_BOUNDARIES },
   // apps/web may not import @saas/db at all, and that pattern already covers every deep form.
-  { name: "apps-web", scopes: ["apps/web"], boundaries: [DRIVER, OPS, TOOLS, WEB_DB] },
-  // api, worker and ops may import the public entry of @saas/db, but not createJobs (row #18).
+  { name: "apps-web", scopes: ["apps/web"], boundaries: [DRIVER, OPS, TOOLS, WEB_DB, PGBOSS] },
+  // The API and the worker import the app entry of @saas/db and nothing of its ops entry.
   {
     name: "apps-services",
-    scopes: ["apps/api", "apps/worker", "apps/ops"],
-    boundaries: [DRIVER, OPS, TOOLS, DB_DEEP, DB_CREATE_JOBS],
+    scopes: ["apps/api", "apps/worker"],
+    boundaries: [DRIVER, OPS, TOOLS, DB_DEEP, DB_OPS, PGBOSS],
   },
+  // apps/ops is the one place that may import @saas/db/ops.
+  { name: "apps-ops", scopes: ["apps/ops"], boundaries: [DRIVER, OPS, TOOLS, DB_DEEP, PGBOSS] },
 ];
 const SCOPES = PROFILES.flatMap((profile) => profile.scopes ?? []);
 

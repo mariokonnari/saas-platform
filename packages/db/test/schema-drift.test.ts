@@ -2,7 +2,7 @@ import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ROLES } from "@saas/shared";
 import { afterAll, describe, expect, inject, it } from "vitest";
-import { runMigrations } from "../src/index.js";
+import { runMigrations } from "../src/ops.js";
 import { dumpCatalog } from "./support/catalog.js";
 import { trackThrowawayDatabases } from "./support/database.js";
 import { trackClones } from "./support/harness.js";

@@ -1,4 +1,4 @@
-import { migrateDatabase, ROLE_NAMES } from "@saas/db";
+import { migrateDatabase, ROLE_NAMES } from "@saas/db/ops";
 import { EnvError, loadMigrationEnv } from "../env.js";
 import { EXIT_CONFIG, EXIT_FAILURE, EXIT_OK, type CommandContext } from "../io.js";
 import { describeFailure, secretsOf } from "./safe.js";

@@ -7,3 +7,8 @@ import a from "@saas/db/dist/src/migrate.js";
 import b from "../../../packages/db/src/migrate.js";
 // expect: no-restricted-syntax boundary:db-deep require
 export const c = require("@saas/db/dist/src/migrate.js");
+// apps/ops may import @saas/db/ops itself (db-ops-allowed.ts), and nothing below it.
+// expect: no-restricted-imports boundary:db-deep ops-subpath
+import d from "@saas/db/ops/migrate.js";
+// expect: no-restricted-imports boundary:db-deep ops-trailing-slash
+import e from "@saas/db/ops/";

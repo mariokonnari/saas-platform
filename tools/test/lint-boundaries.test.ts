@@ -130,6 +130,10 @@ describe("ADR 0007 and ADR 0008: lint fixtures that must fail", () => {
       "import-type",
       "node-modules",
       "trailing-slash",
+      // Only @saas/db and @saas/db/ops are entries: what looks like the second one is a deep import.
+      "ops-trailing-slash",
+      "ops-subpath",
+      "ops-extension",
     ];
     // The relative-workspace rule (note N18): every import form, and every shape of path.
     const requiredRelativeWorkspace = [
@@ -161,7 +165,23 @@ describe("ADR 0007 and ADR 0008: lint fixtures that must fail", () => {
       // Raw SQL and the public surface of @saas/db (decision note N71).
       "boundary:db-deep": requiredDeep,
       "boundary:relative-workspace": requiredRelativeWorkspace,
-      "boundary:db-createjobs": [...requiredByName, "namespace"],
+      // The jobs facade (ADR 0005 amendment of 2026-11-02): pg-boss only in packages/db, and the two entries of @saas/db.
+      "boundary:pgboss": [
+        ...required.filter((form) => form !== "relative"),
+        "inline-type",
+        "dynamic-template",
+        "import-equals",
+        "import-type",
+        "subpath",
+        "node-modules",
+      ],
+      "boundary:db-ops": [
+        ...required.filter((form) => form !== "relative"),
+        "inline-type",
+        "dynamic-template",
+        "import-equals",
+        "import-type",
+      ],
       "boundary:raw-sql": [
         ...requiredByName,
         "namespace",
@@ -237,6 +257,9 @@ describe("ADR 0007 and ADR 0008: lint fixtures that must fail", () => {
       "tools/vitest.config.ts",
       "packages/db/src/allowed-in-src.ts",
       "apps/api/src/db-public-entry-allowed.ts",
+      "apps/ops/src/db-ops-allowed.ts",
+      "packages/db/src/pgboss-allowed.ts",
+      "packages/db/test/pgboss-allowed.ts",
       "apps/web/src/allowed-imports.ts",
       "apps/api/src/clean.test.ts",
       "apps/api/src/not-a-test.ts",

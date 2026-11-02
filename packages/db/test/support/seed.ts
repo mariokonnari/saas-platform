@@ -79,7 +79,11 @@ export function openDatabase(
   max = 4,
 ) {
   const give = clones.reserve(max, `a database of ${max} connections`);
-  const database = createDatabase({ connectionString: clone.url.runtime, max });
+  const database = createDatabase({
+    connectionString: clone.url.runtime,
+    max,
+    onError: () => undefined, // a test clone: an idle-connection error is not what this test is about
+  });
   return {
     database,
     async close() {

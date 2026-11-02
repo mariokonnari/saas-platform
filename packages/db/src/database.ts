@@ -20,13 +20,15 @@ const pools = new WeakMap<Database, pg.Pool>();
 
 /**
  * Opens the pool. The connection string is the RUNTIME role's, handed in by the caller: this module reads no
- * environment variable. `onError` receives the errors of idle connections (a restarted server, say), which the
- * pool discards by itself; with no listener an idle error would take the process down.
+ * environment variable. `onError` is REQUIRED (jobs-and-email step, sub-step 2): it receives the errors of idle
+ * connections (a restarted server, say), which the pool discards by itself, and with no listener an idle error would
+ * take the process down. A default that swallowed them would hide an unreachable server, so the caller decides;
+ * every app wires it to its logger (sub-step 4).
  */
 export function createDatabase(options: {
   connectionString: string;
   max?: number;
-  onError?: (error: Error) => void;
+  onError: (error: Error) => void;
 }): Database {
   return databaseFromPool(
     new pg.Pool({
@@ -42,10 +44,7 @@ export function createDatabase(options: {
  * Wraps a pool that already exists. NOT exported from the package entry: `createDatabase` is the public way. It
  * is a seam for tests that need a pool whose clients can be made to fail (the failing-BEGIN test of note N64).
  */
-export function databaseFromPool(
-  pool: pg.Pool,
-  onError: (error: Error) => void = () => undefined,
-): Database {
+export function databaseFromPool(pool: pg.Pool, onError: (error: Error) => void): Database {
   pool.on("error", onError);
   const database: Database = Object.freeze({ close: () => pool.end() });
   pools.set(database, pool);

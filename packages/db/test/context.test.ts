@@ -37,7 +37,7 @@ beforeAll(async () => {
   database = app.database;
   releaseFaulty = clones.reserve(2, "a faulty pool of 2");
   faulty = createFaultyPool({ connectionString: clone.url.runtime, max: 2 });
-  faultyDatabase = databaseFromPool(faulty);
+  faultyDatabase = databaseFromPool(faulty, () => undefined); // a test clone: an idle error is not the subject here
 }, SLOW.timeout);
 
 afterAll(async () => {

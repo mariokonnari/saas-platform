@@ -1,17 +1,9 @@
-export { migrateDatabase, runMigrations } from "./migrate.js";
-export type { MigrateDatabaseOptions, MigrateDatabaseResult, MigrateOptions } from "./migrate.js";
-export { bootstrapRoles, BootstrapError } from "./roles/bootstrap.js";
-export type { BootstrapOptions, BootstrapResult } from "./roles/bootstrap.js";
-export { ROLE_NAMES } from "./roles/names.js";
-export type { RoleKind } from "./roles/names.js";
-export { installJobsSchema, JOBS_SCHEMA } from "./jobs/install.js";
-export type { InstallJobsOptions } from "./jobs/install.js";
-export { createJobs } from "./jobs/runtime.js";
-export type { JobsOptions } from "./jobs/runtime.js";
-export { enqueue } from "./jobs/enqueue.js";
-export type { EnqueueOptions } from "./jobs/enqueue.js";
-// The scoped data layer (data foundation sub-step 5). `databaseFromPool`, `readOnce`, `assertIssued` and the
-// repositories are deliberately not here: the allowlist at tools/src/db-surface/allowed-exports.json is exact.
+// The APP entry of @saas/db (`@saas/db`): what the API and the worker import. The scoped data layer (data foundation
+// sub-step 5) and nothing else. Migrate, bootstrap and the pg-boss schema are in ops.ts (`@saas/db/ops`, apps/ops
+// only). pg-boss itself leaves this package through no entry at all: `createJobs` and the spike's `enqueue` helper are
+// not exported (exceptions-register row 18 is closed), and the facade for jobs arrives in the next sub-steps.
+// `databaseFromPool`, `readOnce`, `assertIssued` and the repositories are deliberately not here: the allowlist at
+// tools/src/db-surface/allowed-exports.json is exact.
 export { createDatabase, withOrganization, withUnscoped } from "./database.js";
 export { verifyMembership } from "./context.js";
 export type { VerifiedContext } from "./context.js";

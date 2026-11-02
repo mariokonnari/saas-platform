@@ -1,4 +1,4 @@
-import { bootstrapRoles, ROLE_NAMES, type RoleKind } from "@saas/db";
+import { bootstrapRoles, ROLE_NAMES, type RoleKind } from "@saas/db/ops";
 import { EnvError, loadBootstrapEnv } from "../env.js";
 import { EXIT_CONFIG, EXIT_FAILURE, EXIT_OK, type CommandContext } from "../io.js";
 import { describeFailure, secretsOf } from "./safe.js";

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { ROLE_NAMES, type BootstrapOptions, type MigrateDatabaseOptions } from "@saas/db";
+import { ROLE_NAMES, type BootstrapOptions, type MigrateDatabaseOptions } from "@saas/db/ops";
 import { describe, expect, it } from "vitest";
 import { runBootstrap } from "../src/commands/bootstrap.js";
 import { runMigrate } from "../src/commands/migrate.js";

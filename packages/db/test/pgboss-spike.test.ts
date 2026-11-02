@@ -3,7 +3,9 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { fromDrizzle, getConstructionPlans, PgBoss } from "pg-boss";
 import pg from "pg";
 import { afterAll, afterEach, describe, expect, inject, it } from "vitest";
-import { createJobs, enqueue, installJobsSchema } from "../src/index.js";
+import { enqueue } from "../src/jobs/enqueue.js";
+import { installJobsSchema } from "../src/jobs/install.js";
+import { createJobs } from "../src/jobs/runtime.js";
 import { ROLE_NAMES } from "../src/roles/names.js";
 import {
   openConnections,

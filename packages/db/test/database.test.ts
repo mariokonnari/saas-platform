@@ -46,7 +46,7 @@ beforeAll(async () => {
     max: POOL_MAX,
     connectionTimeoutMillis: 3000,
   });
-  database = databaseFromPool(faulty);
+  database = databaseFromPool(faulty, () => undefined); // a test clone: an idle error is not the subject here
 
   const organization = await newOrganization(owner);
   const member = await newUser(owner);

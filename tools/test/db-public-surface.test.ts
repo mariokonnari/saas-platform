@@ -6,13 +6,13 @@ import { beforeAll, describe, expect, it } from "vitest";
 import {
   analysePublicSurfaces,
   compareWithAllowlist,
-  compareWithKnownGaps,
-  type KnownGap,
   type SurfaceViolation,
 } from "../src/db-surface/check.js";
 
-// Decision note N71 and exceptions-register row #18: nothing an app can import from @saas/db may be a
-// way to run raw SQL or to reach a connection. The check reads the types of packages/db/src/index.ts, so
+// Decision note N71: nothing an app can import from @saas/db may be a way to run raw SQL or to reach a connection.
+// Since the jobs facade (exceptions-register row #18 closed, ADR 0005 amendment of 2026-11-02) there is no known gap
+// left: BOTH entries (`@saas/db`, index.ts, and `@saas/db/ops`, ops.ts) must have no violation at all, and a pg-boss
+// type counts as one. The check reads the types of the two entries, so
 // it sees what a function returns, which no lint rule can. Every negative control is an entry that
 // exists only in memory, so no leaky file sits in the repository.
 //
@@ -27,11 +27,8 @@ const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const dbRoot = path.join(repoRoot, "packages", "db");
 const tsconfig = path.join(dbRoot, "tsconfig.json");
 const realEntry = path.join(dbRoot, "src", "index.ts");
+const opsEntry = path.join(dbRoot, "src", "ops.ts");
 const virtualDir = path.join(dbRoot, "src", "__virtual__");
-
-/** Row #18: createJobs returns a PgBoss, and PgBoss#getDb().executeSql() runs raw SQL. Close this
- * before any app imports createJobs, and delete the entry in the same change. */
-const KNOWN_GAPS: KnownGap[] = [{ exportName: "createJobs", detailIncludes: 'the member "getDb"' }];
 
 interface Control {
   name: string;
@@ -59,16 +56,23 @@ const clean = (name: string, text: string): Control => ({
 });
 
 const realText = readFileSync(realEntry, "utf8");
-/** The frozen allowlist of export names (note N73): edited only in the change that adds or removes an export. */
-const allowed = JSON.parse(
-  readFileSync(path.join(repoRoot, "tools", "src", "db-surface", "allowed-exports.json"), "utf8"),
-) as string[];
+const opsText = readFileSync(opsEntry, "utf8");
+/** The frozen allowlists of export names (note N73), one for each entry: edited only in the change that adds or removes an export. */
+const readAllowed = (file: string) =>
+  JSON.parse(
+    readFileSync(path.join(repoRoot, "tools", "src", "db-surface", file), "utf8"),
+  ) as string[];
+const allowed = readAllowed("allowed-exports.json");
+const allowedOps = readAllowed("allowed-exports-ops.json");
 // Controls for the allowlist: copies of the real entry (two folders below src, so the relative imports are moved up
 // two levels) with one export added and one removed. They share the program of the controls below.
 const copyOfReal = realText.replaceAll('from "./', 'from "../../');
+const copyOfOps = opsText.replaceAll('from "./', 'from "../../');
 const nameControls = {
   "adds an export nobody listed": `${copyOfReal}\nexport const surprise = 1;\n`,
-  "removes a listed export": copyOfReal.replace(/^export \{ enqueue \} from .*\n/m, ""),
+  "removes a listed export": copyOfReal.replace(/^export \{ verifyMembership \} from .*\n/m, ""),
+  "ops adds an export nobody listed": `${copyOfOps}\nexport const surprise = 1;\n`,
+  "ops removes a listed export": copyOfOps.replace(/^export \{ ROLE_NAMES \} from .*\n/m, ""),
 } as const;
 
 const controls: Control[] = [
@@ -158,10 +162,28 @@ const controls: Control[] = [
     'member "executeSql"',
   ),
   leak(
-    "returns a PgBoss (the real leak of row #18)",
+    "returns a PgBoss (the leak that row #18 registered)",
     'import type { PgBoss } from "pg-boss";\nexport function jobs(): PgBoss { throw new Error(); }',
     "jobs",
-    'member "getDb"',
+    "declared in pg-boss",
+  ),
+  leak(
+    "returns a pg-boss type that has no SQL member (a Job), which still counts",
+    'import type { Job } from "pg-boss";\nexport function one(): Job { throw new Error(); }',
+    "one",
+    "declared in pg-boss",
+  ),
+  leak(
+    "re-exports a pg-boss class under a harmless name",
+    'export { PgBoss as Queue } from "pg-boss";',
+    "Queue",
+    "declared in pg-boss",
+  ),
+  leak(
+    "has a property of a pg-boss type, one level down",
+    'import type { Job } from "pg-boss";\nexport interface Holder { inner: { job: Job } }',
+    "Holder",
+    "declared in pg-boss",
   ),
   leak(
     "exports an interface with a connection property",
@@ -212,6 +234,7 @@ beforeAll(() => {
   const analysis = analysePublicSurfaces({
     entries: [
       realEntry,
+      opsEntry,
       ...controls.map((_, index) => entryOf(index)),
       ...(Object.keys(nameControls) as (keyof typeof nameControls)[]).map(nameEntry),
     ],
@@ -222,68 +245,99 @@ beforeAll(() => {
   exportNames = analysis.exportNames;
 }, 120_000);
 
-describe("the real public entry of @saas/db", () => {
-  it("has exactly the known gaps and no other leak (row #18)", () => {
-    const { unexpected, closed } = compareWithKnownGaps(results.get(realEntry)!, KNOWN_GAPS);
-    expect(unexpected, "a leak nobody registered").toEqual([]);
-    expect(
-      closed,
-      "a registered gap that is gone: remove it from KNOWN_GAPS and from row #18",
-    ).toEqual([]);
+describe("the real public entries of @saas/db", () => {
+  it.each([
+    ["@saas/db", realEntry],
+    ["@saas/db/ops", opsEntry],
+  ])("%s has no violation at all: no known gap is left (row #18 is closed)", (_name, entry) => {
+    expect(results.get(entry)).toEqual([]);
   });
 
-  it("flags createJobs because the PgBoss it returns can run SQL text", () => {
-    expect(results.get(realEntry)).toEqual([
-      expect.objectContaining({
-        exportName: "createJobs",
-        detail: expect.stringContaining("getDb"),
-      }),
-    ]);
+  it("no longer exports createJobs, the spike's enqueue helper or any pg-boss type, from either entry", () => {
+    for (const entry of [realEntry, opsEntry]) {
+      const exported = exportNames.get(entry)!;
+      for (const gone of ["createJobs", "JobsOptions", "enqueue", "EnqueueOptions", "PgBoss"]) {
+        expect(exported, `${gone} in ${entry}`).not.toContain(gone);
+      }
+    }
   });
 
-  it("exposes the package only through its root: package.json#exports has no subpath", () => {
+  it("the two entries share no name: what an app imports and what only apps/ops imports are disjoint", () => {
+    const app = new Set(exportNames.get(realEntry)!);
+    expect(exportNames.get(opsEntry)!.filter((name) => app.has(name))).toEqual([]);
+  });
+
+  it("the app entry exports none of the ops names (migrate, bootstrap, the pg-boss schema)", () => {
+    const exported = exportNames.get(realEntry)!;
+    for (const name of [
+      "migrateDatabase",
+      "runMigrations",
+      "bootstrapRoles",
+      "installJobsSchema",
+      "ROLE_NAMES",
+    ]) {
+      expect(exported, name).not.toContain(name);
+    }
+  });
+
+  it("exposes the package through exactly two entries: package.json#exports is the root and ./ops", () => {
     const manifest = JSON.parse(readFileSync(path.join(dbRoot, "package.json"), "utf8")) as {
       exports: Record<string, unknown>;
     };
-    expect(Object.keys(manifest.exports)).toEqual(["."]);
+    expect(Object.keys(manifest.exports)).toEqual([".", "./ops"]);
   });
 
   it("refuses a deep import at resolution time too, which is the second guard of boundary:db-deep", () => {
     const fromApi = createRequire(path.join(repoRoot, "apps", "api", "package.json"));
     for (const deep of [
       "@saas/db/dist/src/migrate.js",
+      "@saas/db/dist/src/ops.js",
       "@saas/db/src/index.ts",
+      "@saas/db/src/ops.ts",
+      "@saas/db/ops.js",
+      "@saas/db/ops/migrate.js",
       "@saas/db/package.json",
     ]) {
       expect(() => fromApi.resolve(deep), deep).toThrow(
         expect.objectContaining({ code: "ERR_PACKAGE_PATH_NOT_EXPORTED" }),
       );
     }
-    // The root is exported: if the package is built it resolves, if not it is a missing file, and
-    // either way it is not refused by the exports map.
-    try {
-      fromApi.resolve("@saas/db");
-    } catch (error) {
-      expect((error as { code?: string }).code).toBe("MODULE_NOT_FOUND");
+    // The two entries are exported: if the package is built they resolve, if not it is a missing file, and
+    // either way they are not refused by the exports map.
+    for (const entry of ["@saas/db", "@saas/db/ops"]) {
+      try {
+        fromApi.resolve(entry);
+      } catch (error) {
+        expect((error as { code?: string }).code, entry).toBe("MODULE_NOT_FOUND");
+      }
     }
   });
 });
 
-describe("the frozen allowlist of export names (note N73)", () => {
-  it("the real entry exports exactly the names on the list: none added, none removed", () => {
-    expect(compareWithAllowlist(exportNames.get(realEntry)!, allowed)).toEqual({
+describe("the frozen allowlists of export names (note N73), one for each entry", () => {
+  it.each([
+    ["@saas/db", realEntry, () => allowed],
+    ["@saas/db/ops", opsEntry, () => allowedOps],
+  ])("%s exports exactly the names on its list: none added, none removed", (_name, entry, list) => {
+    expect(compareWithAllowlist(exportNames.get(entry)!, list())).toEqual({
       added: [],
       removed: [],
     });
   });
 
-  it("the list is sorted, has no duplicate, and is not empty (so an empty list cannot pass)", () => {
-    expect(allowed.length).toBeGreaterThan(30);
-    expect(allowed).toEqual([...allowed].sort());
-    expect(new Set(allowed).size).toBe(allowed.length);
-  });
+  it.each([
+    ["@saas/db", () => allowed, 10],
+    ["@saas/db/ops", () => allowedOps, 10],
+  ])(
+    "the list of %s is sorted, has no duplicate, and is not empty (so an empty list cannot pass)",
+    (_name, list, least) => {
+      expect(list().length).toBeGreaterThanOrEqual(least);
+      expect(list()).toEqual([...list()].sort());
+      expect(new Set(list()).size).toBe(list().length);
+    },
+  );
 
-  it("has the names of the scoped layer, and none of its internals", () => {
+  it("the app list has the names of the scoped layer, and none of its internals", () => {
     for (const name of [
       "createDatabase",
       "verifyMembership",
@@ -305,14 +359,42 @@ describe("the frozen allowlist of export names (note N73)", () => {
     }
   });
 
-  it("negative control: an entry that adds an export nobody listed is reported as added", () => {
+  it("the ops list has the commands of apps/ops, and the two lists share no name", () => {
+    for (const name of ["bootstrapRoles", "migrateDatabase", "installJobsSchema", "ROLE_NAMES"]) {
+      expect(allowedOps, name).toContain(name);
+    }
+    expect(allowed.filter((name) => allowedOps.includes(name))).toEqual([]);
+  });
+
+  it("negative control: an app entry that adds an export nobody listed is reported as added", () => {
     const names = exportNames.get(nameEntry("adds an export nobody listed"))!;
     expect(compareWithAllowlist(names, allowed)).toEqual({ added: ["surprise"], removed: [] });
   });
 
-  it("negative control: an entry that removes a listed export is reported as removed", () => {
+  it("negative control: an app entry that removes a listed export is reported as removed", () => {
     const names = exportNames.get(nameEntry("removes a listed export"))!;
-    expect(compareWithAllowlist(names, allowed)).toEqual({ added: [], removed: ["enqueue"] });
+    expect(compareWithAllowlist(names, allowed)).toEqual({
+      added: [],
+      removed: ["verifyMembership"],
+    });
+  });
+
+  it("negative control: an ops entry that adds an export nobody listed is reported as added", () => {
+    const names = exportNames.get(nameEntry("ops adds an export nobody listed"))!;
+    expect(compareWithAllowlist(names, allowedOps)).toEqual({ added: ["surprise"], removed: [] });
+  });
+
+  it("negative control: an ops entry that removes a listed export is reported as removed", () => {
+    const names = exportNames.get(nameEntry("ops removes a listed export"))!;
+    expect(compareWithAllowlist(names, allowedOps)).toEqual({ added: [], removed: ["ROLE_NAMES"] });
+  });
+
+  it("negative control: an ops name added to the app entry is reported as added", () => {
+    const names = [...exportNames.get(realEntry)!, "migrateDatabase"];
+    expect(compareWithAllowlist(names, allowed)).toEqual({
+      added: ["migrateDatabase"],
+      removed: [],
+    });
   });
 
   it("a renamed export shows as one added and one removed", () => {
@@ -335,10 +417,9 @@ describe("negative controls: an entry that leaks must fail", () => {
     },
   );
 
-  it("the copy of the real entry reports the new leak and, besides the known gap, nothing else", () => {
+  it("the copy of the real entry reports the new leak and nothing else (the real entry has none)", () => {
     const index = controls.findIndex((c) => c.name.startsWith("is a copy of the real entry"));
-    const { unexpected } = compareWithKnownGaps(results.get(entryOf(index))!, KNOWN_GAPS);
-    expect(names(unexpected)).toEqual(["sql"]);
+    expect(names(results.get(entryOf(index))!)).toEqual(["sql"]);
   });
 });
 
@@ -357,30 +438,4 @@ describe("positive controls: a clean entry must pass", () => {
       expect(results.get(entryOf(index))).toEqual([]);
     },
   );
-});
-
-describe("the known-gap list cannot hide a change", () => {
-  const found: SurfaceViolation = {
-    exportName: "createJobs",
-    detail: 'its type has the member "getDb"',
-  };
-
-  it("reports a leak that is not on the list", () => {
-    expect(compareWithKnownGaps([found], []).unexpected).toEqual([found]);
-  });
-
-  it("reports a listed gap that no longer exists, so it has to be removed from the list", () => {
-    expect(compareWithKnownGaps([], KNOWN_GAPS).closed).toEqual(KNOWN_GAPS);
-  });
-
-  it("does not let a listed name cover a different leak", () => {
-    const swapped: SurfaceViolation = { exportName: "createJobs", detail: "it is declared in pg" };
-    const { unexpected, closed } = compareWithKnownGaps([swapped], KNOWN_GAPS);
-    expect(unexpected).toEqual([swapped]);
-    expect(closed).toEqual(KNOWN_GAPS);
-  });
-
-  it("accepts the listed gap exactly", () => {
-    expect(compareWithKnownGaps([found], KNOWN_GAPS)).toEqual({ unexpected: [], closed: [] });
-  });
 });

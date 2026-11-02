@@ -1,0 +1,31 @@
+flowchart LR
+    %% Jobs and email, sub-step 2: who may import what after the containment (decision notes N153 to N155).
+    %% Source of the diagram embedded in docs/project-brief.md. Keep the two in sync.
+    %% Green = allowed. Red = banned by a lint tag that a fixture proves. Blue = a test that reads the types.
+    shared["packages/shared<br/>JOB_QUEUES: names, scope, strict Zod payload, policy"]
+    subgraph db["packages/db (the only place that imports pg-boss, pg and drizzle-orm)"]
+        direction TB
+        appEntry["@saas/db (app entry, 14 names)<br/>createDatabase, withOrganization, withUnscoped,<br/>verifyMembership and the types"]
+        opsEntry["@saas/db/ops (ops entry, 14 names)<br/>migrateDatabase, runMigrations, bootstrapRoles,<br/>installJobsSchema, ROLE_NAMES and the types"]
+        boss["pg-boss, behind the facade<br/>(createJobs and the spike's enqueue are in neither entry)"]
+    end
+    api["apps/api"] -->|"allowed"| appEntry
+    worker["apps/worker"] -->|"allowed"| appEntry
+    ops["apps/ops"] -->|"allowed"| appEntry
+    ops -->|"allowed: the only importer"| opsEntry
+    api -.->|"boundary:db-ops"| opsEntry
+    worker -.->|"boundary:db-ops"| opsEntry
+    web["apps/web"] -.->|"boundary:web-db: all of @saas/db"| appEntry
+    apps["api, worker, ops, web, shared, tools, eslint-rules"] -.->|"boundary:pgboss"| boss
+    api -.->|"boundary:db-deep: any other subpath"| db
+    shared -->|"registry and types"| api
+    shared -->|"registry and types"| worker
+    shared --> db
+    surface["tools/test/db-public-surface.test.ts<br/>no violation at all in either entry; a pg-boss type is a leak;<br/>two frozen allowlists of names, disjoint"]
+    surface -.-> appEntry
+    surface -.-> opsEntry
+
+    classDef ok fill:#d1fae5,stroke:#047857,color:#1f2937
+    classDef types fill:#dbeafe,stroke:#1d4ed8,color:#1f2937
+    class appEntry,opsEntry,boss,shared ok
+    class surface types

@@ -6,12 +6,13 @@ import ts from "typescript";
 // function RETURNS. This check loads the entry with the TypeScript compiler, lists every export
 // (`export *` included) and flags one when:
 //   - its name looks like a way to run SQL or reach a connection (`sql`, `rawQuery`, `getPool`, ...);
-//   - it IS a symbol declared in `pg`, `@types/pg` or `drizzle-orm` (`export { sql }`, `export { Pool }`);
+//   - it IS a symbol declared in `pg`, `@types/pg`, `drizzle-orm` or `pg-boss` (`export { sql }`, `export { Pool }`,
+//     `export { PgBoss }`): a pg-boss type counts as a leak since the jobs facade (ADR 0005 amendment of 2026-11-02);
 //   - its type, or the return type of any call or construct signature, or a property type (a few levels
 //     deep, through unions and type arguments such as Promise<T>), is declared in one of those packages;
 //   - its type has a member that runs SQL text or hands out the connection: `query`, `execute`,
-//     `executeSql`, `connect`, `getDb`, `$client`, `release`. This is how a PgBoss is found: it is
-//     declared in pg-boss, but `getDb().executeSql()` runs raw SQL.
+//     `executeSql`, `connect`, `getDb`, `$client`, `release`. This is how a PgBoss was found before pg-boss
+//     declarations were banned outright: `getDb().executeSql()` runs raw SQL.
 //
 // What it does NOT see: a parameter type (an app that must pass in a Drizzle transaction is not a leak of
 // one), a function that returns something harmless today and a connection tomorrow (the types are checked
@@ -19,7 +20,7 @@ import ts from "typescript";
 // allowlist of export names (`compareWithAllowlist`, data foundation sub-step 5) is the second layer for those.
 
 /** Packages whose declarations must not appear in what the public entry returns or exports. */
-const BANNED_DECLARATIONS = /[\\/]node_modules[\\/](?:pg|@types[\\/]pg|drizzle-orm)[\\/]/;
+const BANNED_DECLARATIONS = /[\\/]node_modules[\\/](?:pg|@types[\\/]pg|drizzle-orm|pg-boss)[\\/]/;
 /** Member names that run SQL text or expose the connection. */
 const BANNED_MEMBERS = new Set([
   "query",
@@ -246,26 +247,4 @@ export function compareWithAllowlist(names: string[], allowed: string[]) {
     added: names.filter((name) => !want.has(name)).sort(),
     removed: allowed.filter((name) => !have.has(name)).sort(),
   };
-}
-
-export interface KnownGap {
-  exportName: string;
-  /** Text the violation's detail must contain, so a gap cannot be swapped for a different leak. */
-  detailIncludes: string;
-}
-
-/**
- * Compares the violations with the list of known gaps (exceptions-register row #18). `unexpected` are
- * violations nobody registered; `closed` are registered gaps that no longer exist or changed their
- * reason. Both must be empty: a closed gap has to be removed from the list in the same change.
- */
-export function compareWithKnownGaps(violations: SurfaceViolation[], gaps: KnownGap[]) {
-  const unexpected = violations.filter(
-    (v) => !gaps.some((g) => g.exportName === v.exportName && v.detail.includes(g.detailIncludes)),
-  );
-  const closed = gaps.filter(
-    (g) =>
-      !violations.some((v) => v.exportName === g.exportName && v.detail.includes(g.detailIncludes)),
-  );
-  return { unexpected, closed };
 }
