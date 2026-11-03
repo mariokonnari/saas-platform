@@ -47,6 +47,12 @@
       "workspace": "packages/db",
       "files": ["test/jobs-worker.test.ts"],
       "minTests": 14
+    },
+    {
+      "name": "worker startup failures (exit 69 and 78, no secret in the output) and the PUBLIC EXECUTE pin on the pgboss functions (ADR 0005, notes N149 and N174)",
+      "workspace": "packages/db",
+      "files": ["test/worker-startup.test.ts", "test/pgboss-public-execute.test.ts"],
+      "minTests": 8
     }
   ]
 }

@@ -66,3 +66,25 @@ export const POOL_QUEUES = defineQueues({
 export const poolScopes = scopedLayerFor(POOL_QUEUES);
 export const runtimeScopes = scopedLayerFor(RUNTIME_QUEUES);
 export const clockScopes = scopedLayerFor(CLOCK_QUEUES);
+
+/**
+ * The recurring queue of the cron test (sub-step 5b): one queue, and one clone per scenario, because the scheduler's claim
+ * is global to the schema and a TestClock moves it into the virtual future. The `cron` field of the policy is NOT read
+ * by anything (note N171): the test registers the schedule itself.
+ */
+export const CRON_QUEUES = defineQueues({
+  "cron.tick": systemQueue({
+    payload: payload(),
+    policy: policy("cron.tick", { retryLimit: 0, cron: "* * * * *" }),
+  }),
+});
+
+/** The queue of the kill test: a short expiry (as in the experiment of note N142 (d)) and one retry a second later. */
+export const KILL_QUEUES = defineQueues({
+  "k.hold": systemQueue({
+    payload: payload(),
+    policy: policy("k.hold", { retryLimit: 2, retryDelaySeconds: 1, expireInSeconds: 4 }),
+  }),
+});
+
+export const killScopes = scopedLayerFor(KILL_QUEUES);

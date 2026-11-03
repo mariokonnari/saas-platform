@@ -74,7 +74,10 @@ export interface JobWorkerOptions<R extends QueueRegistry = JobQueues> {
   /** The Database the handlers' `unscoped` runs on. The caller closes it, after the worker (shutdown order). */
   database: Database;
   handlers: JobHandlers<R>;
-  /** Whether this process runs pg-boss's cron scheduler. Wired in 5a, exercised in 5b. */
+  /**
+   * Whether this process runs pg-boss's cron scheduler. The registry's `cron` field is not read by anything yet: a schedule
+   * is registered by hand (the tests do) until the first real recurring job (note N171).
+   */
   schedule: boolean;
   log: JobLog;
   /** pg-boss emits "error" events and an emitter with no listener throws, so the caller decides (the logger, in the app). */
@@ -131,6 +134,12 @@ export function createJobWorker(options: JobWorkerOptions<JobQueues>): JobWorker
 export interface JobWorkerTestSeams {
   clock?: Clock;
   pollingIntervalSeconds?: number;
+  /**
+   * How often the supervisor looks for expired jobs. pg-boss's default is a minute for BOTH of its timers (the pass,
+   * `superviseIntervalSeconds`, and the per-queue claim inside it, `monitorIntervalSeconds`; shown by the kill test, which
+   * timed out with only the first set), so the seam sets both. The kill test shortens it.
+   */
+  maintenanceIntervalSeconds?: number;
 }
 
 /**
@@ -165,6 +174,12 @@ export function createJobWorkerFor<R extends QueueRegistry>(
     supervise: true,
     schedule,
     ...(seams.clock === undefined ? {} : { clock: seams.clock }),
+    ...(seams.maintenanceIntervalSeconds === undefined
+      ? {}
+      : {
+          superviseIntervalSeconds: seams.maintenanceIntervalSeconds,
+          monitorIntervalSeconds: seams.maintenanceIntervalSeconds,
+        }),
   });
   boss.on("error", onError);
 
@@ -247,6 +262,19 @@ export function createJobWorkerFor<R extends QueueRegistry>(
   async function doStart(): Promise<void> {
     try {
       await boss.start();
+      // `boss.work` on a queue that does not exist raises no error (shown on 12.38.0, note N171): the worker would
+      // start, log that it is running and never receive a job. So the queues are checked first, and a missing one
+      // (or a missing dead-letter queue, where a job that failed for the last time would have to go) stops the start.
+      for (const [name, definition] of queues) {
+        for (const wanted of [name, definition.policy.deadLetter]) {
+          if ((await boss.getQueue(wanted)) !== null) continue;
+          // The queue name comes from the registry, not from a payload or a message, so it is safe to log.
+          log.error({ queue: wanted }, "job queue is missing, run ops migrate");
+          throw Object.assign(new Error(`job queue "${wanted}" is missing: run ops migrate`), {
+            code: "QUEUE_MISSING",
+          });
+        }
+      }
       for (const [name, definition] of queues) {
         await boss.work(
           name,
