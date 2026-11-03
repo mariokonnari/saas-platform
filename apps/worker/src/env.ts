@@ -7,8 +7,8 @@ import {
 import { z } from "zod";
 
 // The worker reads only the runtime database role, the shutdown timeout and the log level (same
-// least-privilege rule as the API). It never sees the migration or erasure URLs. It does not use
-// the database yet; the URL is validated now so a bad configuration fails at startup.
+// least-privilege rule as the API). It never sees the migration or erasure URLs. The runtime URL is
+// the one the job worker's own pool and the handlers' Database use; it is validated here so a bad configuration fails at startup.
 const workerEnvSchema = z.object({
   RUNTIME_DATABASE_URL: databaseUrlSchema,
   LOG_LEVEL: logLevelSchema,

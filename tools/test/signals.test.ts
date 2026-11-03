@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   EXIT_CONFIG,
+  EXIT_UNAVAILABLE,
   EXIT_NEEDS_LINUX,
   EXIT_OK,
   judgeConfigRun,
   judgeSignalRun,
+  judgeStartupFailureRun,
   platformProblem,
   type Outcome,
 } from "../src/signals/check.js";
@@ -104,5 +106,34 @@ describe("ADR 0007: the signals check, verdict on an invalid configuration", () 
       "hunter2",
     );
     expect(unnamed.join()).toContain("did not name RUNTIME_DATABASE_URL");
+  });
+});
+
+describe("the signals check: the worker whose database is unreachable", () => {
+  const output =
+    '{"level":50,"msg":"worker failed to start","errorClass":"Error","errorCode":"ECONNREFUSED"}\n';
+
+  it("accepts exit 69 with the failure logged and the password absent", () => {
+    expect(
+      judgeStartupFailureRun({ code: EXIT_UNAVAILABLE, signal: null, output }, "hunter2"),
+    ).toEqual([]);
+  });
+
+  it("rejects another exit code, a missing log line and a printed password", () => {
+    expect(judgeStartupFailureRun({ code: 0, signal: null, output }, "hunter2").join()).toContain(
+      "expected 69",
+    );
+    expect(
+      judgeStartupFailureRun(
+        { code: EXIT_UNAVAILABLE, signal: null, output: "bad\n" },
+        "hunter2",
+      ).join(),
+    ).toContain('did not log "worker failed to start"');
+    expect(
+      judgeStartupFailureRun(
+        { code: EXIT_UNAVAILABLE, signal: null, output: `${output}postgres://u:hunter2@h/d\n` },
+        "hunter2",
+      ).join(),
+    ).toContain("printed the connection string's password");
   });
 });

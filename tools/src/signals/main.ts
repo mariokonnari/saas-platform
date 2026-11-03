@@ -7,6 +7,7 @@ import {
   EXIT_OK,
   judgeConfigRun,
   judgeSignalRun,
+  judgeStartupFailureRun,
   platformProblem,
   type Outcome,
 } from "./check.js";
@@ -167,26 +168,25 @@ async function main(): Promise<number> {
       `served /health, exited 0 after ${api.ms} ms`,
       api.outcome.output,
     );
-
-    // The worker: wait until it says it started, then signal it.
-    const worker = await run({
-      entry: "apps/worker/dist/src/main.js",
-      env: {
-        PATH: path_,
-        RUNTIME_DATABASE_URL: FAKE_DATABASE_URL,
-        LOG_LEVEL: "info",
-        SHUTDOWN_TIMEOUT_MS: "5000",
-      },
-      ready: "worker started",
-      signal,
-    });
-    record(
-      `worker ${signal}`,
-      judgeSignalRun(worker.outcome, signal),
-      `exited 0 after ${worker.ms} ms`,
-      worker.outcome.output,
-    );
   }
+
+  // The worker's job runtime connects to its database at startup, so a signal test of the worker needs a reachable database
+  // with the job schema (note N166). With none, the worker must say so, exit 69 (unavailable, restartable) and print no password.
+  const unreachable = await run({
+    entry: "apps/worker/dist/src/main.js",
+    env: {
+      PATH: path_,
+      RUNTIME_DATABASE_URL: FAKE_DATABASE_URL,
+      LOG_LEVEL: "info",
+      SHUTDOWN_TIMEOUT_MS: "5000",
+    },
+  });
+  record(
+    "worker startup failure",
+    judgeStartupFailureRun(unreachable.outcome, "fake-not-a-secret"),
+    "database unreachable: logged the failure, exit 69, did not print the password",
+    unreachable.outcome.output,
+  );
 
   // An invalid configuration must stop the process with 78, naming the variable and not the value.
   for (const [name, entry] of [

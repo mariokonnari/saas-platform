@@ -11,3 +11,14 @@ export type { Database } from "./handle.js";
 export type { EnqueueResult, JobEnqueueOptions } from "./jobs/layer.js";
 export type { OrganizationScope, UnscopedScope } from "./repositories/scope.js";
 export type { Membership, Organization, Project, ProjectName, Role, User } from "./models.js";
+export { createJobWorker, jobWorkerPoolSize, PermanentJobError } from "./jobs/worker.js";
+export type {
+  JobContext,
+  JobHandler,
+  JobHandlers,
+  JobInput,
+  JobLog,
+  JobLogFields,
+  JobWorker,
+  JobWorkerOptions,
+} from "./jobs/worker.js";

@@ -322,3 +322,60 @@ flowchart TD
     class A chosen
     class B1,C1 against
 ```
+
+### 2026-11-03: the worker runtime, first half (jobs-and-email sub-step 5a)
+
+- **Original rules refined:** rule 2 (idempotent handlers), rule 8 (the system context, now at run time), the confirmed defaults (retries, dead letter, the worker as a separate entrypoint) and the amendment of 2026-11-02, item 6 (retries and dead letter).
+- **What changed (instructed by the owner, 2026-11-03):**
+  1. **`createJobWorker` in `packages/db/src/jobs/worker.ts` is the only code that calls `boss.work`** (a scan test holds it, like `.send(` and `createQueue(`). It imports nothing from `@saas/core`: the logger comes in through a small `JobLog` interface, so `packages/db` stays persistence-only. The worker never creates a queue and never migrates; it supervises.
+  2. **A handler gets `{ jobId, attempt, correlationId, signal, payload }` and `{ unscoped(use) }`.** The payload is parsed with the queue's strict schema before the handler runs (the second validation of the amendment of 2026-11-02, item 3). `Handlers` is a record over the system queues, so a queue without a handler is a compile error. A tenant queue is refused at construction (the tenant handler side waits for the first tenant job, register row 24).
+  3. **Permanent failures skip the retries through pg-boss's own per-job result.** Each queue is worked with `perJobResults: true`; the handler of the facade returns `completed`, `failed` or `deadletter` for the job, and `deadletter` "fails the job terminally and routes it straight to the queue's dead letter queue, bypassing any remaining retries" (pg-boss 12.38.0, `types.d.ts`). An invalid payload and a `PermanentJobError` return `deadletter`; any other error returns `failed`, and pg-boss retries it by the queue's policy and dead-letters it after the last attempt. The tests show it (state `failed`, `retry_count` 0, one job in the dead-letter queue, the handler never called for an invalid payload).
+  4. **Logging is the class and the code of an error, never its message and never the payload.** One line at the start and one at the end of an attempt, with the queue, the job id, the attempt, the duration, the outcome and the correlation id; an error-level line on the last failed attempt and on a permanent failure, with the same correlation id. The failure output stored in `pgboss.job.output` is the same class and code.
+  5. **The pool of the worker's own pg-boss instance is the sum of the queues' concurrency plus a fixed headroom** (`poolSizeFor`), so that the polling of every worker, the settlements and the maintenance pass never wait for a connection that handlers hold.
+- **What it means in plain words:** the cooks (workers) read each ticket with a checklist before cooking; a ticket that is not a valid order goes straight to the "cannot be cooked" tray, a dish that fails is retried by the house rules and then goes to the same tray with a note that names the kind of problem and never the order.
+- **Evidence:** the brief, notes N166 to N169, and `packages/db/test/jobs-worker.test.ts` and `jobs-worker-clock.test.ts`.
+- **Diagram:** [docs/diagrams/jobs-worker-lifecycle.mmd](../diagrams/jobs-worker-lifecycle.mmd) (embedded below).
+- **The original text above is unchanged.**
+
+```mermaid
+sequenceDiagram
+    %% Jobs and email, sub-step 5a: the life of one job, from enqueue to completion, retry and the dead-letter queue (decision notes N166 to N169).
+    %% Source of the diagram embedded in docs/project-brief.md and in the 2026-11-03 amendment of ADR 0005. Keep the copies in sync.
+    autonumber
+    participant S as Scope (withUnscoped, runtime role)
+    participant DB as PostgreSQL (pgboss schema)
+    participant W as createJobWorker (packages/db, the only boss.work)
+    participant H as Handler (apps/worker)
+    participant L as JobLog (injected, no @saas/core in packages/db)
+
+    S->>DB: scope.jobs.enqueue(queue, ids) in the scope's transaction
+    Note over S,DB: commit keeps the job, rollback removes it (sub-step 3)
+    loop every poll, up to the queue's concurrency handlers at once
+        W->>DB: fetch 1 job (batchSize 1, includeMetadata, perJobResults)
+        W->>W: parse job.data with the queue's strict schema
+        alt payload invalid
+            W->>L: error "payload is invalid" (class InvalidPayload, no payload, no issues)
+            W-->>DB: settle as deadletter, no retries, the dead-letter queue gets the job
+        else payload valid
+            W->>L: info "job started" (queue, jobId, attempt, correlationId)
+            W->>H: handler({ jobId, attempt, correlationId, signal, payload }, { unscoped })
+            alt handler returns
+                W->>L: info "job completed" (durationMs, outcome)
+                W-->>DB: settle as completed
+            else handler throws PermanentJobError
+                W->>L: error "failed permanently" (class and code only)
+                W-->>DB: settle as deadletter, no retries
+            else handler throws anything else
+                alt attempts left (retryCount below retryLimit)
+                    W->>L: warn "will be retried" (class and code only, never the message)
+                    W-->>DB: settle as failed, start_after = now + delay (backoff and jitter)
+                    Note over DB,W: the same job is claimed again later, attempt + 1
+                else last attempt
+                    W->>L: error "failed on its last attempt, dead-lettered" (same correlationId)
+                    W-->>DB: settle as failed, pg-boss moves it to the dead-letter queue
+                end
+            end
+        end
+    end
+    Note over W,DB: stop(graceful): no new fetch, running handlers finish until the timeout, then their AbortSignal fires and their jobs are failed (retried by the policy). A worker killed instead leaves the job active until expireInSeconds, then the supervisor retries it (note N142 (d))
+```

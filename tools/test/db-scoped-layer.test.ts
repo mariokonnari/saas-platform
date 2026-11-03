@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   scanCreateQueue,
+  scanQueueWork,
   scanPgBossImports,
   scanQueueSends,
   scanReadDoor,
@@ -202,7 +203,32 @@ describe("pgboss, queue-send and create-queue: the queue library stays inside pa
     expect(scanCreateQueue("packages/db/src/jobs/queues.ts", text)).toEqual([]);
   });
 
+  it.each([
+    "await boss.work(name, options, handler);",
+    "await this.boss\n  .work(name, handler);",
+    'await boss["work"](name, handler);',
+  ])("flags a work call anywhere but jobs/worker.ts: %s", (text) => {
+    for (const file of [
+      ...OUTSIDE,
+      "packages/db/src/jobs/sender.ts",
+      "packages/db/src/jobs/queues.ts",
+    ]) {
+      expect(scanQueueWork(file, text)).toHaveLength(1);
+    }
+    expect(scanQueueWork("packages/db/src/jobs/worker.ts", text)).toEqual([]);
+  });
+
+  it("does not flag a name that only contains work, or a mention in a comment", () => {
+    expect(
+      scanQueueWork(
+        "packages/db/src/database.ts",
+        "const network = 1; framework(1); // boss.work(a, b)",
+      ),
+    ).toEqual([]);
+  });
+
   it("the real tree: pg-boss is imported, sent to and used to create queues only where it should be (controls: it IS used there)", () => {
+    expect(real("packages/db/src/jobs/worker.ts")).toContain("boss.work(");
     const sender = real("packages/db/src/jobs/sender.ts");
     expect(sender).toContain('from "pg-boss"');
     expect(real("packages/db/src/jobs/enqueue.ts")).toContain(".send(");
@@ -211,11 +237,21 @@ describe("pgboss, queue-send and create-queue: the queue library stays inside pa
       const text = real(file);
       expect(scanPgBossImports(file, text), file).toEqual([]);
       expect(scanQueueSends(file, text), file).toEqual([]);
+      expect(scanQueueWork(file, text), file).toEqual([]);
       expect(scanCreateQueue(file, text), file).toEqual([]);
     }
   });
 
-  it("a real source file copied with a violation added is flagged: a send in database.ts, a createQueue in sender.ts, an import in context.ts", () => {
+  it("a real source file copied with a violation added is flagged: a send in database.ts, a work call in queues.ts, a createQueue in sender.ts, an import in context.ts", () => {
+    const queuesFile = "packages/db/src/jobs/queues.ts";
+    expect(
+      scanQueueWork(
+        queuesFile,
+        `${real(queuesFile)}
+export const bad = (b: any) => b.work("q", async () => []);
+`,
+      ),
+    ).toHaveLength(1);
     expect(
       scanQueueSends(
         DATABASE,

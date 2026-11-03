@@ -2,15 +2,16 @@ import {
   createLogger,
   createShutdown,
   databaseErrorHandler,
+  describeError,
   EXIT_CONFIG,
   EXIT_FAILURE,
+  EXIT_UNAVAILABLE,
 } from "@saas/core";
-import { createDatabase } from "@saas/db";
+import { createDatabase, createJobWorker, jobWorkerPoolSize } from "@saas/db";
 import { EnvError, loadProcessEnv, type WorkerEnv } from "./env.js";
-import { createWorker } from "./worker.js";
+import { createHandlers } from "./handlers.js";
 
 // The process entry point: wiring only, so it has no test of its own. Everything it calls is tested.
-// In this step the worker starts its logger and its database; the job runtime (sub-step 5) is not here yet.
 
 function loadEnvOrExit(): WorkerEnv {
   try {
@@ -26,20 +27,43 @@ function loadEnvOrExit(): WorkerEnv {
   }
 }
 
+/** Handlers get this share of the shutdown limit to finish; the rest is left for closing the database. */
+const HANDLER_SHARE_OF_SHUTDOWN = 0.6;
+
 const env = loadEnvOrExit();
 const log = createLogger({ service: "worker", level: env.LOG_LEVEL });
-const worker = createWorker({ log });
 
 // The pool opens no connection until the first query. Its idle-connection errors go to the logger as a class and a
 // code, never as a connection string.
+const onError = databaseErrorHandler(log);
+// Its size is the worker's rule (total concurrency plus headroom): each running handler can hold a connection.
 const database = createDatabase({
   connectionString: env.RUNTIME_DATABASE_URL,
-  onError: databaseErrorHandler(log),
+  max: jobWorkerPoolSize(),
+  onError,
 });
 
+const jobWorker = createJobWorker({
+  connectionString: env.RUNTIME_DATABASE_URL,
+  database,
+  handlers: createHandlers(log),
+  // The cron scheduler is wired in sub-step 5a and exercised in 5b; no real queue has a cron today.
+  schedule: false,
+  log,
+  onError,
+});
+
+// The worker stops first (running handlers finish or are aborted), then the database closes: a handler that is still
+// running needs it. The worker's share of the limit is smaller than the whole, so the database step still runs.
 const shutdown = createShutdown({
   steps: [
-    { name: "worker", run: () => worker.stop() },
+    {
+      name: "worker",
+      run: () =>
+        jobWorker.stop({
+          timeoutMs: Math.floor(env.SHUTDOWN_TIMEOUT_MS * HANDLER_SHARE_OF_SHUTDOWN),
+        }),
+    },
     { name: "database", run: () => database.close() },
   ],
   timeoutMs: env.SHUTDOWN_TIMEOUT_MS,
@@ -57,4 +81,15 @@ for (const event of ["uncaughtException", "unhandledRejection"] as const) {
   });
 }
 
-worker.start();
+try {
+  await jobWorker.start();
+  log.info({}, "worker started");
+} catch (error) {
+  // A worker that cannot start (the database is unreachable, the job schema is missing or older than this version of
+  // pg-boss) has a dependency problem, not an invalid configuration: exit with the "unavailable" code (69), so that a
+  // supervisor may restart it once the dependency is back (78 means "do not restart"). Only the class and the code are
+  // logged, never the error, which can quote the connection string.
+  log.error(describeError(error), "worker failed to start");
+  await database.close().catch(() => undefined);
+  process.exit(EXIT_UNAVAILABLE);
+}

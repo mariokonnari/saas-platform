@@ -1,0 +1,40 @@
+sequenceDiagram
+    %% Jobs and email, sub-step 5a: the life of one job, from enqueue to completion, retry and the dead-letter queue (decision notes N166 to N169).
+    %% Source of the diagram embedded in docs/project-brief.md and in the 2026-11-03 amendment of ADR 0005. Keep the copies in sync.
+    autonumber
+    participant S as Scope (withUnscoped, runtime role)
+    participant DB as PostgreSQL (pgboss schema)
+    participant W as createJobWorker (packages/db, the only boss.work)
+    participant H as Handler (apps/worker)
+    participant L as JobLog (injected, no @saas/core in packages/db)
+
+    S->>DB: scope.jobs.enqueue(queue, ids) in the scope's transaction
+    Note over S,DB: commit keeps the job, rollback removes it (sub-step 3)
+    loop every poll, up to the queue's concurrency handlers at once
+        W->>DB: fetch 1 job (batchSize 1, includeMetadata, perJobResults)
+        W->>W: parse job.data with the queue's strict schema
+        alt payload invalid
+            W->>L: error "payload is invalid" (class InvalidPayload, no payload, no issues)
+            W-->>DB: settle as deadletter, no retries, the dead-letter queue gets the job
+        else payload valid
+            W->>L: info "job started" (queue, jobId, attempt, correlationId)
+            W->>H: handler({ jobId, attempt, correlationId, signal, payload }, { unscoped })
+            alt handler returns
+                W->>L: info "job completed" (durationMs, outcome)
+                W-->>DB: settle as completed
+            else handler throws PermanentJobError
+                W->>L: error "failed permanently" (class and code only)
+                W-->>DB: settle as deadletter, no retries
+            else handler throws anything else
+                alt attempts left (retryCount below retryLimit)
+                    W->>L: warn "will be retried" (class and code only, never the message)
+                    W-->>DB: settle as failed, start_after = now + delay (backoff and jitter)
+                    Note over DB,W: the same job is claimed again later, attempt + 1
+                else last attempt
+                    W->>L: error "failed on its last attempt, dead-lettered" (same correlationId)
+                    W-->>DB: settle as failed, pg-boss moves it to the dead-letter queue
+                end
+            end
+        end
+    end
+    Note over W,DB: stop(graceful): no new fetch, running handlers finish until the timeout, then their AbortSignal fires and their jobs are failed (retried by the policy). A worker killed instead leaves the job active until expireInSeconds, then the supervisor retries it (note N142 (d))

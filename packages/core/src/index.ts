@@ -1,7 +1,7 @@
 // The server-side infrastructure shared by the API and the worker (ADR 0007 amendment of 2026-11-02): logging, graceful
 // shutdown, and later mail. NO domain logic, and nothing from packages/db or the apps (an import scan and a lint tag hold
 // it). Web code never imports this package.
-export { EXIT_CONFIG, EXIT_FAILURE, EXIT_OK } from "./exit-codes.js";
+export { EXIT_CONFIG, EXIT_FAILURE, EXIT_OK, EXIT_UNAVAILABLE } from "./exit-codes.js";
 export { databaseErrorHandler, describeError, type ErrorSummary } from "./logging/errors.js";
 export {
   createLogger,

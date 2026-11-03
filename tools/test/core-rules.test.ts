@@ -169,7 +169,7 @@ describe("console: no console.log in server code, console.error only in main.ts"
     expect(scanConsole("apps/api/src/main.ts", text)).toEqual([]);
     expect(scanConsole("apps/worker/src/main.ts", text)).toEqual([]);
     expect(scanConsole("apps/api/src/app.ts", text)).toHaveLength(1);
-    expect(scanConsole("apps/worker/src/worker.ts", text)).toHaveLength(1);
+    expect(scanConsole("apps/worker/src/handlers.ts", text)).toHaveLength(1);
     expect(scanConsole("packages/core/src/index.ts", text)).toHaveLength(1);
     expect(scanConsole("apps/api/src/sub/main.ts", text)).toHaveLength(1);
   });
@@ -207,7 +207,7 @@ describe("the real tree", () => {
     ).toHaveLength(1);
     const app = "apps/api/src/app.ts";
     expect(scanConsole(app, `${read(app)}\nconsole.log("debug");\n`)).toHaveLength(1);
-    const worker = "apps/worker/src/worker.ts";
+    const worker = "apps/worker/src/handlers.ts";
     expect(scanConsole(worker, `${read(worker)}\nconsole.error("debug");\n`)).toHaveLength(1);
   });
 });

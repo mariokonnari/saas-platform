@@ -11,6 +11,8 @@ export const EXIT_NEEDS_LINUX = 2;
  * code drifts from it.
  */
 export const EXIT_CONFIG = 78;
+/** The exit code for a dependency that is not available at startup (sysexits EX_UNAVAILABLE); repeated on purpose, like 78. */
+export const EXIT_UNAVAILABLE = 69;
 
 /**
  * Returns why the signals check cannot run on this platform, or undefined on Linux. The check is
@@ -71,5 +73,23 @@ export function judgeConfigRun(outcome: Outcome, variable: string, secretValue: 
     problems.push(`exited with code ${outcome.code}, expected ${EXIT_CONFIG}`);
   if (!outcome.output.includes(variable)) problems.push(`did not name ${variable}`);
   if (outcome.output.includes(secretValue)) problems.push("printed the invalid value");
+  return problems;
+}
+
+/**
+ * The problems with a run whose configuration is valid but whose database cannot be reached (jobs-and-email sub-step 5a):
+ * the worker's job runtime fails to start, logs that it did, exits with 69 and never prints the connection string's
+ * password. The SIGTERM and SIGINT paths of the worker need a reachable database and are not part of this check (note N166).
+ */
+export function judgeStartupFailureRun(outcome: Outcome, secretValue: string): string[] {
+  const problems: string[] = [];
+  if (outcome.timedOut !== undefined) problems.push("did not exit in time");
+  else if (outcome.signal !== null) problems.push(`was ended by ${outcome.signal}`);
+  else if (outcome.code !== EXIT_UNAVAILABLE)
+    problems.push(`exited with code ${outcome.code}, expected ${EXIT_UNAVAILABLE}`);
+  if (!outcome.output.includes('"worker failed to start"'))
+    problems.push('did not log "worker failed to start"');
+  if (outcome.output.includes(secretValue))
+    problems.push("printed the connection string's password");
   return problems;
 }

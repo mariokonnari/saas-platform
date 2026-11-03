@@ -41,6 +41,12 @@
       "workspace": "packages/core",
       "files": ["test/redact.test.ts", "test/logger.test.ts", "test/errors.test.ts"],
       "minTests": 101
+    },
+    {
+      "name": "job worker: permanent failures, no payload or message in logs, tenant queues refused (ADR 0005 rules 2, 3 and 8)",
+      "workspace": "packages/db",
+      "files": ["test/jobs-worker.test.ts"],
+      "minTests": 14
     }
   ]
 }

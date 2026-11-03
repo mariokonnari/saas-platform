@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createShutdown,
   EXIT_CONFIG,
+  EXIT_UNAVAILABLE,
   EXIT_FAILURE,
   EXIT_OK,
   type ShutdownLog,
@@ -34,8 +35,8 @@ afterEach(() => {
 });
 
 describe("exit codes", () => {
-  it("are 0, 1 and 78 (sysexits EX_CONFIG), the values the signals check repeats on purpose", () => {
-    expect([EXIT_OK, EXIT_FAILURE, EXIT_CONFIG]).toEqual([0, 1, 78]);
+  it("are 0, 1, 78 (sysexits EX_CONFIG) and 69 (EX_UNAVAILABLE), the values the signals check repeats on purpose", () => {
+    expect([EXIT_OK, EXIT_FAILURE, EXIT_CONFIG, EXIT_UNAVAILABLE]).toEqual([0, 1, 78, 69]);
   });
 });
 

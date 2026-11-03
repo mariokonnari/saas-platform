@@ -17,6 +17,8 @@ import path from "node:path";
 //   pgboss        `pg-boss` is imported only by the files of packages/db/src/jobs/ (jobs-and-email step, sub-step 3).
 //   queue-send    a `.send(` call (pg-boss's way to put a job in a queue) appears only in packages/db/src/jobs/: a send
 //                 outside it would be a send on a connection of its own, which survives a rollback (note N61).
+//   queue-work    a `.work(` call (pg-boss's way to run a handler) appears only in packages/db/src/jobs/worker.ts (sub-step 5a):
+//                 the one place that decides how a job runs, how it is logged and how it fails.
 //   create-queue  a `createQueue(` call appears only in packages/db/src/jobs/queues.ts, which `ops migrate` runs under the
 //                 migration role. Grants cannot enforce it (the runtime role can create a standard queue, note N156), so
 //                 this scan is the convention's test.
@@ -26,7 +28,8 @@ import path from "node:path";
 // (there is no inline exception, note N26). A quote inside a regular-expression literal is read as the start of
 // a string and can hide what follows it on that line; no file of packages/db/src has one.
 
-export type ScopedRule = "transaction" | "read-door" | "pgboss" | "queue-send" | "create-queue";
+export type ScopedRule =
+  "transaction" | "read-door" | "pgboss" | "queue-send" | "queue-work" | "create-queue";
 
 export interface ScopedFinding {
   /** Repository-relative path with forward slashes. */
@@ -42,6 +45,7 @@ const READ_DOOR_FILES = new Set(["packages/db/src/handle.ts", "packages/db/src/c
 
 const JOBS_DIR = "packages/db/src/jobs/";
 const QUEUES_FILE = "packages/db/src/jobs/queues.ts";
+const WORKER_FILE = "packages/db/src/jobs/worker.ts";
 
 const lineOf = (text: string, index: number): number => text.slice(0, index).split("\n").length;
 
@@ -150,6 +154,18 @@ export function scanQueueSends(file: string, text: string): ScopedFinding[] {
   }));
 }
 
+const WORK_CALL = /\.\s*work\s*\(|\[\s*["'`]work["'`]\s*\]\s*\(/g;
+
+export function scanQueueWork(file: string, text: string): ScopedFinding[] {
+  if (file === WORKER_FILE) return [];
+  return [...stripComments(text).matchAll(WORK_CALL)].map((match) => ({
+    file,
+    line: lineOf(text, match.index),
+    rule: "queue-work",
+    text: match[0],
+  }));
+}
+
 const CREATE_QUEUE_CALL = /\bcreateQueue\s*\(|\[\s*["'`]createQueue["'`]\s*\]\s*\(/g;
 
 export function scanCreateQueue(file: string, text: string): ScopedFinding[] {
@@ -183,6 +199,7 @@ export function scanScopedLayer(repoRoot: string): ScopedFinding[] {
       ...scanReadDoor(file, text),
       ...scanPgBossImports(file, text),
       ...scanQueueSends(file, text),
+      ...scanQueueWork(file, text),
       ...scanCreateQueue(file, text),
     ];
   });
