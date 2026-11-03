@@ -291,11 +291,11 @@ describe("the shape of the scopes", SLOW, () => {
     });
   });
 
-  it("the organization scope has exactly organization, memberships and projects", async () => {
+  it("the organization scope has exactly organization, memberships and projects, and jobs (the queue, not a table)", async () => {
     const keys = await withOrganization(database, asAdminOfA, async (scope) =>
       Object.keys(scope).sort(),
     );
-    expect(keys).toEqual(["memberships", "organization", "projects"]);
+    expect(keys).toEqual(["jobs", "memberships", "organization", "projects"]);
   });
 
   it("the unscoped scope reaches the global tables of the classification and nothing else (ADR 0005 rule 8)", async () => {
@@ -304,8 +304,10 @@ describe("the shape of the scopes", SLOW, () => {
       .filter(([, declaration]) => declaration.kind === "global")
       .map(([name]) => name)
       .sort();
-    expect(keys).toEqual(globalTables);
-    expect(keys).toEqual(["users"]);
+    // `jobs` is not a table: it reaches the queue (and no tenant row), so the table repositories are what is compared.
+    const repositories = keys.filter((key) => key !== "jobs");
+    expect(repositories).toEqual(globalTables);
+    expect(keys).toEqual(["jobs", "users"]);
   });
 
   it("the unscoped scope has no projects: a type error, and a missing property at run time (@ts-expect-error)", async () => {

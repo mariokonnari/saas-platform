@@ -342,3 +342,11 @@ This ADR defines no data model, so it has no ER diagram.
 - **What it means in plain words:** one shelf for the tools every server process needs, with a rule on the door that nothing about customers or money goes on it; and the vault key (`pg-boss`) stays in the vault.
 - **Caused by:** the landing rows "the shared server package", "split the public entry", "close register row 18" and "`createDatabase`'s `onError`", and the owner's decisions D3, D4 and D8 on the plan.
 - **The original text above is unchanged.**
+
+### 2026-11-03: what "data access only" means for the runtime role on the pg-boss schema (jobs-and-email step, sub-step 3)
+
+- **Original rule refined:** "The **runtime role** (API and worker) has data access only: no DDL" (the section on who runs the pg-boss schema migration), and the tests' "the runtime role cannot run DDL".
+- **What the runtime role really holds on the pg-boss schema** (built by `ops migrate`, listed in `packages/db/grants-manifest.txt`, probed in note N158): `USAGE` on schema `pgboss` and `SELECT, INSERT, UPDATE, DELETE` on every table in it. So it **can create and delete a standard queue**, because that is rows in `pgboss.queue`, not a change of the schema. It **cannot create a partitioned queue** (that needs `CREATE` on the schema: SQLSTATE 42501, "permission denied for schema pgboss") and it **cannot run DDL** in the schema or anywhere. `EXECUTE` on the pg-boss functions is `PUBLIC`'s (the landing row for the hardening step). The convention that only `ops migrate` creates queues (`ensureQueues`, under the migration role) is held by a scan test, not by a grant; narrowing the grant breaks the scheduler's start, and the options are in the landing table (the hardening step).
+- **Evidence:** `packages/db/test/jobs-queues.test.ts` ("what the RUNTIME role can and cannot do with the queues") and note N158 of the project brief.
+- **Caused by:** a probe in sub-step 3 that disproved the sentence "the runtime role cannot create queues" (note N159).
+- **The original text above is unchanged.**

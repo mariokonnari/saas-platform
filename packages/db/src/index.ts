@@ -8,5 +8,6 @@ export { createDatabase, withOrganization, withUnscoped } from "./database.js";
 export { verifyMembership } from "./context.js";
 export type { VerifiedContext } from "./context.js";
 export type { Database } from "./handle.js";
+export type { EnqueueResult, JobEnqueueOptions } from "./jobs/layer.js";
 export type { OrganizationScope, UnscopedScope } from "./repositories/scope.js";
 export type { Membership, Organization, Project, ProjectName, Role, User } from "./models.js";

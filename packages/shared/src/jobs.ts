@@ -53,6 +53,9 @@ export type QueueRegistry = Readonly<Record<string, QueueDefinition>>;
 
 type IdFields = Readonly<Record<string, z.ZodType>>;
 
+/** The one kind of string a payload may hold besides an enum: a uuid. Exported so that a registry built elsewhere (the tests) needs no copy of Zod. */
+export const idField = z.uuid();
+
 /** The payload of a system queue: the envelope plus the fields given. Strict. */
 export function systemPayload<F extends IdFields>(fields: F) {
   return z.strictObject({

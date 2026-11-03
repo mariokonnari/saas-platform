@@ -6,6 +6,7 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
 import { applyJobsGrants, assertRolesExist, migrateJobsSchema } from "./jobs/install.js";
 import type { MigrateJobsResult } from "./jobs/install.js";
+import { ensureQueues, type EnsureQueuesResult } from "./jobs/queues.js";
 import { ROLE_NAMES } from "./roles/names.js";
 
 export interface MigrateOptions {
@@ -67,6 +68,8 @@ export interface MigrateDatabaseResult {
   jobsSchema: MigrateJobsResult;
   /** How many pg-boss tables the runtime role was granted data access on. */
   grantedJobTables: number;
+  /** The queues of the registry (and their dead-letter queues): which this call created, updated or found as they were. */
+  queues: EnsureQueuesResult;
 }
 
 /**
@@ -75,7 +78,9 @@ export interface MigrateDatabaseResult {
  * not exist** (`ops bootstrap` has to run first), because that is checked before the first statement.
  *   1. the reviewed SQL migrations (Drizzle), each once;
  *   2. the pg-boss schema, installed or upgraded by pg-boss itself;
- *   3. the grants of the runtime role on the pg-boss tables, which must follow step 2 every time.
+ *   3. the grants of the runtime role on the pg-boss tables, which must follow step 2 every time;
+ *   4. the queues of the job registry with their policies and dead-letter queues (the runtime role sends to them; by
+ *      convention only this step creates them, though the role could, note N156; jobs-and-email step, sub-step 3).
  */
 export async function migrateDatabase({
   connectionString,
@@ -86,5 +91,6 @@ export async function migrateDatabase({
   await runMigrations({ connectionString, migrationsFolder });
   const jobsSchema = await migrateJobsSchema({ connectionString });
   const grantedJobTables = await applyJobsGrants({ connectionString, runtimeRole });
-  return { jobsSchema, grantedJobTables };
+  const queues = await ensureQueues({ connectionString });
+  return { jobsSchema, grantedJobTables, queues };
 }

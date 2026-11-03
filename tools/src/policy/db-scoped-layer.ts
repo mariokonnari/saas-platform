@@ -14,12 +14,19 @@ import path from "node:path";
 //                 transaction. It is imported by `verifyMembership` in context.ts and by nothing else
 //                 (register row 23): a second user would be a second unscoped read of tenant tables.
 //
+//   pgboss        `pg-boss` is imported only by the files of packages/db/src/jobs/ (jobs-and-email step, sub-step 3).
+//   queue-send    a `.send(` call (pg-boss's way to put a job in a queue) appears only in packages/db/src/jobs/: a send
+//                 outside it would be a send on a connection of its own, which survives a rollback (note N61).
+//   create-queue  a `createQueue(` call appears only in packages/db/src/jobs/queues.ts, which `ops migrate` runs under the
+//                 migration role. Grants cannot enforce it (the runtime role can create a standard queue, note N156), so
+//                 this scan is the convention's test.
+//
 // Comments are removed first, so the code may talk about both. What a text scan cannot see: a call built from
 // pieces at run time (`db[name]()`), and a mention inside a string literal, which is flagged like code: reword it
 // (there is no inline exception, note N26). A quote inside a regular-expression literal is read as the start of
 // a string and can hide what follows it on that line; no file of packages/db/src has one.
 
-export type ScopedRule = "transaction" | "read-door";
+export type ScopedRule = "transaction" | "read-door" | "pgboss" | "queue-send" | "create-queue";
 
 export interface ScopedFinding {
   /** Repository-relative path with forward slashes. */
@@ -32,6 +39,9 @@ export interface ScopedFinding {
 const DATABASE_FILE = "packages/db/src/database.ts";
 /** The files that may mention readOnce: where it is defined and the one place that calls it. */
 const READ_DOOR_FILES = new Set(["packages/db/src/handle.ts", "packages/db/src/context.ts"]);
+
+const JOBS_DIR = "packages/db/src/jobs/";
+const QUEUES_FILE = "packages/db/src/jobs/queues.ts";
 
 const lineOf = (text: string, index: number): number => text.slice(0, index).split("\n").length;
 
@@ -115,6 +125,43 @@ export function scanReadDoor(file: string, text: string): ScopedFinding[] {
   }));
 }
 
+const PGBOSS_IMPORT =
+  /\bfrom\s*["'`]pg-boss(?:\/[^"'`]*)?["'`]|\bimport\s*\(\s*["'`]pg-boss|\brequire\s*\(\s*["'`]pg-boss|\bimport\s+["'`]pg-boss/g;
+
+export function scanPgBossImports(file: string, text: string): ScopedFinding[] {
+  if (file.startsWith(JOBS_DIR)) return [];
+  return [...stripComments(text).matchAll(PGBOSS_IMPORT)].map((match) => ({
+    file,
+    line: lineOf(text, match.index),
+    rule: "pgboss",
+    text: match[0],
+  }));
+}
+
+const SEND_CALL = /\.\s*send\s*\(|\[\s*["'`]send["'`]\s*\]\s*\(/g;
+
+export function scanQueueSends(file: string, text: string): ScopedFinding[] {
+  if (file.startsWith(JOBS_DIR)) return [];
+  return [...stripComments(text).matchAll(SEND_CALL)].map((match) => ({
+    file,
+    line: lineOf(text, match.index),
+    rule: "queue-send",
+    text: match[0],
+  }));
+}
+
+const CREATE_QUEUE_CALL = /\bcreateQueue\s*\(|\[\s*["'`]createQueue["'`]\s*\]\s*\(/g;
+
+export function scanCreateQueue(file: string, text: string): ScopedFinding[] {
+  if (file === QUEUES_FILE) return [];
+  return [...stripComments(text).matchAll(CREATE_QUEUE_CALL)].map((match) => ({
+    file,
+    line: lineOf(text, match.index),
+    rule: "create-queue",
+    text: match[0],
+  }));
+}
+
 /** Every .ts file of packages/db/src, as repository-relative paths. */
 export function scopedLayerFiles(repoRoot: string): string[] {
   const walk = (dir: string): string[] =>
@@ -131,6 +178,12 @@ export function scopedLayerFiles(repoRoot: string): string[] {
 export function scanScopedLayer(repoRoot: string): ScopedFinding[] {
   return scopedLayerFiles(repoRoot).flatMap((file) => {
     const text = readFileSync(path.join(repoRoot, file), "utf8");
-    return [...scanTransactions(file, text), ...scanReadDoor(file, text)];
+    return [
+      ...scanTransactions(file, text),
+      ...scanReadDoor(file, text),
+      ...scanPgBossImports(file, text),
+      ...scanQueueSends(file, text),
+      ...scanCreateQueue(file, text),
+    ];
   });
 }

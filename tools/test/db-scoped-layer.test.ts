@@ -3,6 +3,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  scanCreateQueue,
+  scanPgBossImports,
+  scanQueueSends,
   scanReadDoor,
   scanScopedLayer,
   scanTransactions,
@@ -134,6 +137,110 @@ describe("read-door: readOnce is imported by context.ts and by nothing else (reg
     "attachReader(db, read);",
   ])("does not flag %s", (text) => {
     expect(scanReadDoor("packages/db/src/repositories/projects.ts", text)).toEqual([]);
+  });
+});
+
+describe("pgboss, queue-send and create-queue: the queue library stays inside packages/db/src/jobs (sub-step 3)", () => {
+  const OUTSIDE = [
+    "packages/db/src/database.ts",
+    "packages/db/src/repositories/projects.ts",
+    "packages/db/src/index.ts",
+  ];
+
+  it.each([
+    'import { PgBoss } from "pg-boss";',
+    "import type { Job } from 'pg-boss';",
+    'export { PgBoss } from "pg-boss";',
+    'const boss = await import("pg-boss");',
+    'const boss = require("pg-boss");',
+    'import "pg-boss";',
+    'import { x } from "pg-boss/dist/index.js";',
+  ])("flags %s outside jobs/", (text) => {
+    for (const file of OUTSIDE) expect(scanPgBossImports(file, text)).toHaveLength(1);
+  });
+
+  it.each(['import { PgBoss } from "pg-boss";', 'const boss = await import("pg-boss");'])(
+    "allows %s inside jobs/",
+    (text) => {
+      expect(scanPgBossImports("packages/db/src/jobs/sender.ts", text)).toEqual([]);
+    },
+  );
+
+  it.each([
+    'import pg from "pg";',
+    'import { x } from "pg-boss-tools";',
+    "// import { PgBoss } from 'pg-boss';",
+  ])("does not flag %s", (text) => {
+    expect(scanPgBossImports("packages/db/src/database.ts", text)).toEqual([]);
+  });
+
+  it.each([
+    "await boss.send(queue, data);",
+    "await this.boss\n  .send(queue, data);",
+    'await boss["send"](queue, data);',
+  ])("flags a send outside jobs/: %s", (text) => {
+    for (const file of OUTSIDE) expect(scanQueueSends(file, text)).toHaveLength(1);
+  });
+
+  it("allows a send inside jobs/ and does not flag a function that is only called send", () => {
+    expect(scanQueueSends("packages/db/src/jobs/enqueue.ts", "boss.send(a, b);")).toEqual([]);
+    expect(scanQueueSends("packages/db/src/database.ts", "const send = 1; sendAll();")).toEqual([]);
+  });
+
+  it.each([
+    "await boss.createQueue(name);",
+    'await boss["createQueue"](name);',
+    "createQueue(name)",
+  ])("flags %s anywhere but queues.ts", (text) => {
+    for (const file of [
+      ...OUTSIDE,
+      "packages/db/src/jobs/sender.ts",
+      "packages/db/src/jobs/layer.ts",
+    ]) {
+      expect(scanCreateQueue(file, text)).toHaveLength(1);
+    }
+    expect(scanCreateQueue("packages/db/src/jobs/queues.ts", text)).toEqual([]);
+  });
+
+  it("the real tree: pg-boss is imported, sent to and used to create queues only where it should be (controls: it IS used there)", () => {
+    const sender = real("packages/db/src/jobs/sender.ts");
+    expect(sender).toContain('from "pg-boss"');
+    expect(real("packages/db/src/jobs/enqueue.ts")).toContain(".send(");
+    expect(real("packages/db/src/jobs/queues.ts")).toContain("createQueue(");
+    for (const file of scopedLayerFiles(repoRoot)) {
+      const text = real(file);
+      expect(scanPgBossImports(file, text), file).toEqual([]);
+      expect(scanQueueSends(file, text), file).toEqual([]);
+      expect(scanCreateQueue(file, text), file).toEqual([]);
+    }
+  });
+
+  it("a real source file copied with a violation added is flagged: a send in database.ts, a createQueue in sender.ts, an import in context.ts", () => {
+    expect(
+      scanQueueSends(
+        DATABASE,
+        `${real(DATABASE)}
+export const bad = (b: any) => b.send("q", {});
+`,
+      ),
+    ).toHaveLength(1);
+    const sender = "packages/db/src/jobs/sender.ts";
+    expect(
+      scanCreateQueue(
+        sender,
+        `${real(sender)}
+export const bad = (b: any) => b.createQueue("q");
+`,
+      ),
+    ).toHaveLength(1);
+    const context = "packages/db/src/context.ts";
+    expect(
+      scanPgBossImports(
+        context,
+        `import { PgBoss } from "pg-boss";
+${real(context)}`,
+      ),
+    ).toHaveLength(1);
   });
 });
 

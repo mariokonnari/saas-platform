@@ -1,6 +1,9 @@
+import type { JobQueues, QueueRegistry } from "@saas/shared";
 import type { VerifiedContext } from "../context.js";
 import { usersScope, type UsersScope } from "../email.js";
 import type { Tx } from "../handle.js";
+import type { JobLayer, OrganizationJobs, UnscopedJobs } from "../jobs/layer.js";
+import type { JobSender } from "../jobs/sender.js";
 import { membershipsRepository, type MembershipsScope } from "./memberships.js";
 import { organizationRepository, type OrganizationReader } from "./organizations.js";
 import { projectsRepository, type ProjectsScope } from "./projects.js";
@@ -9,10 +12,12 @@ import { projectsRepository, type ProjectsScope } from "./projects.js";
 // that transaction and, for the organization scope, to the context: nothing in either takes an organization.
 
 /** Everything that belongs to the organization of the verified context, and nothing that belongs to another. */
-export interface OrganizationScope {
+export interface OrganizationScope<R extends QueueRegistry = JobQueues> {
   organization: OrganizationReader;
   memberships: MembershipsScope;
   projects: ProjectsScope;
+  /** Enqueue a tenant job in THIS transaction (ADR 0005 rule 1): a rollback removes it, a commit keeps it. */
+  jobs: OrganizationJobs<R>;
 }
 
 /**
@@ -20,18 +25,30 @@ export interface OrganizationScope {
  * tables and ONLY those (ADR 0005 rule 8): a test holds its keys equal to the global tables of the classification.
  * There is no tenant repository on it, so `scope.projects` is a type error and a missing property at run time.
  */
-export interface UnscopedScope {
+export interface UnscopedScope<R extends QueueRegistry = JobQueues> {
   users: UsersScope;
+  /** Enqueue a system job in THIS transaction. `jobs` is not a table: it reaches the queue and no tenant row. */
+  jobs: UnscopedJobs<R>;
 }
 
-export function organizationScope(tx: Tx, context: VerifiedContext): OrganizationScope {
+export function organizationScope<R extends QueueRegistry>(
+  tx: Tx,
+  context: VerifiedContext,
+  layer: JobLayer<R>,
+  sender: () => JobSender,
+): OrganizationScope<R> {
   return Object.freeze({
     organization: organizationRepository(tx, context),
     memberships: membershipsRepository(tx, context),
     projects: projectsRepository(tx, context),
+    jobs: layer.organizationJobs(tx, context, sender),
   });
 }
 
-export function unscopedScope(tx: Tx): UnscopedScope {
-  return Object.freeze({ users: usersScope(tx) });
+export function unscopedScope<R extends QueueRegistry>(
+  tx: Tx,
+  layer: JobLayer<R>,
+  sender: () => JobSender,
+): UnscopedScope<R> {
+  return Object.freeze({ users: usersScope(tx), jobs: layer.unscopedJobs(tx, sender) });
 }

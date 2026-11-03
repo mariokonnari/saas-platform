@@ -78,7 +78,8 @@ export function openDatabase(
   clone: CloneDatabase,
   max = 4,
 ) {
-  const give = clones.reserve(max, `a database of ${max} connections`);
+  // The pool, plus one connection for the job sender (it opens only if a test enqueues).
+  const give = clones.reserve(max + 1, `a database of ${max} connections and a sender`);
   const database = createDatabase({
     connectionString: clone.url.runtime,
     max,

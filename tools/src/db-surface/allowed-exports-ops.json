@@ -2,6 +2,8 @@
   "BootstrapError",
   "BootstrapOptions",
   "BootstrapResult",
+  "EnsureQueuesOptions",
+  "EnsureQueuesResult",
   "InstallJobsOptions",
   "JOBS_SCHEMA",
   "MigrateDatabaseOptions",
@@ -10,6 +12,7 @@
   "ROLE_NAMES",
   "RoleKind",
   "bootstrapRoles",
+  "ensureQueues",
   "installJobsSchema",
   "migrateDatabase",
   "runMigrations"

@@ -1,5 +1,7 @@
 [
   "Database",
+  "EnqueueResult",
+  "JobEnqueueOptions",
   "Membership",
   "Organization",
   "OrganizationScope",
