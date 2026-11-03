@@ -1,4 +1,4 @@
-import type { Logger } from "./log.js";
+import type { Logger } from "@saas/core";
 
 export interface Worker {
   /** Logs the startup and keeps the process alive. */

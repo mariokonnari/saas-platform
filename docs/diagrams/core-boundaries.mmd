@@ -1,0 +1,24 @@
+flowchart LR
+    %% Jobs and email, sub-step 4: who may import packages/core, and what it may import (decision notes N162 to N165).
+    %% Source of the diagram embedded in docs/project-brief.md. Keep the two in sync.
+    %% Green = allowed. Red = banned by a lint tag that a fixture proves. Blue = a scan test that reads the files.
+    core["packages/core<br/>logging, shutdown, (later) mail<br/>NO domain logic"]
+    api["apps/api"] -->|"allowed"| core
+    worker["apps/worker"] -->|"allowed"| core
+    ops["apps/ops"] -->|"allowed (later)"| core
+    web["apps/web"] -.->|"boundary:core-users"| core
+    shared["packages/shared"] -.->|"boundary:core-users"| core
+    dbp["packages/db"] -.->|"boundary:core-users"| core
+    tools["tools"] -.->|"boundary:core-users"| core
+    core -.->|"boundary:core-isolation: any @saas/db, @saas/api, worker, ops, web, by name, by path or through node_modules"| dbp
+    core -->|"may import (not needed yet)"| shared
+    core -->|"its one dependency"| pino["pino 10.4.0"]
+    scan["tools/test/core-rules.test.ts<br/>reads the files and the manifest itself:<br/>no db or app import, no dependency on them,<br/>no console.log in api, worker and core"]
+    scan -.-> core
+    consolerule["server:no-console<br/>api, worker, core"]
+    consolerule -.-> core
+
+    classDef ok fill:#d1fae5,stroke:#047857,color:#1f2937
+    classDef types fill:#dbeafe,stroke:#1d4ed8,color:#1f2937
+    class core,pino ok
+    class scan,consolerule types

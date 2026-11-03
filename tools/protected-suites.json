@@ -35,6 +35,12 @@
       "workspace": "packages/shared",
       "files": ["src/jobs.test.ts"],
       "minTests": 76
+    },
+    {
+      "name": "log redaction and error logging through the real logger (ADR 0005 rule 3, notes N29 and N162)",
+      "workspace": "packages/core",
+      "files": ["test/redact.test.ts", "test/logger.test.ts", "test/errors.test.ts"],
+      "minTests": 101
     }
   ]
 }

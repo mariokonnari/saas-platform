@@ -25,6 +25,7 @@ describe("every workspace is covered by the root test script", () => {
       "apps/ops",
       "apps/web",
       "apps/worker",
+      "packages/core",
       "packages/db",
       "packages/shared",
       "tools",

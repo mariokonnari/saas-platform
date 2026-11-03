@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { REDACTED, redactSensitive, withoutQuery } from "./logger.js";
+import { REDACTED, redactSensitive, withoutQuery } from "../src/logging/redact.js";
 
 describe("ADR 0007: withoutQuery", () => {
   it.each([
@@ -31,17 +31,45 @@ describe("ADR 0007: redactSensitive", () => {
     "Cookie",
     "set-cookie",
     "Set-Cookie",
+    // The parts of an email and the SMTP settings (jobs-and-email sub-step 4): an address is personal data, a link carries
+    // a token, and the SMTP credentials are secrets.
+    "to",
+    "cc",
+    "bcc",
+    "email",
+    "userEmail",
+    "html",
+    "text",
+    "body",
+    "subject",
+    "link",
+    "resetLink",
+    "url",
+    "callbackUrl",
+    "SMTP_USER",
+    "SMTP_PASSWORD",
+    "smtp_host",
+    "smtpUser",
   ])("redacts the key %s", (key) => {
     expect(redactSensitive({ [key]: "value" })).toEqual({ [key]: REDACTED });
   });
 
-  it.each(["username", "status", "x-request-id", "cookies_enabled_count_of_users", "authorized"])(
-    "leaves the key %s alone",
-    (key) => {
-      // "cookies_enabled_count_of_users" and "authorized" contain a header name but are not one.
-      expect(redactSensitive({ [key]: "value" })).toEqual({ [key]: "value" });
-    },
-  );
+  it.each([
+    "username",
+    "status",
+    "x-request-id",
+    "cookies_enabled_count_of_users",
+    "authorized",
+    // A word that only CONTAINS one of the short words is not that word.
+    "total",
+    "context",
+    "textureId",
+    "location",
+    "stomach",
+  ])("leaves the key %s alone", (key) => {
+    // "cookies_enabled_count_of_users" and "authorized" contain a header name but are not one.
+    expect(redactSensitive({ [key]: "value" })).toEqual({ [key]: "value" });
+  });
 
   it("does not change its input", () => {
     const input = { password: "pw", nested: { token: "t", keep: 1 } };

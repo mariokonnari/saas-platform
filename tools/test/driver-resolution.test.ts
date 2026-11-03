@@ -25,6 +25,7 @@ describe("assumption 18: only packages/db can resolve the driver and the ORM", (
       "apps/ops",
       "apps/web",
       "apps/worker",
+      "packages/core",
       "packages/db",
       "packages/shared",
       "tools",

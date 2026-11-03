@@ -45,6 +45,17 @@ import relativeWorkspace from "./eslint-rules/relative-workspace.js";
 // - `boundary:db-ops`: `@saas/db/ops` (migrate, bootstrap, the pg-boss schema) is for apps/ops only. Every other
 //   profile bans it, and apps/web bans all of @saas/db.
 // - `boundary:pgboss`: `pg-boss` is imported only inside packages/db (ADR 0005 amendment of 2026-11-02, note N145).
+// - `boundary:core-isolation` and `boundary:core-users` (ADR 0007 amendment of 2026-11-02, note N145): packages/core is
+//   server-side infrastructure only, so it imports nothing from packages/db or from an app; and only the server apps may
+//   import it (not apps/web, packages/shared, packages/db or tools).
+// - `server:static-log-messages`: in apps/api, apps/worker and packages/core a log call (trace, debug, info, warn, error,
+//   fatal) whose message is a template literal with expressions or a concatenation is an error: the variable parts go in
+//   the fields object, where redaction sees them by key name (notes N29 and N162). What it cannot see: a message built
+//   elsewhere and passed as a variable, a conditional or a function call that returns one, and the messages a library
+//   writes itself (Fastify's, pino's).
+// - `server:no-console`: no `console.log` and its relatives in apps/api, apps/worker and packages/core (the logger is the
+//   one way to write a line). `console.error` stays legal for the one case where no logger exists yet: the environment
+//   failure in main.ts, before the level is known.
 //   It closed exceptions-register row #18 (`createJobs` returned a PgBoss, whose `getDb().executeSql` runs raw SQL):
 //   the facade is the only way an app reaches the queue, and a surface test fails if a pg-boss type is exported.
 // - Inside packages/db/src: `boundary:raw-sql` (`sql` from drizzle-orm, `new SQL()`), `boundary:connection`
@@ -127,6 +138,54 @@ const PGBOSS = {
   message:
     "Only packages/db may import pg-boss (ADR 0005 amendment of 2026-11-02, note N145). Its PgBoss object can run raw SQL (getDb().executeSql), so an app uses the facade: scope.jobs.enqueue and createJobWorker from @saas/db.",
   regex: `^pg-boss(?:${SEP}|$)` + `|(?:^|${SEP})node_modules${SEP}pg-boss(?:${SEP}|$)`,
+};
+
+/** @type {Boundary} */
+const CORE_ISOLATION = {
+  tag: "boundary:core-isolation",
+  message:
+    "packages/core is server-side infrastructure only (logging, shutdown, mail) and imports nothing from packages/db or from an app (ADR 0007 amendment of 2026-11-02, note N145). Domain logic does not belong in it.",
+  regex:
+    `^@saas${SEP}(?:db|api|worker|ops|web)(?:${SEP}|$)` +
+    `|(?:^|${SEP})node_modules${SEP}@saas${SEP}(?:db|api|worker|ops|web)(?:${SEP}|$)`,
+};
+
+/** @type {Boundary} */
+const CORE_USERS = {
+  tag: "boundary:core-users",
+  message:
+    "@saas/core is for the server apps (apps/api, apps/worker, apps/ops) only (ADR 0007 amendment of 2026-11-02, note N145). The browser app, packages/shared, packages/db and tools do not import it: it would bring server code into the browser bundle or make the persistence layer depend on logging.",
+  regex: `^@saas${SEP}core(?:${SEP}|$)|(?:^|${SEP})node_modules${SEP}@saas${SEP}core(?:${SEP}|$)`,
+};
+
+const CONSOLE_METHODS = "^(?:log|info|debug|warn|trace|dir|table)$";
+
+/** @type {Boundary} */
+const NO_CONSOLE = {
+  tag: "server:no-console",
+  message:
+    "No console.log (or info, debug, warn, trace, dir, table) in server code: write a line with the logger from @saas/core, which redacts. console.error is allowed only for the environment failure in main.ts, before a logger exists.",
+  selectors: [
+    `MemberExpression[computed=false][object.name='console'][property.name=/${CONSOLE_METHODS}/]`,
+    `MemberExpression[computed=true][object.name='console'][property.value=/${CONSOLE_METHODS}/]`,
+  ],
+};
+
+const LOG_LEVELS = "^(?:trace|debug|info|warn|error|fatal)$";
+const LOG_CALL = `CallExpression[callee.type='MemberExpression'][callee.computed=false][callee.property.name=/${LOG_LEVELS}/]`;
+const LOG_CALL_COMPUTED = `CallExpression[callee.type='MemberExpression'][callee.computed=true][callee.property.value=/${LOG_LEVELS}/]`;
+
+/** @type {Boundary} */
+const STATIC_LOG_MESSAGES = {
+  tag: "server:static-log-messages",
+  message:
+    'A log message is a fixed string. Put the variable parts in the fields object, where redaction can see them by key name: log.info({ userId }, "email sent"), not log.info(`email sent to ${id}`) and not "email sent to " + id. A value inside a message string is written as it is (notes N29 and N162).',
+  selectors: [
+    `${LOG_CALL} > TemplateLiteral[expressions.length>0]`,
+    `${LOG_CALL} > BinaryExpression[operator='+']`,
+    `${LOG_CALL_COMPUTED} > TemplateLiteral[expressions.length>0]`,
+    `${LOG_CALL_COMPUTED} > BinaryExpression[operator='+']`,
+  ],
 };
 
 /** @type {Boundary} */
@@ -229,7 +288,7 @@ const TEST_FILES = ["**/*.test.{ts,tsx}", "**/test/**/*.{ts,tsx}"];
 
 // What packages/db/src may not do (note N71). The tests under packages/db are outside this list on
 // purpose: they are not reachable through the package's `exports`.
-const SRC_BOUNDARIES = [OPS, TOOLS, RAW_SQL, DB_CONNECTION, RAW_CALL];
+const SRC_BOUNDARIES = [OPS, TOOLS, CORE_USERS, RAW_SQL, DB_CONNECTION, RAW_CALL];
 
 // What packages/db/test/leak may not do (decision D6, note N120): the same three forms as the source, with a
 // message that says where the SQL goes instead. `.query()` is banned with `sql` and `pg` because a client that a
@@ -237,6 +296,7 @@ const SRC_BOUNDARIES = [OPS, TOOLS, RAW_SQL, DB_CONNECTION, RAW_CALL];
 const LEAK_BOUNDARIES = [
   OPS,
   TOOLS,
+  CORE_USERS,
   {
     ...RAW_SQL,
     message:
@@ -259,10 +319,14 @@ const LEAK_BOUNDARIES = [
  * profile replaces the earlier ones for its files, so it lists every boundary that applies to them.
  */
 const PROFILES = [
-  { name: "default", scopes: null, boundaries: [DRIVER, OPS, TOOLS, DB_DEEP, DB_OPS, PGBOSS] },
+  {
+    name: "default",
+    scopes: null,
+    boundaries: [DRIVER, OPS, TOOLS, DB_DEEP, DB_OPS, PGBOSS, CORE_USERS],
+  },
   // packages/db is the only place that may import the driver and the ORM, and may reach itself by
   // any path, so it has no DB_DEEP.
-  { name: "packages-db", scopes: ["packages/db"], boundaries: [OPS, TOOLS] },
+  { name: "packages-db", scopes: ["packages/db"], boundaries: [OPS, TOOLS, CORE_USERS] },
   // Inside packages/db the production source is stricter than the tests.
   { name: "packages-db-src", scopes: ["packages/db/src"], boundaries: SRC_BOUNDARIES },
   // The cross-tenant leak suite writes no SQL and opens no connection (decision D6, note N120): it attacks through
@@ -270,12 +334,22 @@ const PROFILES = [
   // outside this profile. The three tags are the in-package ones, so tools/test/lint-leak-profile.test.ts reads them.
   { name: "packages-db-leak", scopes: ["packages/db/test/leak"], boundaries: LEAK_BOUNDARIES },
   // apps/web may not import @saas/db at all, and that pattern already covers every deep form.
-  { name: "apps-web", scopes: ["apps/web"], boundaries: [DRIVER, OPS, TOOLS, WEB_DB, PGBOSS] },
+  {
+    name: "apps-web",
+    scopes: ["apps/web"],
+    boundaries: [DRIVER, OPS, TOOLS, WEB_DB, PGBOSS, CORE_USERS],
+  },
   // The API and the worker import the app entry of @saas/db and nothing of its ops entry.
   {
     name: "apps-services",
     scopes: ["apps/api", "apps/worker"],
-    boundaries: [DRIVER, OPS, TOOLS, DB_DEEP, DB_OPS, PGBOSS],
+    boundaries: [DRIVER, OPS, TOOLS, DB_DEEP, DB_OPS, PGBOSS, NO_CONSOLE, STATIC_LOG_MESSAGES],
+  },
+  // packages/core: infrastructure only. It may import neither the data layer nor an app, and it writes no console line.
+  {
+    name: "packages-core",
+    scopes: ["packages/core"],
+    boundaries: [DRIVER, OPS, TOOLS, PGBOSS, CORE_ISOLATION, NO_CONSOLE, STATIC_LOG_MESSAGES],
   },
   // apps/ops is the one place that may import @saas/db/ops.
   { name: "apps-ops", scopes: ["apps/ops"], boundaries: [DRIVER, OPS, TOOLS, DB_DEEP, PGBOSS] },
