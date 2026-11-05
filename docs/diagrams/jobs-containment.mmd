@@ -5,9 +5,9 @@ flowchart LR
     shared["packages/shared<br/>JOB_QUEUES: names, scope, strict Zod payload, policy"]
     subgraph db["packages/db (the only place that imports pg-boss, pg and drizzle-orm)"]
         direction TB
-        appEntry["@saas/db (app entry, 14 names)<br/>createDatabase, withOrganization, withUnscoped,<br/>verifyMembership and the types"]
-        opsEntry["@saas/db/ops (ops entry, 14 names)<br/>migrateDatabase, runMigrations, bootstrapRoles,<br/>installJobsSchema, ROLE_NAMES and the types"]
-        boss["pg-boss, behind the facade<br/>(createJobs and the spike's enqueue are in neither entry)"]
+        appEntry["@saas/db (app entry, 27 names)<br/>createDatabase, withOrganization, withUnscoped,<br/>verifyMembership and the types"]
+        opsEntry["@saas/db/ops (ops entry, 16 names)<br/>migrateDatabase, runMigrations, bootstrapRoles,<br/>ensureQueues, ROLE_NAMES and the types"]
+        boss["pg-boss, behind the facade<br/>(createJobs, deleted in sub-step 5c, and the spike's enqueue were in neither entry)"]
     end
     api["apps/api"] -->|"allowed"| appEntry
     worker["apps/worker"] -->|"allowed"| appEntry

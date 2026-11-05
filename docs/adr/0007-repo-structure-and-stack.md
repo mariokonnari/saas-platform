@@ -350,3 +350,9 @@ This ADR defines no data model, so it has no ER diagram.
 - **Evidence:** `packages/db/test/jobs-queues.test.ts` ("what the RUNTIME role can and cannot do with the queues") and note N158 of the project brief.
 - **Caused by:** a probe in sub-step 3 that disproved the sentence "the runtime role cannot create queues" (note N159).
 - **The original text above is unchanged.**
+
+### 2026-11-03: the spike test that this ADR cites as evidence is retired (jobs-and-email step, sub-step 5c)
+
+- **What changed:** the **Evidence** line of the pg-boss pinning amendment cites `packages/db/test/pgboss-spike.test.ts` (checklist S1 to S7). That file is deleted. Where each of its assertions went (or that it was given up on purpose) is the map in note N176 and the evidence relocation table of the project brief; `capabilities.test.ts` was deleted earlier (note N132). `createJobs` and `installJobsSchema` are deleted with it, and the allowlist of the ops entry has 16 names instead of 17. The `signals` job of the CI workflow now has the same PostgreSQL service as the other jobs and runs `ops bootstrap` and `ops migrate` before the check (note N177).
+- **Caused by:** the owner's instruction for sub-step 5c, and the landing row "`createJobs` and the spike's `enqueue` helper stay as internals".
+- **The original text above is unchanged.**

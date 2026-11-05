@@ -9,7 +9,7 @@ export { bootstrapRoles, BootstrapError } from "./roles/bootstrap.js";
 export type { BootstrapOptions, BootstrapResult } from "./roles/bootstrap.js";
 export { ROLE_NAMES } from "./roles/names.js";
 export type { RoleKind } from "./roles/names.js";
-export { installJobsSchema, JOBS_SCHEMA } from "./jobs/install.js";
+export { JOBS_SCHEMA } from "./jobs/install.js";
 export type { InstallJobsOptions } from "./jobs/install.js";
 export { ensureQueues } from "./jobs/queues.js";
 export type { EnsureQueuesOptions, EnsureQueuesResult } from "./jobs/queues.js";

@@ -253,10 +253,17 @@ describe("the real public entries of @saas/db", () => {
     expect(results.get(entry)).toEqual([]);
   });
 
-  it("no longer exports createJobs, the spike's enqueue helper or any pg-boss type, from either entry", () => {
+  it("no longer exports createJobs, installJobsSchema, the spike's enqueue helper or any pg-boss type, from either entry", () => {
     for (const entry of [realEntry, opsEntry]) {
       const exported = exportNames.get(entry)!;
-      for (const gone of ["createJobs", "JobsOptions", "enqueue", "EnqueueOptions", "PgBoss"]) {
+      for (const gone of [
+        "createJobs",
+        "JobsOptions",
+        "installJobsSchema",
+        "enqueue",
+        "EnqueueOptions",
+        "PgBoss",
+      ]) {
         expect(exported, `${gone} in ${entry}`).not.toContain(gone);
       }
     }
@@ -360,7 +367,7 @@ describe("the frozen allowlists of export names (note N73), one for each entry",
   });
 
   it("the ops list has the commands of apps/ops, and the two lists share no name", () => {
-    for (const name of ["bootstrapRoles", "migrateDatabase", "installJobsSchema", "ROLE_NAMES"]) {
+    for (const name of ["bootstrapRoles", "migrateDatabase", "ensureQueues", "ROLE_NAMES"]) {
       expect(allowedOps, name).toContain(name);
     }
     expect(allowed.filter((name) => allowedOps.includes(name))).toEqual([]);

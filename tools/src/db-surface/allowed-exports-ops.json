@@ -13,7 +13,6 @@
   "RoleKind",
   "bootstrapRoles",
   "ensureQueues",
-  "installJobsSchema",
   "migrateDatabase",
   "runMigrations"
 ]

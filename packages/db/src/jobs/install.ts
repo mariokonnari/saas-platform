@@ -1,5 +1,5 @@
 import pg from "pg";
-import { getConstructionPlans, PgBoss } from "pg-boss";
+import { PgBoss } from "pg-boss";
 
 /** The PostgreSQL schema pg-boss installs its tables and functions into (its default). */
 export const JOBS_SCHEMA = "pgboss";
@@ -8,37 +8,6 @@ export interface InstallJobsOptions {
   /** A connection string for a role that may create schemas and tables (the migration role). */
   connectionString: string;
   schema?: string;
-}
-
-/** What the call did: it created the schema, or found one and left it alone. */
-export type InstallJobsResult = "installed" | "already installed";
-
-/**
- * Creates pg-boss's own schema: the separate pipeline step of ADR 0007, outside the Drizzle migration
- * history and run under the migration role. It runs pg-boss's published construction SQL, which takes its
- * own advisory lock and its own transaction. That SQL is NOT safe to repeat (a second run fails with
- * "type job_state already exists", shown in the spike's tests), so this checks for an installed schema
- * first and leaves it alone. It never upgrades one: moving an installed schema to a newer pg-boss is
- * `migrateJobsSchema`, which the migrate command of step c2 uses (this function stays for the spike's tests).
- * The runtime path never calls this: it starts pg-boss with migrating switched off (see createJobs).
- */
-export async function installJobsSchema({
-  connectionString,
-  schema = JOBS_SCHEMA,
-}: InstallJobsOptions): Promise<InstallJobsResult> {
-  const client = new pg.Client({ connectionString });
-  await client.connect();
-  try {
-    const found = await client.query<{ present: boolean }>(
-      "SELECT to_regclass(format('%I.version', $1::text)) IS NOT NULL AS present",
-      [schema],
-    );
-    if (found.rows[0]!.present) return "already installed";
-    await client.query(getConstructionPlans(schema));
-    return "installed";
-  } finally {
-    await client.end();
-  }
 }
 
 /** The version number of the pg-boss schema that is installed, or null when none is. */
@@ -71,10 +40,11 @@ export interface MigrateJobsResult {
 
 /**
  * Installs the pg-boss schema, or upgrades an older one, the way pg-boss itself does it: by starting an
- * instance with migrating switched ON (the opposite of `createJobs`), with its maintenance pass and its
- * scheduler off, and stopping it again. pg-boss takes its own advisory lock for this, so two migrate
+ * instance with migrating switched ON (the opposite of the runtime path, which switches it off), with its
+ * maintenance pass and its scheduler off, and stopping it again. pg-boss takes its own advisory lock for this, so two migrate
  * commands started together cannot race, and a schema that is already current is left alone, so the
- * command is safe to repeat (which the raw construction SQL of `installJobsSchema` is not).
+ * command is safe to repeat (pg-boss's raw construction SQL is not: a second run fails with "type job_state already
+ * exists", shown once in the retired spike test, note N176).
  * Run it only under the migration role: the runtime role has no right to create anything (note N63).
  */
 export async function migrateJobsSchema({

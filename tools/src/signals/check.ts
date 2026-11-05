@@ -28,6 +28,33 @@ export function platformProblem(platform: NodeJS.Platform): string | undefined {
   ].join("\n");
 }
 
+/** The compiled processes that get a real signal, and what in their output means "up". */
+export const SIGNAL_CASES = [
+  { name: "api", entry: "apps/api/dist/src/main.js", ready: "Server listening" },
+  { name: "worker", entry: "apps/worker/dist/src/main.js", ready: "worker started" },
+] as const;
+
+/** The signals sent to each of them, one run per signal. */
+export const SIGNALS_SENT = ["SIGTERM", "SIGINT"] as const;
+
+/**
+ * Every case the check must run, by label: a real signal to each process, the worker's startup failure and an
+ * invalid configuration for each. `main.ts` records the label of every case it ran and fails when one of these is
+ * missing, so a case that is dropped from the loop is a red check and not a shorter green one (sub-step 5c).
+ */
+export function expectedCaseLabels(): string[] {
+  return [
+    ...SIGNALS_SENT.flatMap((signal) => SIGNAL_CASES.map((c) => `${c.name} ${signal}`)),
+    "worker startup failure",
+    ...SIGNAL_CASES.map((c) => `${c.name} invalid configuration`),
+  ];
+}
+
+/** The expected labels that were not run. */
+export function missingCases(ran: readonly string[]): string[] {
+  return expectedCaseLabels().filter((label) => !ran.includes(label));
+}
+
 /** What happened to one child process. */
 export interface Outcome {
   /** Exit code, or null if a signal ended the process. */
@@ -44,7 +71,11 @@ export interface Outcome {
  * The problems with a run in which a real signal was sent to a running process. An empty list means
  * the process exited by itself, with code 0, after logging that it shut down through its handler.
  */
-export function judgeSignalRun(outcome: Outcome, sent: string): string[] {
+export function judgeSignalRun(
+  outcome: Outcome,
+  sent: string,
+  secrets: readonly string[] = [],
+): string[] {
   const problems: string[] = [];
   if (outcome.timedOut === "ready") problems.push("did not become ready in time");
   if (outcome.timedOut === "exit") problems.push(`did not exit in time after ${sent}`);
@@ -58,6 +89,9 @@ export function judgeSignalRun(outcome: Outcome, sent: string): string[] {
     if (!outcome.output.includes('"shutdown complete"'))
       problems.push('did not log "shutdown complete"');
   }
+  // No output of a running process may hold a credential, whatever the run did (the worker's database password).
+  if (secrets.some((secret) => secret !== "" && outcome.output.includes(secret)))
+    problems.push("printed a credential");
   return problems;
 }
 
@@ -79,7 +113,8 @@ export function judgeConfigRun(outcome: Outcome, variable: string, secretValue: 
 /**
  * The problems with a run whose configuration is valid but whose database cannot be reached (jobs-and-email sub-step 5a):
  * the worker's job runtime fails to start, logs that it did, exits with 69 and never prints the connection string's
- * password. The SIGTERM and SIGINT paths of the worker need a reachable database and are not part of this check (note N166).
+ * password. The worker's SIGTERM and SIGINT paths need a reachable, migrated database and run against the CI service
+ * (sub-step 5c; they were out of this check from 5a, note N166, until then).
  */
 export function judgeStartupFailureRun(outcome: Outcome, secretValue: string): string[] {
   const problems: string[] = [];

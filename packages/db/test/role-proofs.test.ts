@@ -1,7 +1,6 @@
 import pg from "pg";
-import { getRollbackPlans } from "pg-boss";
+import { getRollbackPlans, PgBoss } from "pg-boss";
 import { afterAll, describe, expect, inject, it } from "vitest";
-import { createJobs } from "../src/jobs/runtime.js";
 import { ROLE_NAMES } from "../src/roles/names.js";
 import { PERMISSION_DENIED, refused } from "./support/failure.js";
 import {
@@ -14,6 +13,7 @@ import {
 import { trackClones, type CloneDatabase, type Role } from "./support/harness.js";
 import { realJournalLength } from "./support/kit.js";
 import { roleUrlsFor, runOps } from "./support/ops-cli.js";
+import { createRuntimeBoss } from "./support/runtime-boss.js";
 
 // The proofs of the three real roles (step c2, sub-step 3; ADR 0007 and ADR 0008 rules 6 and 7), on clones of
 // the migrated template, with the roles `ops bootstrap` made and the grants `ops migrate` set:
@@ -384,11 +384,9 @@ describe("4. assumption 17, with the real roles: the upgrade path", SLOW, () => 
     });
 
     // The runtime path (migrate: false) refuses to start on the older schema and changes nothing.
-    const boss = createJobs({
+    const boss = createRuntimeBoss({
       connectionString: clone.url.runtime,
       max: 2,
-      supervise: false,
-      schedule: false,
       onError: () => undefined,
     });
     const failure = await refused(() => boss.start()).finally(() =>
@@ -411,11 +409,9 @@ describe("4. assumption 17, with the real roles: the upgrade path", SLOW, () => 
     expect(result.stdout).toContain(`upgraded from version ${current - 1} to ${current}`);
 
     // And now the runtime path starts, and every grant is the manifest's.
-    const again = createJobs({
+    const again = createRuntimeBoss({
       connectionString: clone.url.runtime,
       max: 2,
-      supervise: false,
-      schedule: false,
       onError: () => undefined,
     });
     try {
@@ -429,6 +425,79 @@ describe("4. assumption 17, with the real roles: the upgrade path", SLOW, () => 
       isClean(diff),
       `after the upgrade the grants differ from the manifest:\n${describeDiff(diff)}`,
     ).toBe(true);
+  });
+
+  it("left on pg-boss's own defaults (migrating on), the runtime role still cannot upgrade an older schema (42501) and nothing changes: a second guard behind `migrate: false`", async () => {
+    const clone = await clones.create();
+    const before = await as(clone, "migration", async (owner) => {
+      const { version } = (await owner.query("SELECT version FROM pgboss.version")).rows[0];
+      // One version back with pg-boss's own rollback plan, so the upgrade control below is a real upgrade.
+      await owner.query(getRollbackPlans("pgboss", Number(version)));
+      return Number((await owner.query("SELECT version FROM pgboss.version")).rows[0].version);
+    });
+    const give = clones.reserve(10, "a pg-boss instance on its default pool size");
+    const boss = new PgBoss({
+      connectionString: clone.url.runtime,
+      supervise: false,
+      schedule: false,
+    });
+    boss.on("error", () => undefined);
+    try {
+      const failure = await refused(() => boss.start()); // defaults: migrate and createSchema on
+      expect(failure.code).toBe(PERMISSION_DENIED);
+    } finally {
+      await boss.stop({ graceful: false, close: true }).catch(() => undefined);
+      give();
+    }
+    const after = await as(clone, "runtime", async (c) =>
+      Number((await c.query("SELECT version FROM pgboss.version")).rows[0].version),
+    );
+    expect(after).toBe(before); // nothing was upgraded
+    // CONTROL: the migration role, the same instance on the same defaults, does upgrade it (this is what `ops migrate` does),
+    // so the refusal above is the role's and not a pg-boss that cannot upgrade at all.
+    const give2 = clones.reserve(10, "a pg-boss instance on its default pool size");
+    const owner = new PgBoss({
+      connectionString: clone.url.migration,
+      supervise: false,
+      schedule: false,
+    });
+    owner.on("error", () => undefined);
+    try {
+      await owner.start();
+    } finally {
+      await owner.stop({ graceful: false, close: true }).catch(() => undefined);
+      give2();
+    }
+    const upgraded = await as(clone, "migration", async (c) =>
+      Number((await c.query("SELECT version FROM pgboss.version")).rows[0].version),
+    );
+    expect(upgraded).toBe(before + 1);
+  });
+
+  it("with no privilege on the schema (the erasure role), the runtime-path start() is refused (42501), and the runtime role's start() works (control)", async () => {
+    const clone = await clones.create();
+    const give = clones.reserve(4, "two pg-boss instances");
+    const erased = createRuntimeBoss({
+      connectionString: clone.url.erasure,
+      max: 2,
+      onError: () => undefined,
+    });
+    const allowed = createRuntimeBoss({
+      connectionString: clone.url.runtime,
+      max: 2,
+      onError: () => undefined,
+    });
+    try {
+      const failure = await refused(() => erased.start());
+      expect(failure.code).toBe(PERMISSION_DENIED);
+      expect(failure.message).toContain("permission denied for schema pgboss");
+      await allowed.start();
+      expect(await allowed.schemaVersion()).toEqual(expect.any(Number));
+    } finally {
+      await erased.stop({ graceful: false, close: true }).catch(() => undefined);
+      await allowed.stop({ graceful: false, close: true }).catch(() => undefined);
+      give();
+    }
   });
 
   it("the one-version rollback creates and drops no table, so the re-grant is shown with a table a newer pg-boss might add", async () => {

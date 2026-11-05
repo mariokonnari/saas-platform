@@ -11,7 +11,6 @@ import {
   type JobHandlers,
   type JobWorker,
 } from "../src/index.js";
-import { createJobs } from "../src/jobs/runtime.js";
 import { ensureQueuesFor } from "../src/jobs/queues.js";
 import {
   createJobWorkerFor,
@@ -20,6 +19,7 @@ import {
   poolSizeFor,
 } from "../src/jobs/worker.js";
 import { trackClones, type CloneDatabase } from "./support/harness.js";
+import { createRuntimeBoss } from "./support/runtime-boss.js";
 import { TEST_JOB_QUEUES } from "./support/job-registry.js";
 import { gate, handlersFor, recordingLog, waitFor } from "./support/worker-kit.js";
 import {
@@ -279,11 +279,9 @@ describe("failures: a plain error is retried (control), an invalid payload and a
       const sentinel = randomBytes(12).toString("hex");
       const correlationId = randomUUID();
       const giveRaw = clones.reserve(1, "a raw pg-boss sender");
-      const raw = createJobs({
+      const raw = createRuntimeBoss({
         connectionString: clone.url.runtime,
         max: 1,
-        supervise: false,
-        schedule: false,
         onError: () => undefined,
       });
       try {

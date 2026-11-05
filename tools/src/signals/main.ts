@@ -8,7 +8,10 @@ import {
   judgeConfigRun,
   judgeSignalRun,
   judgeStartupFailureRun,
+  missingCases,
   platformProblem,
+  SIGNAL_CASES,
+  SIGNALS_SENT,
   type Outcome,
 } from "./check.js";
 
@@ -16,12 +19,17 @@ import {
 // and expects each to exit by itself with code 0 through its shutdown handler, within a timeout. It
 // also starts each with an invalid configuration and expects exit code 78 without the value printed.
 //
+// The worker connects to its database at startup (pg-boss start()), so its signal cases need a migrated database:
+// RUNTIME_DATABASE_URL must name one (in CI, the postgres service after `ops bootstrap` and `ops migrate`; sub-step 5c).
+// Without it the worker cases FAIL, and so does the check: a missing database is never a skipped case. The API case does
+// not connect to anything and the worker's startup-failure case uses an address nothing listens on.
+//
 // Usage: pnpm signals      (builds first; needs Linux, see platformProblem)
 //        node tools/dist/src/signals/main.js [--root <dir>]
 
 const READY_TIMEOUT_MS = 20_000;
 const EXIT_TIMEOUT_MS = 10_000;
-const FAKE_DATABASE_URL = "postgres://signals:fake-not-a-secret@127.0.0.1:5432/fake";
+const UNREACHABLE_PASSWORD = "fake-not-a-secret";
 const INVALID_SECRET = "hunter2-SIGNALS-LEAK";
 
 const rootArgument = process.argv.indexOf("--root");
@@ -38,6 +46,15 @@ function freePort(): Promise<number> {
       server.close(() => resolve(port));
     });
   });
+}
+
+/** The password of a connection string, decoded; empty when it has none or is not a URL. */
+function passwordOf(url: string): string {
+  try {
+    return decodeURIComponent(new URL(url).password);
+  } catch {
+    return "";
+  }
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -72,8 +89,12 @@ async function run(
   let output = "";
   child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString()));
   child.stderr.on("data", (chunk: Buffer) => (output += chunk.toString()));
+  let gone = false;
   const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
-    child.once("exit", (code, signal) => resolve({ code, signal }));
+    child.once("exit", (code, signal) => {
+      gone = true;
+      resolve({ code, signal });
+    });
   });
 
   let timedOut: Outcome["timedOut"];
@@ -82,11 +103,13 @@ async function run(
 
   if (options.ready !== undefined) {
     const ready = options.ready;
-    if (await waitUntil(() => output.includes(ready), READY_TIMEOUT_MS)) {
+    // A process that exits before it is ready is not waited for: its exit code and its output are the verdict.
+    await waitUntil(() => output.includes(ready) || gone, READY_TIMEOUT_MS);
+    if (output.includes(ready) && !gone) {
       extra = (await options.whenReady?.()) ?? [];
       signalledAt = Date.now();
       child.kill(options.signal ?? "SIGTERM");
-    } else {
+    } else if (!gone) {
       timedOut = "ready";
       child.kill("SIGKILL");
     }
@@ -119,7 +142,9 @@ async function main(): Promise<number> {
 
   const path_ = process.env["PATH"] ?? "";
   const failures: string[] = [];
+  const ran: string[] = [];
   const record = (label: string, problems: string[], detail: string, output: string) => {
+    ran.push(label);
     if (problems.length === 0) {
       console.log(`ok   ${label}: ${detail}`);
       return;
@@ -135,74 +160,117 @@ async function main(): Promise<number> {
     failures.push(label);
   };
 
-  for (const signal of ["SIGTERM", "SIGINT"] as const) {
-    // The API: wait until it listens, ask it for /health, then signal it.
-    const port = await freePort();
-    const api = await run({
-      entry: "apps/api/dist/src/main.js",
-      env: {
-        PATH: path_,
-        RUNTIME_DATABASE_URL: FAKE_DATABASE_URL,
-        LOG_LEVEL: "info",
-        API_HOST: "127.0.0.1",
-        API_PORT: String(port),
-        SHUTDOWN_TIMEOUT_MS: "5000",
-      },
-      ready: "Server listening",
-      signal,
-      whenReady: async () => {
-        try {
-          const response = await fetch(`http://127.0.0.1:${port}/health`);
-          const body = (await response.json()) as unknown;
-          return response.status === 200 && JSON.stringify(body) === '{"status":"ok"}'
-            ? []
-            : [`GET /health answered ${response.status} ${JSON.stringify(body)}`];
-        } catch (error) {
-          return [`GET /health failed: ${String(error)}`];
-        }
-      },
-    });
-    record(
-      `api ${signal}`,
-      [...judgeSignalRun(api.outcome, signal), ...api.extra],
-      `served /health, exited 0 after ${api.ms} ms`,
-      api.outcome.output,
-    );
+  // An address nothing listens on, even in CI where a postgres service holds 5432: the connection is refused.
+  const unreachableUrl = `postgres://signals:${UNREACHABLE_PASSWORD}@127.0.0.1:${await freePort()}/fake`;
+  const runtimeUrl = process.env["RUNTIME_DATABASE_URL"];
+  const runtimePassword = runtimeUrl === undefined ? "" : passwordOf(runtimeUrl);
+
+  for (const signal of SIGNALS_SENT) {
+    for (const target of SIGNAL_CASES) {
+      const label = `${target.name} ${signal}`;
+      if (target.name === "api") {
+        // The API: wait until it listens, ask it for /health, then signal it.
+        const port = await freePort();
+        const api = await run({
+          entry: target.entry,
+          env: {
+            PATH: path_,
+            RUNTIME_DATABASE_URL: unreachableUrl,
+            LOG_LEVEL: "info",
+            API_HOST: "127.0.0.1",
+            API_PORT: String(port),
+            SHUTDOWN_TIMEOUT_MS: "5000",
+          },
+          ready: target.ready,
+          signal,
+          whenReady: async () => {
+            try {
+              const response = await fetch(`http://127.0.0.1:${port}/health`);
+              const body = (await response.json()) as unknown;
+              return response.status === 200 && JSON.stringify(body) === '{"status":"ok"}'
+                ? []
+                : [`GET /health answered ${response.status} ${JSON.stringify(body)}`];
+            } catch (error) {
+              return [`GET /health failed: ${String(error)}`];
+            }
+          },
+        });
+        record(
+          label,
+          [...judgeSignalRun(api.outcome, signal, [UNREACHABLE_PASSWORD]), ...api.extra],
+          `served /health, exited 0 after ${api.ms} ms`,
+          api.outcome.output,
+        );
+        continue;
+      }
+      // The worker: it must start against the migrated database, then stop through its handler when signalled.
+      if (runtimeUrl === undefined) {
+        record(
+          label,
+          [
+            "RUNTIME_DATABASE_URL is not set: the worker needs a migrated database (ops bootstrap, ops migrate)",
+          ],
+          "",
+          "",
+        );
+        continue;
+      }
+      const worker = await run({
+        entry: target.entry,
+        env: {
+          PATH: path_,
+          RUNTIME_DATABASE_URL: runtimeUrl,
+          LOG_LEVEL: "info",
+          SHUTDOWN_TIMEOUT_MS: "5000",
+        },
+        ready: target.ready,
+        signal,
+      });
+      record(
+        label,
+        judgeSignalRun(worker.outcome, signal, [runtimePassword]),
+        `started on the database, exited 0 after ${worker.ms} ms`,
+        worker.outcome.output,
+      );
+    }
   }
 
-  // The worker's job runtime connects to its database at startup, so a signal test of the worker needs a reachable database
-  // with the job schema (note N166). With none, the worker must say so, exit 69 (unavailable, restartable) and print no password.
+  // With no reachable database the worker must say so, exit 69 (unavailable, restartable) and print no password.
   const unreachable = await run({
     entry: "apps/worker/dist/src/main.js",
     env: {
       PATH: path_,
-      RUNTIME_DATABASE_URL: FAKE_DATABASE_URL,
+      RUNTIME_DATABASE_URL: unreachableUrl,
       LOG_LEVEL: "info",
       SHUTDOWN_TIMEOUT_MS: "5000",
     },
   });
   record(
     "worker startup failure",
-    judgeStartupFailureRun(unreachable.outcome, "fake-not-a-secret"),
+    judgeStartupFailureRun(unreachable.outcome, UNREACHABLE_PASSWORD),
     "database unreachable: logged the failure, exit 69, did not print the password",
     unreachable.outcome.output,
   );
 
   // An invalid configuration must stop the process with 78, naming the variable and not the value.
-  for (const [name, entry] of [
-    ["api", "apps/api/dist/src/main.js"],
-    ["worker", "apps/worker/dist/src/main.js"],
-  ] as const) {
+  for (const target of SIGNAL_CASES) {
     const result = await run({
-      entry,
+      entry: target.entry,
       env: { PATH: path_, RUNTIME_DATABASE_URL: `mysql://user:${INVALID_SECRET}@host/db` },
     });
     record(
-      `${name} invalid configuration`,
+      `${target.name} invalid configuration`,
       judgeConfigRun(result.outcome, "RUNTIME_DATABASE_URL", INVALID_SECRET),
       "exit 78, names RUNTIME_DATABASE_URL, did not print the value",
       result.outcome.output,
     );
+  }
+
+  // A case that was never run is a failure, not a shorter green list.
+  const missing = missingCases(ran);
+  for (const label of missing) {
+    console.log(`FAIL ${label}: the case was not run`);
+    failures.push(label);
   }
 
   console.log(

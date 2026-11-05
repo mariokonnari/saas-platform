@@ -395,3 +395,10 @@ sequenceDiagram
 - **What changed:** `createJobWorker`'s `start()` now checks, before any `boss.work`, that every queue of the registry and its dead-letter queue exist, and fails with `code: "QUEUE_MISSING"` if not (pg-boss raises no error for `work()` on a missing queue, shown by an experiment). The application exits 69, as for any dependency that is not ready (note N170). Tests of the harder paths were added: a SIGKILL of a worker mid-job recovered by a supervisor, cron once across two workers, the startup failures of the compiled worker, and a pin of the `PUBLIC` `EXECUTE` limit.
 - **What did not change:** the registry's `cron` field is still read by nothing; where schedules get registered is open (note N171, recommendation A: `ensureQueues`).
 - **Evidence:** the brief, notes N171 to N175. The diagram of the amendment above was updated in the same step.
+
+### Amendment 2026-11-03 (sub-step 5c): the worker's signals are tested against a real database, and `createJobs` is gone
+
+- **What changed:** the CI job `signals` runs `ops bootstrap` and `ops migrate` on a PostgreSQL service and then sends a real SIGTERM and SIGINT to the compiled worker, which must start on the database and exit 0 through its shutdown handler. `createJobs` (the earlier unscoped pg-boss factory) and `installJobsSchema` are deleted; the raw pg-boss instances that a few tests need are built by a test-only helper. The test seam `maintenanceIntervalSeconds` is a property of the internal `createJobWorkerFor` only, and a type-level test keeps it off `createJobWorker`.
+- **What did not change:** every rule above, and the open question of where cron schedules are registered (note N171).
+- **Evidence:** the brief, notes N176 to N178.
+- **The original text above is unchanged.**

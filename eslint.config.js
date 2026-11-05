@@ -621,7 +621,7 @@ export const DB_EXCEPTIONS = [
     lifts: [DB_CONNECTION.tag, RAW_CALL.tag],
     register: 14,
     reason:
-      "installJobsSchema runs pg-boss's published construction SQL on its own client under the migration role.",
+      "The pg-boss schema helpers (the version check, the runtime role's grants and the role check of the migrate command) run SELECT, GRANT and REVOKE on their own client under the migration role.",
   },
   {
     file: "packages/db/src/jobs/enqueue.ts",

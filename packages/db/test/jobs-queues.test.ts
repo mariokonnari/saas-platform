@@ -235,6 +235,7 @@ describe("what the RUNTIME role can and cannot do with the queues (note N156)", 
       await expect(
         runtimeBoss.createQueue("rt.partitioned", { partition: true }),
       ).rejects.toMatchObject({ code: "42501" });
+      expect(await runtimeBoss.getQueue("rt.partitioned")).toBeNull(); // and nothing was left behind
       const runtime = await clone.connect("runtime");
       try {
         await expect(runtime.query("CREATE TABLE pgboss.rt_table (id int)")).rejects.toMatchObject({
@@ -257,6 +258,29 @@ describe("what the RUNTIME role can and cannot do with the queues (note N156)", 
       expect(await runtimeBoss.getQueue("rt.standard")).not.toBeNull();
       await runtimeBoss.deleteQueue("rt.standard");
       expect(await runtimeBoss.getQueue("rt.standard")).toBeNull();
+    },
+    SLOW.timeout,
+  );
+
+  it(
+    "it can also change a standard queue's settings and register and remove a schedule (what a worker that registered schedules at start() would need, note N171 option B)",
+    async () => {
+      await runtimeBoss.createQueue("rt.scheduled");
+      try {
+        await runtimeBoss.updateQueue("rt.scheduled", { retryLimit: 3 });
+        expect((await runtimeBoss.getQueue("rt.scheduled"))?.retryLimit).toBe(3);
+        await runtimeBoss.schedule("rt.scheduled", "* * * * *", { n: 1 });
+        const count = () =>
+          owner
+            .query("SELECT count(*)::int AS n FROM pgboss.schedule WHERE name = 'rt.scheduled'")
+            .then((result) => result.rows[0].n as number);
+        expect(await count()).toBe(1);
+        await runtimeBoss.unschedule("rt.scheduled");
+        expect(await count()).toBe(0);
+      } finally {
+        await runtimeBoss.deleteQueue("rt.scheduled");
+      }
+      expect(await runtimeBoss.getQueue("rt.scheduled")).toBeNull();
     },
     SLOW.timeout,
   );

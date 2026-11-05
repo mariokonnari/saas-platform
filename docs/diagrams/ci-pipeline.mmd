@@ -1,5 +1,5 @@
 flowchart LR
-    %% The pipeline of .github/workflows/ci.yml (b5, and sub-step D of the runnable spike: PostgreSQL for the tests). Dashed = not built yet or not configured yet.
+    %% The pipeline of .github/workflows/ci.yml (b5, and sub-step D of the runnable spike: PostgreSQL for the tests; sub-step 5c of the jobs step: PostgreSQL and the prepared database for the signals job). Dashed = not built yet or not configured yet.
     trigger(["push to main, or a pull request<br/>read-only contents, no secrets<br/>a newer run cancels the older one"])
 
     subgraph check["job: check (ubuntu-24.04, 15 min)"]
@@ -14,7 +14,7 @@ flowchart LR
 
     subgraph signals["job: signals (Linux only, no skip)"]
         direction TB
-        s1["pnpm install --frozen-lockfile"] --> s2["pnpm signals<br/>real SIGTERM and SIGINT to the compiled<br/>api and worker: exit 0; bad config: exit 78"]
+        spg["the same postgres service as check"] --> s1["pnpm install --frozen-lockfile"] --> s1b["pnpm exec tsc -b"] --> s1c["ops bootstrap<br/>the roles; all four URLs, this step only"] --> s1d["ops migrate<br/>migrations, pg-boss schema, job queues<br/>the migration URL, this step only"] --> s2["pnpm signals (the runtime URL only)<br/>real SIGTERM and SIGINT to the compiled api and worker:<br/>exit 0 after the worker started on the database<br/>worker with no database: exit 69; bad config: exit 78"]
     end
 
     trigger --> check
