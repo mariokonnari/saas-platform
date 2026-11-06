@@ -1,0 +1,25 @@
+flowchart TD
+    %% ADR 0013: the ten decisions of the auth step and what each one chose (owner's answers, 2026-11-06).
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    Q["Auth step: how do people get in, and stay in?"] --> D1{"D1 Where is the password set?"}
+    D1 -->|"chosen B"| D1B["At the link click, token in the URL fragment"]
+    D1 -.->|"A, rejected"| D1A["At sign-up (pre-hijacking risk)"]
+    Q --> D2{"D2 Where does the hash live?"}
+    D2 -->|chosen| D2B["user_credentials table"]
+    D2 -.->|rejected| D2A["column on users"]
+    Q --> D3{"D3 CSRF"}
+    D3 -->|chosen| D3B["Origin and Sec-Fetch-Site plus a token on the session row"]
+    D3 -.->|rejected| D3A["A: headers only"]
+    D3 -.->|rejected| D3C["C: signed double-submit cookie"]
+    Q --> D4{"D4 Rate-limit state"}
+    D4 -->|chosen| D4P["Postgres, fixed windows"]
+    D4 -.->|rejected| D4M["In memory"]
+    D4 -.->|rejected| D4R["Redis"]
+    Q --> D5{"D5 Where are schedules registered?"}
+    D5 -->|"chosen A"| D5A["ensureQueues under the migration role"]
+    D5 -.->|rejected| D5B["B worker at start, C ops command"]
+    Q --> D6["D6 Playwright and axe: their own stop"]
+    Q --> D7["D7 Built-in crypto.argon2, OWASP minimum parameters"]
+    Q --> D8["D8 react-router 8.4.0, no TanStack Query now"]
+    Q --> D9["D9 No device information on sessions"]
+    Q --> D10["D10 ADR number 0013; @fastify/cookie"]

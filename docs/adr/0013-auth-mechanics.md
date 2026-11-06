@@ -1,0 +1,309 @@
+# ADR 0013: Auth mechanics: passwords, sessions, CSRF, tokens and rate limits
+
+- **Status:** Accepted
+- **Date:** 2026-11-06
+
+ADR 0003 chose server-side sessions and left the mechanics to the auth step: the password storage, the CSRF mechanism, the single-use tokens, the rate limits. This ADR decides them. (Number 0012 stays reserved for cross-organization maintenance, brief register row 8, so this ADR is 0013.) The plan was presented on 2026-11-06 with options and the strongest argument against each recommendation; the owner approved it with the changes recorded below. Decision notes N188 to N190 in the brief hold the process details.
+
+## Context
+
+Everyday analogy: a members' club. The **coat-check ticket** (the session) is already decided in ADR 0003. What is left is how someone gets a ticket in the first place and what stops a thief:
+- **Getting a membership** is proving you own a mailbox. The club mails you a one-time key card; you choose your PIN (the password) only when you present the key card at the desk, so nobody can register a PIN in your name.
+- **A forged errand** (CSRF) is a stranger handing the staff a note that looks like yours. The staff check where the note came from and also ask for a secret word that only your ticket's holder knows.
+- **A queue limit** (rate limiting) stops one person from trying a thousand PINs at the door.
+
+Constraints: ADR 0002 (email is unique without regard to case, no sign-up path may reveal whether an address has an account), ADR 0003 (rules 1 to 9 and the confirmed defaults), ADR 0005 (jobs carry ids only; a secret-bearing email is built by the handler, which stores only the token's hash), ADR 0007 (dependencies are exact pins, no install scripts without a decision), `CLAUDE.md` rules 5, 6, 15 and 16, and the brief's "Database roles" and "Unscoped context" sections.
+
+## Options and decisions
+
+Each decision lists the options, the choice, and the **strongest argument against** it.
+
+### D1: where the password is set
+
+- **A. At sign-up** (the usual way). Pro: familiar. Con: an attacker can register a victim's address with the attacker's own password; if the victim later verifies the address, the attacker's password is on the victim's account (the "pre-hijacking" attack class). Replacing the credential on a repeated sign-up does not close it, and the account must also be hashed (and so timed) at sign-up.
+- **B. At the link click** (chosen). Sign-up takes a name and an email only. The verification link opens a page where the person chooses a password; `POST /auth/verify {token, password}` consumes the token, stores the hash and marks the address verified in one transaction. Nobody can set a password without the mailbox, sign-up hashes nothing, and one endpoint shape (token plus new password) serves both verification and reset.
+- **Strongest argument against B:** it is unusual, a person who abandons the page has an account row with no password, and the link must stay valid long enough to be used (24 hours).
+- **Rules that come with B.**
+  1. **The token travels in the URL fragment**: `/verify#token=...` and `/reset#token=...`, never a query string. A fragment is not sent to any server, so it appears in no access log, proxy log or `Referer`. The SPA reads it into memory and scrubs the URL with `history.replaceState` at once.
+  2. **The SPA host sends `Referrer-Policy: no-referrer`** (the dev server and a `<meta>` tag in stop 7; the production header is a deploy item).
+  3. **A token is consumed only by the `POST`.** The link opens a page, and opening it changes nothing. Email security scanners and link previewers fetch links with a `GET` and cannot run the page's script, so they cannot burn a token.
+  4. **TTLs: 24 hours for verification, 1 hour for password reset.** Both are constants in one module (D4's constants file).
+  5. **A verification token cannot overwrite a password**: `POST /auth/verify` refuses (the same `invalid_or_expired_token`) when the user already has a credential row, and consuming a token deletes the user's other live tokens of that purpose.
+  6. `buildLink` (packages/core) gains an encoded `fragment` parameter in stop 5; its base-URL rules do not change.
+- **An unverified user can do nothing**: there is no credential and no session until the link is used.
+
+### D2: where the password hash lives
+
+- **A. A column on `users`.** Simple, but a future `select *` puts a hash in a response, and the runtime role's grants cannot separate "read the email" from "read the hash".
+- **B. A table `user_credentials`** (chosen): `user_id` primary key and foreign key, `password_hash`, `password_changed_at`. A later OAuth user simply has no row; erasure deletes one row; the grants name two columns.
+- **Strongest argument against:** one more table, grant, classification line and join for a 1:1 relation. A column-level `SELECT` grant would be almost as safe, but login must read the hash, so the grant could not exclude it.
+
+### D3: CSRF
+
+`SameSite=Lax` alone is not enough (ADR 0003 rule 3).
+- **A. Origin and fetch-metadata headers only.** Stateless. Against: relies wholly on browser headers.
+- **B. A, plus a token on the session row** (chosen). Two independent layers, and the header layer also covers pre-session routes (login CSRF).
+- **C. A, plus a signed double-submit cookie.** Against: a server secret to rotate and a second cookie a sibling subdomain could overwrite.
+- **The algorithm** (diagram below), for every non-safe method (anything but `GET`, `HEAD`, `OPTIONS`):
+  1. If `Sec-Fetch-Site` is present it must be `same-origin`; any other value (`same-site`, `cross-site`, `none`) is rejected.
+  2. If `Origin` is present it must equal the configured app origin exactly (`null` is rejected).
+  3. **If both headers are absent, a non-`GET` request is rejected** (403). Non-browser clients are not served (ADR 0003: API tokens are a stretch item), so there is nothing to allow.
+  4. A route that needs a session must also send `X-CSRF-Token`, compared in **constant time** with the session's token (both sides hashed to a fixed length first, then `timingSafeEqual`).
+  5. **The token is rotated with the session id**: at login and at a password change. It is stored raw on the session row; a database leak yields tokens that are useless without the cookie value, of which only the hash is stored.
+- **Exemption.** A route's config declares a `policy`. Only `policy: "webhook"` may also say `csrf: "exempt"` (Stripe documents that its route must be exempt; candidate amendment A10), and `"webhook"` is rejected at registration until the Stripe step. A registration hook refuses any other exemption, and a test lists every route with its CSRF status and asserts the exempt list is empty today.
+- **Strongest argument against B:** it adds a column and a duty for every client, and the stored token is one more secret to keep out of logs (redaction gets `csrf`).
+
+### D4: rate limiting
+
+- **Limited:** login (per IP and per account), sign-up (per IP), forgot-password (per IP and per account), verification resend (per IP and per account). The account key is a hash of the **submitted** email whether or not the account exists, so a 429 reveals nothing, and limits are checked **before** any hashing so the limiter also protects the CPU.
+- **Algorithm:** fixed windows, one `INSERT ... ON CONFLICT DO UPDATE SET count = count + 1 RETURNING count` per attempt, committed in its own transaction so a failing request still counts. The burst at a window boundary is a stated weakness. A successful login does not reset a counter (an attacker could interleave a login of their own account).
+- **Where the state lives:** **Postgres** (chosen), a global table `rate_limits` keyed by bucket, key hash and window start. It works across any number of API instances with no new infrastructure; the cost is one small write on four routes (not the hot path); cleanup rides the session cleanup job. Alternatives: in memory (each instance has its own counters, a restart resets them) and Redis (a new service to run and secure).
+- **The limits are constants in one module** (`packages/shared`, with the session lifetimes, TTLs, hashing parameters and password policy), and tests move time by **backdating rows**, never by sleeping. Initial values: login 30 per IP and 10 per account per 15 minutes; sign-up 10 per IP per hour; forgot-password 10 per IP and 3 per account per hour; resend 10 per IP and 3 per account per hour.
+- **Response:** `429` with `Retry-After` and one body, `{ "error": "rate_limited" }`, identical for known and unknown accounts.
+- **Client IP:** Fastify `trustProxy` is `false` unless `TRUSTED_PROXY_HOPS` is set to an integer; it is never `true`.
+- **The account-throttling trade-off, recorded.** Because the account key is the email, **an attacker who knows a victim's address can slow the victim's login**: ten bad attempts lock that address for the rest of the 15-minute window. We accept it because the alternative (no per-account limit) lets one botnet guess slowly across many IPs, the window is short, and the lock gives the attacker no access. A per-account lock also cannot be proven to hit only attackers, which is why the response never says which key tripped.
+- **Strongest argument against Postgres:** under attack the limiter itself writes a row per attempt. Mitigation: it is far cheaper than the argon2 work it prevents, and a coarse per-IP check can move to memory in front of it later.
+
+### D5: where the cleanup schedule is registered
+
+Options A (`ensureQueues`, run by `ops migrate` under the migration role), B (the worker at start) and C (a separate `ops` command) are in note N171. **A is chosen.** One place, idempotent, under the role that already creates queues; the runtime role needs nothing more. Strongest argument against A: a schedule's payload is fixed at registration, so every firing carries the same `correlationId`; for a cleanup job that is harmless and the job id is unique per firing. Rule for which worker schedules: any worker may run `schedule: true` (note N172: two schedulers create one firing per slot); the API runs `schedule: false` (N152). Scheduling does not run inside a transaction under A, so spike S3 stays history and the registry-cron test is its successor.
+
+### D6: the real-browser pass is its own stop
+
+Playwright, an `e2e` CI job (separate from `check`, no skip condition) and the axe pass with `color-contrast` are stop 8. Strongest argument against: the screens (stop 7) are untested in a browser for a whole stop; the hand check at 390 px at the end of stop 7 mitigates it. Browsers are cached in CI, the two required controls (a low-contrast page and an overflowing page must fail) stay, and the Playwright release is at least 14 days old (D10's rule).
+
+### D7: password hashing
+
+**Node's built-in `crypto.argon2`** (present on Node 24.22.0 with OpenSSL 3.5.8: m=19456 KiB, t=2, p=1 took 45 ms here) instead of a dependency: no package, no install script, `allowBuilds` unchanged. Parameters are the **OWASP minimum, m=19456 KiB, t=2, p=1**, a 16-byte salt and a 32-byte tag, stored in a PHC string with a strict parser, with a rehash on login when the stored parameters are weaker than the constants. Stop 2 reads the API's stability status in the Node documentation; **if it prints an experimental warning, work stops and the owner decides; the warning is never suppressed silently.** Strongest argument against: the parameters are the minimum and the API is new in Node.
+
+### D8: the web router
+
+`react-router` **8.4.0**, as note N96 recorded (published 2026-09-15; it has no install script; peers React 19.2.7 or newer), not the newer 8.5.1. **No TanStack Query now:** auth needs one query and a few mutations, which a small typed `fetch` client covers; Query arrives with the first list screen. Strongest argument against: ADR 0007 names Query as the default server-state tool.
+
+### D9: no device information on sessions
+
+The session row stores no user agent and no IP. This **differs from the placeholder `device_info` column in ADR 0003's ER sketch** (whose own text says its column types are placeholders). Strongest argument against: the later session list will want a device label; adding a nullable column then is one migration, and until a screen reads the value it is personal data with no consumer.
+
+### D10: the ADR number and the cookie library
+
+ADR **0013**. **`@fastify/cookie`** for parsing and setting cookies, at a release at least 14 days old (11.1.3, published 2026-10-08; 11.1.4 and 11.1.5 are 10 days old). Strongest argument against: about 30 lines of our own code would avoid two new dependencies.
+
+## Further rules decided with the plan
+
+- **Sessions** are those of ADR 0003: 7 days idle, 30 days absolute, a 5-minute touch interval, all constants. The token is 32 random bytes (base64url); only its SHA-256 is stored. The cookie is `__Host-sid` with `HttpOnly; Secure; SameSite=Lax; Path=/`, no `Domain`. Whether Chromium accepts a `Secure` cookie from `http://127.0.0.1` is proven in stop 8; if not, a dev-only name is the fallback and the owner is told. Login deletes the presented session and creates a new id (fixation). A password change or reset deletes every session of the user except, for a change, a replaced current one.
+- **Expiry is decided by the database clock** (`now()` inside the one statement), never by the application's clock; tests backdate rows through the migration role.
+- **Enumeration.** Every response in the table below is the same for known and unknown addresses: sign-up and resend and forgot-password answer `202` always; login answers one `401 invalid_credentials` for an unknown address, an unverified one (it has no credential) and a wrong password; a bad, expired, reused or wrong-purpose token gets one `400 invalid_or_expired_token`. An existing verified account that is signed up again receives an `account-exists` email with login and reset links and **no token**.
+- **Timing is tested by mechanism, not by the clock.** A login always performs **exactly one password verification**: against the stored hash, or against a dummy hash made at start with the current parameters when the account or its credential does not exist. A test counts the calls on every login path and fails if one path makes zero or two. **No test asserts wall-clock time in CI**: a measured timing experiment is a documented local check outside `pnpm test`. Known residual difference: forgot-password for an unknown address skips one enqueue insert.
+- **Emails** go through `email.send` (ids only). The handler generates the token, stores its hash and sends; a retry replaces the first token. New templates: `verify-email`, `account-exists`, `password-reset`. Tokens never appear in logs.
+- **Foreign keys: a deliberate exception.** The data foundation made every foreign key `ON DELETE RESTRICT` (note N126). The new tables `user_credentials`, `sessions` and `auth_tokens` use **`ON DELETE CASCADE`** on `user_id`, because each is a credential derived from the user and worthless without it. `rate_limits` has no foreign key. The runtime role has no `DELETE` on `users`, so a cascade can only fire from the migration or erasure work. **A test pins every foreign-key action in the catalog** (RESTRICT for the data foundation's keys, CASCADE for exactly these three), so changing one is a visible decision.
+- **Abandoned unverified users are left in place.** The runtime role cannot delete users, so a sign-up that is never completed stays as a row holding an address of a person who never consented. The rate limits bound how fast these accumulate. This is revisited with the erasure work of the audit step (landing row in the brief).
+- **Route policy minimum.** Every route declares `public` or `session`; an `onRoute` hook refuses a route without one and a test lists them all. The full registry and the organization policies belong to the authorization foundation, which extends this.
+- **Logging.** `csrf`, `session` and `sid` join the redaction (`password`, `token`, `cookie`, `set-cookie` and `authorization` already exist, note N165). Stop 3 builds a lint rule that bans `.child(` on `request.log` and `app.log` in `apps/api`, with a fixture. Sentinels are made at run time (rule 15).
+- **Dependencies.** The repository configures no `minimumReleaseAge`; pnpm's built-in default is 1440 minutes (one day), non-strict (read in the changelogs of pnpm 12.9.1 and of the pinned 12.14.0, and shown by an install with 12.14.0 in a scratch project, note N189). Configuring a minimum explicitly makes it strict, so whether the 14 days become a policy in `pnpm-workspace.yaml` (pinned by the pnpm policy test) is a decision for stop 3, with the effect on transitive dependencies evaluated first (landing row). The **14-day convention of the design step applies to every new dependency**: a version is used only if it was published at least 14 days before the day it is added, unless a security fix forces a newer one, and then the owner is told. Exact pins, no install script, `allowBuilds` unchanged, `pnpm-workspace.yaml` read after each add (note N37).
+- **Hosting.** One origin behind a proxy that strips `/api` is what is proven. Subdomain hosting (`app.` and `api.`) would need CORS with credentials, which is not built and not claimed.
+
+
+## The flows: exact responses and emails
+
+| Request | Case | Response | Email (through `email.send`) |
+|---|---|---|---|
+| `POST /auth/sign-up` {name, email} | new, or existing and unverified | `202 {status: "check_email"}` | `verify-email` with a link |
+| | existing and verified | the identical `202` | `account-exists`: login and reset links, no token |
+| | invalid body | `400` (shape only, reveals nothing about accounts) | none |
+| `POST /auth/verify` {token, password} | valid token, no credential yet | `200`, password stored, address verified, **no session** | none |
+| | unknown, expired, reused, wrong purpose, or a credential exists | one `400 invalid_or_expired_token` | none |
+| `POST /auth/login` {email, password} | right password, verified | `200 {user, csrfToken}` and the cookie | none |
+| | unknown address, unverified (no credential), wrong password | one `401 invalid_credentials`, exactly one verification | none |
+| `POST /auth/forgot-password` {email} | any address | `202` always | `password-reset` if a verified account exists, `verify-email` if an unverified one does, nothing otherwise |
+| `POST /auth/reset-password` {token, password} | valid | `200`, every session of the user deleted, no auto-login | none |
+| `POST /auth/resend-verification` {email} | any address | `202` always | as sign-up |
+| `POST /auth/logout`, `/auth/logout-all` | with a session | `204`, cookie cleared, idempotent | none |
+| `POST /auth/change-password` {current, new} | with a session | `200`, other sessions deleted, current id and CSRF token rotated | none |
+| `GET /auth/me` | with a session | `200 {user, csrfToken}` | none |
+| any of the above | over a rate limit | `429 {error: "rate_limited"}` and `Retry-After` | none |
+
+## Consequences
+
+**Easier:** one token endpoint shape for verification and reset; no password hashing at sign-up; a CSRF check that also covers login; a limiter that works on any number of API instances.
+
+**Harder:** the web app must read a fragment and send a header on every write; a person must follow the link to finish sign-up; the rate-limit table adds writes; the throttling trade-off above is real.
+
+**Known gaps (named):** subdomain hosting; abandoned users; the burst at a fixed-window boundary; the one-insert difference in forgot-password; no CSP or full security headers (hardening); no breach-list check of passwords; the production `Referrer-Policy` header; `crypto.argon2` is new.
+
+**Required tests** (each with a negative control and a mutation on the real file; `CLAUDE.md` rule 6):
+- The tests of ADR 0003's list (cookie flags, hash-only storage, fixation, idle and absolute expiry without the cleanup job, log out everywhere, the CSRF rejection, the touch interval, classification of `sessions`, the password change).
+- CSRF: every non-`GET` route is rejected with a foreign `Origin`, with `Sec-Fetch-Site: cross-site`, with both headers absent, and with a missing or wrong `X-CSRF-Token`; the exempt list is empty; no `GET` handler mutates; the token is rotated with the session id.
+- Tokens: replay, expiry, wrong purpose, a resend invalidating the first link, a verification token refused when a credential exists, single use under two concurrent requests.
+- Rate limits: per IP and per account, the window by backdated rows, a spoofed `X-Forwarded-For` ignored with zero hops, one identical 429 for known and unknown.
+- Enumeration: identical status and body for every case in the plan's table; exactly one verification per login path.
+- Hashing: parameters, an RFC 9106 vector, the PHC parser's refusals, the rehash upgrade.
+- Logging: run-time sentinels for password, token, cookie and csrf through the real logger; the `.child(` lint fixture; nothing secret in a URL.
+- Data: leak and classification tests for the four tables, the grants manifest, the expected catalog, the export allowlist, the foreign-key action pin, and cross-user tests for each scope function.
+- The route-policy minimum test; the cleanup job deletes only expired rows (cron-once test on the real tables).
+- The real-browser pass of stop 8.
+
+## Diagrams
+
+Decisions (source: [docs/diagrams/0013-auth-decisions.mmd](../diagrams/0013-auth-decisions.mmd)):
+
+```mermaid
+flowchart TD
+    %% ADR 0013: the ten decisions of the auth step and what each one chose (owner's answers, 2026-11-06).
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    Q["Auth step: how do people get in, and stay in?"] --> D1{"D1 Where is the password set?"}
+    D1 -->|"chosen B"| D1B["At the link click, token in the URL fragment"]
+    D1 -.->|"A, rejected"| D1A["At sign-up (pre-hijacking risk)"]
+    Q --> D2{"D2 Where does the hash live?"}
+    D2 -->|chosen| D2B["user_credentials table"]
+    D2 -.->|rejected| D2A["column on users"]
+    Q --> D3{"D3 CSRF"}
+    D3 -->|chosen| D3B["Origin and Sec-Fetch-Site plus a token on the session row"]
+    D3 -.->|rejected| D3A["A: headers only"]
+    D3 -.->|rejected| D3C["C: signed double-submit cookie"]
+    Q --> D4{"D4 Rate-limit state"}
+    D4 -->|chosen| D4P["Postgres, fixed windows"]
+    D4 -.->|rejected| D4M["In memory"]
+    D4 -.->|rejected| D4R["Redis"]
+    Q --> D5{"D5 Where are schedules registered?"}
+    D5 -->|"chosen A"| D5A["ensureQueues under the migration role"]
+    D5 -.->|rejected| D5B["B worker at start, C ops command"]
+    Q --> D6["D6 Playwright and axe: their own stop"]
+    Q --> D7["D7 Built-in crypto.argon2, OWASP minimum parameters"]
+    Q --> D8["D8 react-router 8.4.0, no TanStack Query now"]
+    Q --> D9["D9 No device information on sessions"]
+    Q --> D10["D10 ADR number 0013; @fastify/cookie"]
+```
+
+Data (source: [docs/diagrams/0013-auth-er.mmd](../diagrams/0013-auth-er.mmd)):
+
+```mermaid
+erDiagram
+    %% ADR 0013: the data of the auth step (designed 2026-11-06, built in stops 1 to 6). All four new tables are GLOBAL.
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    USERS ||--o| USER_CREDENTIALS : "has at most one"
+    USERS ||--o{ SESSIONS : "has"
+    USERS ||--o{ AUTH_TOKENS : "has"
+
+    USERS {
+        uuid id PK
+        text email "unique on lower(email), immutable for the runtime role"
+        text name
+        timestamptz email_verified_at "NULL until the link is used; the only users column the runtime role may UPDATE"
+    }
+    USER_CREDENTIALS {
+        uuid user_id PK "FK users ON DELETE CASCADE, one row per user"
+        text password_hash "argon2id PHC string, CHECK starts with $argon2id$"
+        timestamptz password_changed_at
+    }
+    SESSIONS {
+        bytea id_hash PK "SHA-256 of the cookie value, CHECK length 32"
+        uuid user_id FK "ON DELETE CASCADE, indexed"
+        text csrf_token "rotated with the session id"
+        timestamptz created_at
+        timestamptz last_seen_at "UPDATE granted on this column"
+        timestamptz idle_expires_at "UPDATE granted; CHECK idle <= absolute"
+        timestamptz absolute_expires_at
+    }
+    AUTH_TOKENS {
+        bytea token_hash PK "SHA-256 of the emailed token, CHECK length 32"
+        uuid user_id FK "ON DELETE CASCADE"
+        text purpose "CHECK in (email_verification, password_reset)"
+        timestamptz expires_at "24 h or 1 h; CHECK expires_at > created_at"
+        timestamptz consumed_at "single use; UPDATE granted on this column"
+        timestamptz created_at
+    }
+    RATE_LIMITS {
+        text bucket PK "login-ip, login-account, sign-up-ip, ..."
+        bytea key_hash PK "hash of the IP or of the submitted email, never the raw value"
+        timestamptz window_start PK
+        int count "CHECK >= 0"
+    }
+```
+
+Sign-up, verification and login (source: [docs/diagrams/0013-auth-flows-sequence.mmd](../diagrams/0013-auth-flows-sequence.mmd)):
+
+```mermaid
+sequenceDiagram
+    %% ADR 0013: sign-up, verification (the password is set at the link click, D1-B) and login. Designed 2026-11-06.
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    autonumber
+    actor B as Browser (SPA)
+    participant API
+    participant DB as PostgreSQL
+    participant W as Worker
+    participant M as Mailpit
+
+    B->>API: POST /auth/sign-up {name, email} (Origin checks, rate limit)
+    API->>DB: one transaction: ensureByEmail, enqueue email.send {userId, template}
+    Note over API,DB: template = verify-email (new or unverified) or account-exists (verified).<br/>The response is the same 202 for every case.
+    API-->>B: 202 check_email
+    W->>DB: take the job, for verify-email delete the live token, store SHA-256 of a new one
+    W->>M: email with /verify with the token in the fragment (the fragment is never sent to any server)
+    B->>B: user clicks the link, the SPA reads the fragment, then scrubs the URL (replaceState)
+    B->>API: POST /auth/verify {token, password}
+    API->>DB: one transaction: consume token (UPDATE ... WHERE consumed_at IS NULL AND expires_at > now()), refuse if a credential exists, store argon2id hash, set email_verified_at
+    API-->>B: 200 (no session is created)
+    B->>API: POST /auth/login {email, password} (rate limit first)
+    API->>DB: find user and credential
+    API->>API: verify against the stored hash, or against the dummy hash when there is none (exactly one verification on every path)
+    API->>DB: delete the presented session if any, insert a NEW session (hash, csrf token, expiries)
+    API-->>B: 200 {user, csrfToken}, Set-Cookie __Host-sid (HttpOnly, Secure, SameSite=Lax)
+    B->>API: any later write: Origin or Sec-Fetch-Site check, cookie, X-CSRF-Token
+```
+
+Forgot password and reset (source: [docs/diagrams/0013-reset-sequence.mmd](../diagrams/0013-reset-sequence.mmd)):
+
+```mermaid
+sequenceDiagram
+    %% ADR 0013: forgot password, reset, and the revocation that follows. Designed 2026-11-06.
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    autonumber
+    actor B as Browser (SPA)
+    participant API
+    participant DB as PostgreSQL
+    participant W as Worker
+    participant M as Mailpit
+
+    B->>API: POST /auth/forgot-password {email} (rate limit per IP and per email hash)
+    API->>DB: find user, enqueue email.send {userId, password-reset} only if a verified account exists (an unverified one gets verify-email)
+    API-->>B: 202 for every case, unknown addresses included
+    W->>DB: delete the live reset token, store SHA-256 of a new one (1 h)
+    W->>M: email with /reset with the token in the fragment
+    B->>API: POST /auth/reset-password {token, password}
+    API->>DB: one transaction: consume token, store the new hash, delete ALL of the user's sessions
+    API-->>B: 200 (no auto-login), every old cookie is dead on its next request
+    Note over B,API: The same token POSTed again, or after 1 h, gets the one 400 invalid_or_expired_token
+```
+
+The CSRF layers (source: [docs/diagrams/0013-csrf-layers.mmd](../diagrams/0013-csrf-layers.mmd)):
+
+```mermaid
+flowchart TD
+    %% ADR 0013, decision D3-B: the CSRF checks for a request, in order. Designed 2026-11-06.
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    R["Request"] --> M{"Method is GET, HEAD or OPTIONS?"}
+    M -->|yes| OK1["No CSRF check. A GET handler never changes data (route audit test)"]
+    M -->|no| X{"Route declared csrf exempt?<br/>only policy webhook may be"}
+    X -->|yes| SIG["Stripe route: the signature is the defence"]
+    X -->|no| F{"Sec-Fetch-Site header present?"}
+    F -->|yes, not same-origin| REJ["403 csrf_rejected"]
+    F -->|yes, same-origin| O{"Origin header present?"}
+    F -->|no| O2{"Origin header present?"}
+    O -->|"yes, not equal to the app origin"| REJ
+    O -->|no or equal| S{"Route needs a session?"}
+    O2 -->|"no"| REJ
+    O2 -->|"yes, not equal to the app origin"| REJ
+    O2 -->|"yes, equal"| S
+    S -->|"no (login, sign-up, forgot, verify, reset)"| OK2["Allowed"]
+    S -->|yes| T{"X-CSRF-Token equals the session's token?<br/>constant-time comparison"}
+    T -->|no or missing| REJ
+    T -->|yes| OK2
+    classDef bad stroke-width:3px
+    class REJ bad
+```
+
+## How I'd explain this in an interview
+
+"ADR 0003 gave me server-side sessions; this one is the mechanics around them. I set the password only when the person clicks the emailed link, so nobody can register someone else's address with a password of their own, which is the pre-hijacking attack. The token is in the URL fragment so no server or log ever sees it, and only a POST consumes it, so a mail scanner that opens the link cannot use it up. Passwords are argon2id from Node's own crypto, with the parameters in a PHC string so I can raise them and rehash on login. For CSRF I check where the request came from, and if the browser sent neither header I refuse it, and on top of that every authenticated write carries a token stored on the session row and rotated with the session id. Rate limits live in Postgres so they hold across instances; the cost is that someone who knows your address can slow your login, which I wrote down. Enumeration is closed by returning the same answer for every case and by always doing exactly one password verification per login, which I test by counting calls and not by timing. What I did not build: CORS for a subdomain deployment, a breach-list check, and cleanup of people who never finished signing up."
+
+**Περίληψη (Greek summary):** Ο κωδικός ορίζεται όταν ο χρήστης πατήσει το link του email (το token μπαίνει στο fragment του URL και καταναλώνεται μόνο από POST), ο hash μπαίνει σε ξεχωριστό πίνακα `user_credentials` με argon2id από τη Node. Το CSRF καλύπτεται με έλεγχο Origin και Sec-Fetch-Site και με token στο session row που αλλάζει μαζί με το session id. Το rate limiting γίνεται στο Postgres και το κόστος είναι ότι κάποιος που ξέρει το email σου μπορεί να σε καθυστερήσει. Το cleanup γίνεται με cron που καταχωρείται στο `ensureQueues`. Τα νέα foreign keys χρησιμοποιούν CASCADE ως συνειδητή εξαίρεση.

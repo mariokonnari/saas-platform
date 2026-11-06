@@ -267,3 +267,10 @@ sequenceDiagram
 - **What changed:** the required test "a valid session without a membership gets 403 on every organization-scoped route" now expects **404**, and the session lifecycle diagram's "403 Forbidden (fail closed)" for "No membership row" shows the original behavior. ADR 0011 decides that a user with no membership gets the same 404 as an unknown organization; a member who lacks a permission still gets 403. Sessions remain identity-only (rule 1): the organization comes from the URL path and is verified against the database on every request.
 - **Caused by:** ADR 0011 (active organization selection).
 - **The original text and the diagram above are unchanged.**
+
+### 2026-11-06: the auth mechanics are decided in ADR 0013
+
+- **What changed:** the three things this ADR left to the auth phase are decided in [ADR 0013](0013-auth-mechanics.md). (1) **CSRF (rule 3):** Origin and `Sec-Fetch-Site` checks plus a token stored on the session row and rotated with the session id; a non-`GET` request that carries neither header is rejected. (2) **The Stripe webhook exemption** (candidate amendment A10 of the brief): only a route that declares `policy: "webhook"` may declare `csrf: "exempt"`, and that policy is refused until the Stripe step. (3) **The password column shape:** the hash is in a separate table `user_credentials`, not a column of `users`; the ER sketch above shows a placeholder.
+- **Also differs from the sketch above:** the session row stores no `device_info` yet (ADR 0013, D9), and carries a `csrf_token` column. The classification of `sessions` as global is unchanged, and the tables added by the auth phase (`user_credentials`, `auth_tokens`, `rate_limits`) are global too.
+- **The original text and the diagrams above are unchanged.**
+- **Caused by:** the owner's approval of the auth-step plan on 2026-11-06 (notes N188 to N190 in the brief).

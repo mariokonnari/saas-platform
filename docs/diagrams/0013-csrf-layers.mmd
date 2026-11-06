@@ -1,0 +1,22 @@
+flowchart TD
+    %% ADR 0013, decision D3-B: the CSRF checks for a request, in order. Designed 2026-11-06.
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    R["Request"] --> M{"Method is GET, HEAD or OPTIONS?"}
+    M -->|yes| OK1["No CSRF check. A GET handler never changes data (route audit test)"]
+    M -->|no| X{"Route declared csrf exempt?<br/>only policy webhook may be"}
+    X -->|yes| SIG["Stripe route: the signature is the defence"]
+    X -->|no| F{"Sec-Fetch-Site header present?"}
+    F -->|yes, not same-origin| REJ["403 csrf_rejected"]
+    F -->|yes, same-origin| O{"Origin header present?"}
+    F -->|no| O2{"Origin header present?"}
+    O -->|"yes, not equal to the app origin"| REJ
+    O -->|no or equal| S{"Route needs a session?"}
+    O2 -->|"no"| REJ
+    O2 -->|"yes, not equal to the app origin"| REJ
+    O2 -->|"yes, equal"| S
+    S -->|"no (login, sign-up, forgot, verify, reset)"| OK2["Allowed"]
+    S -->|yes| T{"X-CSRF-Token equals the session's token?<br/>constant-time comparison"}
+    T -->|no or missing| REJ
+    T -->|yes| OK2
+    classDef bad stroke-width:3px
+    class REJ bad

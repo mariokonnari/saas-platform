@@ -5,7 +5,7 @@ flowchart LR
     end
     subgraph P2["2. Identity"]
         direction TB
-        B1["Data and tenancy, DONE<br/>users, organizations, memberships,<br/>projects, scoped layer, leak suite,<br/>bootstrap lock"] --> B2["Jobs and email, DONE<br/>pending merge<br/>pg-boss facade, worker,<br/>retries, dead letter, mailer,<br/>dev-only demo"] --> B3["Auth<br/>sessions, password reset via jobs,<br/>verification, rate limiting"]
+        B1["Data and tenancy, DONE<br/>users, organizations, memberships,<br/>projects, scoped layer, leak suite,<br/>bootstrap lock"] --> B2["Jobs and email, DONE<br/>pg-boss facade, worker,<br/>retries, dead letter, mailer,<br/>dev-only demo"] --> B3["Auth, DECIDED (ADR 0013)<br/>sessions, password reset via jobs,<br/>verification, rate limiting,<br/>nine stops, none built"]
     end
     subgraph P3["3. Teams"]
         direction TB
@@ -21,5 +21,5 @@ flowchart LR
     classDef stretch stroke-dasharray: 5 5
     classDef done fill:#d1fae5,stroke:#047857,color:#1f2937
     classDef pending fill:#fde68a,stroke:#b45309,color:#1f2937
-    class A1,A2,A3,A3b,A4,B1 done
-    class B2 pending
+    class A1,A2,A3,A3b,A4,B1,B2 done
+    class B3 pending

@@ -1,0 +1,19 @@
+sequenceDiagram
+    %% ADR 0013: forgot password, reset, and the revocation that follows. Designed 2026-11-06.
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    autonumber
+    actor B as Browser (SPA)
+    participant API
+    participant DB as PostgreSQL
+    participant W as Worker
+    participant M as Mailpit
+
+    B->>API: POST /auth/forgot-password {email} (rate limit per IP and per email hash)
+    API->>DB: find user, enqueue email.send {userId, password-reset} only if a verified account exists (an unverified one gets verify-email)
+    API-->>B: 202 for every case, unknown addresses included
+    W->>DB: delete the live reset token, store SHA-256 of a new one (1 h)
+    W->>M: email with /reset with the token in the fragment
+    B->>API: POST /auth/reset-password {token, password}
+    API->>DB: one transaction: consume token, store the new hash, delete ALL of the user's sessions
+    API-->>B: 200 (no auto-login), every old cookie is dead on its next request
+    Note over B,API: The same token POSTed again, or after 1 h, gets the one 400 invalid_or_expired_token

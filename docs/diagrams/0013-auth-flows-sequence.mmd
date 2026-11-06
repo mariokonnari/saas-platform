@@ -1,0 +1,26 @@
+sequenceDiagram
+    %% ADR 0013: sign-up, verification (the password is set at the link click, D1-B) and login. Designed 2026-11-06.
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    autonumber
+    actor B as Browser (SPA)
+    participant API
+    participant DB as PostgreSQL
+    participant W as Worker
+    participant M as Mailpit
+
+    B->>API: POST /auth/sign-up {name, email} (Origin checks, rate limit)
+    API->>DB: one transaction: ensureByEmail, enqueue email.send {userId, template}
+    Note over API,DB: template = verify-email (new or unverified) or account-exists (verified).<br/>The response is the same 202 for every case.
+    API-->>B: 202 check_email
+    W->>DB: take the job, for verify-email delete the live token, store SHA-256 of a new one
+    W->>M: email with /verify with the token in the fragment (the fragment is never sent to any server)
+    B->>B: user clicks the link, the SPA reads the fragment, then scrubs the URL (replaceState)
+    B->>API: POST /auth/verify {token, password}
+    API->>DB: one transaction: consume token (UPDATE ... WHERE consumed_at IS NULL AND expires_at > now()), refuse if a credential exists, store argon2id hash, set email_verified_at
+    API-->>B: 200 (no session is created)
+    B->>API: POST /auth/login {email, password} (rate limit first)
+    API->>DB: find user and credential
+    API->>API: verify against the stored hash, or against the dummy hash when there is none (exactly one verification on every path)
+    API->>DB: delete the presented session if any, insert a NEW session (hash, csrf token, expiries)
+    API-->>B: 200 {user, csrfToken}, Set-Cookie __Host-sid (HttpOnly, Secure, SameSite=Lax)
+    B->>API: any later write: Origin or Sec-Fetch-Site check, cookie, X-CSRF-Token
