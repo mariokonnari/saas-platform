@@ -56,8 +56,65 @@ interface Firing {
   worker: string;
 }
 
+const JOB_COLUMNS =
+  "id, state, created_on, start_after, started_on, completed_on, singleton_key, singleton_on, retry_count, data";
+
+interface JobRow {
+  id: string;
+  state: string;
+  slot: number;
+  created_on: Date;
+  start_after: Date;
+  started_on: Date | null;
+  completed_on: Date | null;
+  singleton_key: string | null;
+  singleton_on: Date | null;
+  retry_count: number;
+  data: unknown;
+}
+
+const iso = (value: Date | null) => (value === null ? "-" : value.toISOString().slice(11, 23));
+
+/**
+ * What a failed count check prints, so that nobody has to reproduce it to see why (the same idea as the leak check's report):
+ * every cron.tick job with its virtual timestamps and its slot, the scheduler's forwarding jobs that created them (filed in the
+ * slot of the OCCURRENCE), and the virtual window. created_on and start_after are VIRTUAL time (pgboss.job_now()), not the real clock.
+ */
+function describeRun(result: Awaited<ReturnType<typeof scenario>>): string {
+  const rows = (title: string, list: JobRow[]) =>
+    [
+      title,
+      ...list.map(
+        (row) =>
+          `  ${row.id.slice(0, 8)} state=${row.state} slot=${row.slot} created_on=${iso(row.created_on)} start_after=${iso(row.start_after)} ` +
+          `started_on=${iso(row.started_on)} completed_on=${iso(row.completed_on)} singleton_key=${row.singleton_key ?? "-"} ` +
+          `singleton_on=${row.singleton_on === null ? "-" : row.singleton_on.toISOString().slice(0, 19)} retry_count=${row.retry_count} data=${JSON.stringify(row.data).slice(0, 120)}`,
+      ),
+    ].join("\n");
+  const at = (ms: number) => new Date(ms).toISOString().slice(0, 23);
+  return [
+    `virtual window ${at(result.startedAt)} to ${at(result.endedAt)}, ${result.boundaries} minute boundaries crossed, ${result.jobs.length} cron.tick jobs, ${new Set(result.jobs.map((job) => job.slot)).size} distinct start_after minutes, ${result.ran.length} handler runs`,
+    rows("cron.tick jobs (slot = virtual minute of start_after):", result.jobs),
+    rows("scheduler forwards (slot = minute of the occurrence, singleton_on):", result.forwards),
+  ].join("\n");
+}
+
 /** `schedulers[i]` is the `schedule` option of worker i. Returns what was created in the database and what ran. */
-async function scenario(schedulers: boolean[]) {
+/**
+ * Where the virtual clock starts: the minute boundary nearest to the real now, plus `startOffsetMs` (negative: before it). Virtual
+ * time is independent of the real clock (`pgboss.job_now()` reads the TestClock), so the start is a CHOICE of the test and not a
+ * wall-clock accident; it stays within half a minute of the real now so that pg-boss's clock-skew check has nothing to say.
+ * The default is 10 seconds into a minute. -1_400 starts 1.4 seconds before a boundary, the start that failed one run in twelve
+ * when the clock started at `Date.now()` (note N182).
+ */
+const startAt = (startOffsetMs: number) => Math.round(Date.now() / 60_000) * 60_000 + startOffsetMs;
+const DEFAULT_START_OFFSET_MS = 10_000;
+const BEFORE_A_BOUNDARY_MS = -1_400;
+
+async function scenario(
+  schedulers: boolean[],
+  { startOffsetMs = DEFAULT_START_OFFSET_MS }: { startOffsetMs?: number } = {},
+) {
   const clone = await clones.create();
   const owner = await clone.connect("migration");
   const giveEnsure = clones.reserve(1, "ensureQueues");
@@ -73,7 +130,7 @@ async function scenario(schedulers: boolean[]) {
     max: 1,
     onError: () => undefined,
   });
-  const clock = new TestClock(Date.now());
+  const clock = new TestClock(startAt(startOffsetMs));
   const startedAt = clock.now();
   const ran: Firing[] = [];
   const workers = schedulers.map((schedule, index) => {
@@ -109,13 +166,22 @@ async function scenario(schedulers: boolean[]) {
       await quiet(20);
     }
     const jobs = (
-      await owner.query<{ id: string; state: string; slot: number }>(
-        "SELECT id, state, floor(extract(epoch FROM start_after) / 60)::bigint::float8 AS slot FROM pgboss.job WHERE name = 'cron.tick' ORDER BY start_after",
+      await owner.query<JobRow>(
+        `SELECT ${JOB_COLUMNS}, floor(extract(epoch FROM start_after) / 60)::bigint::float8 AS slot FROM pgboss.job WHERE name = 'cron.tick' ORDER BY start_after, created_on`,
+      )
+    ).rows;
+    // The forwarding jobs of the scheduler: one per occurrence, filed in the slot the OCCURRENCE falls in (singleton_on).
+    const forwards = (
+      await owner.query<JobRow>(
+        `SELECT ${JOB_COLUMNS}, floor(extract(epoch FROM singleton_on) / 60)::bigint::float8 AS slot FROM pgboss.job WHERE name = '__pgboss__send-it' ORDER BY singleton_on, created_on`,
       )
     ).rows;
     const endedAt = clock.now();
     return {
       jobs,
+      forwards,
+      startedAt,
+      endedAt,
       ran,
       // Minute boundaries the virtual clock crossed: the number of firings to expect, or one more (the first fires at once).
       boundaries: Math.floor(endedAt / 60_000) - Math.floor(startedAt / 60_000),
@@ -132,13 +198,33 @@ async function scenario(schedulers: boolean[]) {
 }
 
 function expectEachFiringRanOnce(result: Awaited<ReturnType<typeof scenario>>) {
-  const { jobs, ran, boundaries } = result;
+  const { jobs, forwards, ran, boundaries } = result;
+  const report = describeRun(result);
   // About one job per virtual minute (the boundaries crossed, plus the one that fires at once).
   expect(jobs.length).toBeGreaterThanOrEqual(boundaries);
   expect(jobs.length).toBeLessThanOrEqual(boundaries + 1);
   expect(jobs.length).toBeGreaterThanOrEqual(3);
-  // One job per minute slot: the schedule never created the same firing twice.
-  expect(new Set(jobs.map((job) => job.slot)).size).toBe(jobs.length);
+  // One firing is one OCCURRENCE of the schedule, and the scheduler files each occurrence in the minute slot it falls in
+  // (`singleton_on` of its forwarding job). The jobs are NOT counted by their own `start_after` minute: that is when the
+  // forward was picked up and sent (virtual time), which is up to cronWorkerIntervalSeconds (5 s) after the occurrence was
+  // found, so the first job of a run that starts in the last seconds of a minute shares a start_after minute with the next
+  // occurrence's job without any firing being repeated (note N182).
+  // (1) One forward per occurrence slot, none replayed: a retried forward would send its occurrence a second time.
+  expect(new Set(forwards.map((forward) => forward.slot)).size, report).toBe(forwards.length);
+  expect(
+    forwards.every((forward) => forward.retry_count === 0),
+    report,
+  ).toBe(true);
+  // (2) One job per forward that was picked up: the schedule never created the same firing twice. A forward that was found
+  // in the last moments and not yet picked up when the run ends has made no job (and was never started).
+  const picked = forwards.filter((forward) => forward.started_on !== null);
+  expect(
+    forwards
+      .filter((forward) => forward.started_on === null)
+      .every((forward) => forward.state === "created"),
+    report,
+  ).toBe(true);
+  expect(jobs.length, report).toBe(picked.length);
   // Every job completed, and each ran exactly once, by exactly one worker.
   expect(jobs.every((job) => job.state === "completed")).toBe(true);
   expect(ran).toHaveLength(jobs.length);
@@ -150,6 +236,20 @@ describe("the cron scheduler across two workers on one database (virtual time, t
     "exactly one worker has schedule true (the shape of production): every firing is created and run once",
     async () => {
       expectEachFiringRanOnce(await scenario([true, false]));
+    },
+    SLOW.timeout,
+  );
+
+  it(
+    "a run that starts 1.4 s before a minute boundary (the start that used to fail one run in twelve): the first job lands in the next minute, and every firing is still created and run once",
+    async () => {
+      const result = await scenario([true, false], { startOffsetMs: BEFORE_A_BOUNDARY_MS });
+      expectEachFiringRanOnce(result);
+      // CONTROL that this run reaches the boundary: the first forward is filed in the minute of its occurrence, but its job is
+      // sent after the 5 s poll, in the NEXT minute. Without this the test could pass without exercising the case.
+      const [firstForward] = result.forwards;
+      const [firstJob] = result.jobs;
+      expect(firstJob!.slot, describeRun(result)).toBe(firstForward!.slot + 1);
     },
     SLOW.timeout,
   );
