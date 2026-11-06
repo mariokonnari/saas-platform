@@ -45,6 +45,9 @@ import relativeWorkspace from "./eslint-rules/relative-workspace.js";
 // - `boundary:db-ops`: `@saas/db/ops` (migrate, bootstrap, the pg-boss schema) is for apps/ops only. Every other
 //   profile bans it, and apps/web bans all of @saas/db.
 // - `boundary:pgboss`: `pg-boss` is imported only inside packages/db (ADR 0005 amendment of 2026-11-02, note N145).
+// - `boundary:nodemailer`: `nodemailer` is imported only inside packages/core/src/mail (jobs-and-email sub-step 6, decision D5,
+//   note N147). Its address parser and its file and URL reading have a long advisory history (note N179), so one folder
+//   wraps it behind the `Mailer` interface and nothing else sees it.
 // - `boundary:core-isolation` and `boundary:core-users` (ADR 0007 amendment of 2026-11-02, note N145): packages/core is
 //   server-side infrastructure only, so it imports nothing from packages/db or from an app; and only the server apps may
 //   import it (not apps/web, packages/shared, packages/db or tools).
@@ -138,6 +141,14 @@ const PGBOSS = {
   message:
     "Only packages/db may import pg-boss (ADR 0005 amendment of 2026-11-02, note N145). Its PgBoss object can run raw SQL (getDb().executeSql), so an app uses the facade: scope.jobs.enqueue and createJobWorker from @saas/db.",
   regex: `^pg-boss(?:${SEP}|$)` + `|(?:^|${SEP})node_modules${SEP}pg-boss(?:${SEP}|$)`,
+};
+
+/** @type {Boundary} */
+const NODEMAILER = {
+  tag: "boundary:nodemailer",
+  message:
+    "Only packages/core/src/mail may import nodemailer (decision D5, note N147). Its address parsing and its file and URL reading have a long advisory history, so every other file uses the Mailer interface of @saas/core.",
+  regex: `^nodemailer(?:${SEP}|$)` + `|(?:^|${SEP})node_modules${SEP}nodemailer(?:${SEP}|$)`,
 };
 
 /** @type {Boundary} */
@@ -288,7 +299,7 @@ const TEST_FILES = ["**/*.test.{ts,tsx}", "**/test/**/*.{ts,tsx}"];
 
 // What packages/db/src may not do (note N71). The tests under packages/db are outside this list on
 // purpose: they are not reachable through the package's `exports`.
-const SRC_BOUNDARIES = [OPS, TOOLS, CORE_USERS, RAW_SQL, DB_CONNECTION, RAW_CALL];
+const SRC_BOUNDARIES = [OPS, TOOLS, CORE_USERS, NODEMAILER, RAW_SQL, DB_CONNECTION, RAW_CALL];
 
 // What packages/db/test/leak may not do (decision D6, note N120): the same three forms as the source, with a
 // message that says where the SQL goes instead. `.query()` is banned with `sql` and `pg` because a client that a
@@ -297,6 +308,7 @@ const LEAK_BOUNDARIES = [
   OPS,
   TOOLS,
   CORE_USERS,
+  NODEMAILER,
   {
     ...RAW_SQL,
     message:
@@ -322,11 +334,15 @@ const PROFILES = [
   {
     name: "default",
     scopes: null,
-    boundaries: [DRIVER, OPS, TOOLS, DB_DEEP, DB_OPS, PGBOSS, CORE_USERS],
+    boundaries: [DRIVER, OPS, TOOLS, DB_DEEP, DB_OPS, PGBOSS, NODEMAILER, CORE_USERS],
   },
   // packages/db is the only place that may import the driver and the ORM, and may reach itself by
   // any path, so it has no DB_DEEP.
-  { name: "packages-db", scopes: ["packages/db"], boundaries: [OPS, TOOLS, CORE_USERS] },
+  {
+    name: "packages-db",
+    scopes: ["packages/db"],
+    boundaries: [OPS, TOOLS, CORE_USERS, NODEMAILER],
+  },
   // Inside packages/db the production source is stricter than the tests.
   { name: "packages-db-src", scopes: ["packages/db/src"], boundaries: SRC_BOUNDARIES },
   // The cross-tenant leak suite writes no SQL and opens no connection (decision D6, note N120): it attacks through
@@ -337,22 +353,51 @@ const PROFILES = [
   {
     name: "apps-web",
     scopes: ["apps/web"],
-    boundaries: [DRIVER, OPS, TOOLS, WEB_DB, PGBOSS, CORE_USERS],
+    boundaries: [DRIVER, OPS, TOOLS, WEB_DB, PGBOSS, NODEMAILER, CORE_USERS],
   },
   // The API and the worker import the app entry of @saas/db and nothing of its ops entry.
   {
     name: "apps-services",
     scopes: ["apps/api", "apps/worker"],
-    boundaries: [DRIVER, OPS, TOOLS, DB_DEEP, DB_OPS, PGBOSS, NO_CONSOLE, STATIC_LOG_MESSAGES],
+    boundaries: [
+      DRIVER,
+      OPS,
+      TOOLS,
+      DB_DEEP,
+      DB_OPS,
+      PGBOSS,
+      NODEMAILER,
+      NO_CONSOLE,
+      STATIC_LOG_MESSAGES,
+    ],
   },
   // packages/core: infrastructure only. It may import neither the data layer nor an app, and it writes no console line.
   {
     name: "packages-core",
     scopes: ["packages/core"],
+    boundaries: [
+      DRIVER,
+      OPS,
+      TOOLS,
+      PGBOSS,
+      NODEMAILER,
+      CORE_ISOLATION,
+      NO_CONSOLE,
+      STATIC_LOG_MESSAGES,
+    ],
+  },
+  // The one folder that may import nodemailer: the same boundaries as the rest of packages/core, without that one.
+  {
+    name: "packages-core-mail",
+    scopes: ["packages/core/src/mail"],
     boundaries: [DRIVER, OPS, TOOLS, PGBOSS, CORE_ISOLATION, NO_CONSOLE, STATIC_LOG_MESSAGES],
   },
   // apps/ops is the one place that may import @saas/db/ops.
-  { name: "apps-ops", scopes: ["apps/ops"], boundaries: [DRIVER, OPS, TOOLS, DB_DEEP, PGBOSS] },
+  {
+    name: "apps-ops",
+    scopes: ["apps/ops"],
+    boundaries: [DRIVER, OPS, TOOLS, DB_DEEP, PGBOSS, NODEMAILER],
+  },
 ];
 const SCOPES = PROFILES.flatMap((profile) => profile.scopes ?? []);
 

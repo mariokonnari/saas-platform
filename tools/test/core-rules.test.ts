@@ -115,7 +115,9 @@ describe("isolation: packages/core imports nothing from packages/db or an app", 
       typeof coreManifestProblems
     >[0];
     expect(coreManifestProblems(manifest)).toEqual([]);
-    expect(Object.keys(manifest.dependencies ?? {})).toEqual(["pino"]);
+    // pino (logging, N145) and nodemailer (the SMTP transport, decision D5 / N147, pinned to 10.1.7 after the probe of N179).
+    expect(Object.keys(manifest.dependencies ?? {})).toEqual(["nodemailer", "pino"]);
+    expect(manifest.dependencies?.["nodemailer"]).toBe("10.1.7");
     expect(
       coreManifestProblems({ dependencies: { pino: "10.4.0", "@saas/db": "workspace:*" } }),
     ).toEqual(["dependencies lists @saas/db"]);

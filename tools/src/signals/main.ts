@@ -31,6 +31,13 @@ const READY_TIMEOUT_MS = 20_000;
 const EXIT_TIMEOUT_MS = 10_000;
 const UNREACHABLE_PASSWORD = "fake-not-a-secret";
 const INVALID_SECRET = "hunter2-SIGNALS-LEAK";
+// The worker validates its mail settings at startup (sub-step 6). The check has no mail server and sends nothing, so it uses the
+// in-memory transport, which the worker accepts outside production only. Nothing here is a credential.
+const WORKER_MAIL_ENV = {
+  MAIL_TRANSPORT: "memory",
+  MAIL_FROM: "no-reply@signals.example.test",
+  APP_BASE_URL: "http://127.0.0.1:5180",
+};
 
 const rootArgument = process.argv.indexOf("--root");
 const root = path.resolve(
@@ -222,6 +229,7 @@ async function main(): Promise<number> {
           RUNTIME_DATABASE_URL: runtimeUrl,
           LOG_LEVEL: "info",
           SHUTDOWN_TIMEOUT_MS: "5000",
+          ...WORKER_MAIL_ENV,
         },
         ready: target.ready,
         signal,
@@ -243,6 +251,7 @@ async function main(): Promise<number> {
       RUNTIME_DATABASE_URL: unreachableUrl,
       LOG_LEVEL: "info",
       SHUTDOWN_TIMEOUT_MS: "5000",
+      ...WORKER_MAIL_ENV,
     },
   });
   record(

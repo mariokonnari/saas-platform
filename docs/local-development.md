@@ -17,7 +17,7 @@ flowchart LR
     subgraph apps["Apps: each env.ts validates only its own variables"]
         web["apps/web, Vite dev server<br/>127.0.0.1:5180<br/>WEB_PORT, API_HOST, API_PORT"]
         api["apps/api, Fastify<br/>127.0.0.1:3100, GET /health<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>API_HOST, API_PORT, SHUTDOWN_TIMEOUT_MS"]
-        worker["apps/worker, waits for jobs<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>SHUTDOWN_TIMEOUT_MS"]
+        worker["apps/worker, waits for jobs<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>SHUTDOWN_TIMEOUT_MS, NODE_ENV,<br/>MAIL_TRANSPORT, SMTP_*, MAIL_FROM,<br/>APP_BASE_URL"]
         ops["apps/ops, command line<br/>bootstrap: ADMIN_DATABASE_URL and the 3 role URLs<br/>migrate: MIGRATION_DATABASE_URL<br/>erasure: ERASURE_DATABASE_URL (not built)"]
     end
 
@@ -39,7 +39,7 @@ flowchart LR
     api -.->|"later: data layer, step c onward"| pg
     worker -.->|"later"| pg
     ops -->|"bootstrap once, then migrate (step c2)"| pg
-    worker -.->|"later: jobs and email step"| mp
+    worker -->|"SMTP, sub-step 6"| mp
 
     note["ADMIN_DATABASE_URL is the compose superuser:<br/>only ops bootstrap and the test harness read it.<br/>The API and the worker use saas_runtime only."]
     note -.- envfile
@@ -164,6 +164,7 @@ Run from the repository root. `pnpm test` includes the `packages/db` tests, whic
 | `pnpm guard` | The skipped-test guard. **Run it after `pnpm test`:** it reads those reports and fails closed if they are missing. |
 | `pnpm build` | `tsc -b`, then any workspace build script (the web production build). |
 | `pnpm signals` | Starts the compiled api and worker, sends a real SIGTERM and SIGINT, and expects a clean exit. The worker connects to its database, so **`RUNTIME_DATABASE_URL` must name a migrated database** (`ops bootstrap`, then `ops migrate`); without it the worker cases fail. **Needs Linux:** on Windows it exits 2 with a message, on purpose. See "Continuous integration" below. |
+| `pnpm --filter @saas/core test:mailpit` | The Mailpit contract test (sub-step 6): sends through the real SMTP transport to Mailpit and reads the message back over its HTTP API. **Not part of `pnpm test`** (the skipped-test guard bans a test that skips itself when a service is absent), so start Mailpit first with `docker compose up -d --wait mailpit`; when it is not running the test FAILS and says so. It reads `MAILPIT_SMTP_PORT`, `MAILPIT_UI_PORT` and `MAILPIT_HOST` (default 127.0.0.1). Running it in CI is a landing row of the hardening step. |
 
 Packages are compiled (`tsc -b`), so an app sees `packages/shared` only after it is built. `pnpm dev` and `pnpm test` both build first.
 
@@ -227,7 +228,7 @@ If you change `POSTGRES_PORT`, also change the port inside the four `*_DATABASE_
 | App or command | Variables it reads |
 |---|---|
 | `apps/api` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL`, `API_HOST`, `API_PORT`, `SHUTDOWN_TIMEOUT_MS` |
-| `apps/worker` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL`, `SHUTDOWN_TIMEOUT_MS` |
+| `apps/worker` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL`, `SHUTDOWN_TIMEOUT_MS`, `NODE_ENV`, `MAIL_TRANSPORT`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER` and `SMTP_PASSWORD` (together or not at all), `MAIL_FROM`, `APP_BASE_URL` (sub-step 6; production refuses the in-memory transport, plain-text SMTP and an http base URL) |
 | `apps/web` (the Vite dev server, in `vite.config.ts`) | `WEB_PORT`, `API_HOST`, `API_PORT`. Never a database URL. |
 | `apps/ops` bootstrap | `ADMIN_DATABASE_URL`, `RUNTIME_DATABASE_URL`, `MIGRATION_DATABASE_URL`, `ERASURE_DATABASE_URL`, `LOG_LEVEL`. The only command that reads the admin credential, because it creates the three roles |
 | `apps/ops` migrate | `MIGRATION_DATABASE_URL`, `LOG_LEVEL`. The user in the URL must be `saas_migration` |

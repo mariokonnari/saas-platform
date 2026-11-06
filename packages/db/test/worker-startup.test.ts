@@ -39,9 +39,22 @@ async function brokenClone(
   return clone;
 }
 
+// The worker validates its mail settings at startup (sub-step 6); these tests are about the database, so they use the in-memory
+// transport, which the worker accepts outside production.
+const MAIL = {
+  MAIL_TRANSPORT: "memory",
+  MAIL_FROM: "no-reply@example.test",
+  APP_BASE_URL: "http://127.0.0.1:5180",
+};
+
 const startWorkerOn = (clone: CloneDatabase, stopWhen?: string) =>
   runWorker(
-    { RUNTIME_DATABASE_URL: clone.url.runtime, LOG_LEVEL: "info", SHUTDOWN_TIMEOUT_MS: "5000" },
+    {
+      RUNTIME_DATABASE_URL: clone.url.runtime,
+      LOG_LEVEL: "info",
+      SHUTDOWN_TIMEOUT_MS: "5000",
+      ...MAIL,
+    },
     stopWhen === undefined ? {} : { stopWhen },
   );
 
@@ -133,14 +146,18 @@ describe("the compiled worker when it cannot start", () => {
     async () => {
       const sentinel = randomBytes(12).toString("hex");
       const invalidUrl = `mysql://someone:${sentinel}@127.0.0.1:1/nothing`;
-      const invalid = await runWorker({ RUNTIME_DATABASE_URL: invalidUrl, LOG_LEVEL: "info" });
+      const invalid = await runWorker({
+        RUNTIME_DATABASE_URL: invalidUrl,
+        LOG_LEVEL: "info",
+        ...MAIL,
+      });
       expect(invalid.code).toBe(EXIT_CONFIG);
       expect(invalid.stderr).toContain("RUNTIME_DATABASE_URL");
       expect(invalid.log).toEqual([]);
       expect(invalid.stdout + invalid.stderr).not.toContain(sentinel);
 
       // The same when the variable is not set at all.
-      const unset = await runWorker({ LOG_LEVEL: "info" });
+      const unset = await runWorker({ LOG_LEVEL: "info", ...MAIL });
       expect(unset.code).toBe(EXIT_CONFIG);
       expect(unset.stderr).toContain("RUNTIME_DATABASE_URL");
       expect(unset.log).toEqual([]);

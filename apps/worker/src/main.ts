@@ -1,11 +1,14 @@
 import {
   createLogger,
+  createMemoryMailer,
+  createSmtpMailer,
   createShutdown,
   databaseErrorHandler,
   describeError,
   EXIT_CONFIG,
   EXIT_FAILURE,
   EXIT_UNAVAILABLE,
+  type Mailer,
 } from "@saas/core";
 import { createDatabase, createJobWorker, jobWorkerPoolSize } from "@saas/db";
 import { EnvError, loadProcessEnv, type WorkerEnv } from "./env.js";
@@ -27,6 +30,20 @@ function loadEnvOrExit(): WorkerEnv {
   }
 }
 
+function createMailer(settings: WorkerEnv): Mailer {
+  if (settings.MAIL_TRANSPORT === "memory") return createMemoryMailer({ from: settings.MAIL_FROM });
+  // The schema guarantees the host and the port for the smtp transport, and the user and the password together.
+  return createSmtpMailer({
+    host: settings.SMTP_HOST ?? "",
+    port: settings.SMTP_PORT ?? 0,
+    security: settings.SMTP_SECURE,
+    from: settings.MAIL_FROM,
+    ...(settings.SMTP_USER === undefined || settings.SMTP_PASSWORD === undefined
+      ? {}
+      : { auth: { user: settings.SMTP_USER, password: settings.SMTP_PASSWORD } }),
+  });
+}
+
 /** Handlers get this share of the shutdown limit to finish; the rest is left for closing the database. */
 const HANDLER_SHARE_OF_SHUTDOWN = 0.6;
 
@@ -46,7 +63,13 @@ const database = createDatabase({
 const jobWorker = createJobWorker({
   connectionString: env.RUNTIME_DATABASE_URL,
   database,
-  handlers: createHandlers(log),
+  handlers: createHandlers({
+    log,
+    mailer: createMailer(env),
+    baseUrl: env.APP_BASE_URL,
+    production: env.NODE_ENV === "production",
+    messageIdDomain: env.MAIL_FROM.slice(env.MAIL_FROM.lastIndexOf("@") + 1),
+  }),
   // The cron scheduler is wired in sub-step 5a and exercised in 5b; no real queue has a cron today.
   schedule: false,
   log,

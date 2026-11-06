@@ -175,6 +175,16 @@ describe("ADR 0007 and ADR 0008: lint fixtures that must fail", () => {
         "subpath",
         "node-modules",
       ],
+      // nodemailer only inside packages/core/src/mail (sub-step 6, decision D5, note N147): every import form.
+      "boundary:nodemailer": [
+        ...required.filter((form) => form !== "relative"),
+        "inline-type",
+        "dynamic-template",
+        "import-equals",
+        "import-type",
+        "subpath",
+        "node-modules",
+      ],
       // packages/core (ADR 0007 amendment of 2026-11-02): server-side infrastructure that imports neither the data layer nor an
       // app, and that only the server apps import.
       "boundary:core-isolation": [
@@ -320,6 +330,7 @@ describe("ADR 0007 and ADR 0008: lint fixtures that must fail", () => {
       "apps/api/src/static-log-allowed.ts",
       "packages/db/src/pgboss-allowed.ts",
       "packages/db/test/pgboss-allowed.ts",
+      "packages/core/src/mail/nodemailer-allowed.ts",
       "apps/web/src/allowed-imports.ts",
       "apps/api/src/clean.test.ts",
       "apps/api/src/not-a-test.ts",
