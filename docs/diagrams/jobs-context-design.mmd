@@ -1,0 +1,16 @@
+flowchart TD
+    %% Jobs and email, sub-step 1: how a handler gets its data access. DESIGNED HERE, ONLY THE ENQUEUE SIDE IS BUILT in this step
+    %% (decision note N146). Source of the diagram embedded in docs/project-brief.md. Keep the two in sync.
+    enq["Enqueue (inside the business transaction)<br/>payload = envelope + ids only.<br/>NEVER a VerifiedContext, a role or a user object"]
+    enq --> run["Worker claims the job, validates the payload with the registry's Zod schema"]
+    run --> kind{"scope of the queue<br/>in the registry"}
+    kind -->|"system"| sys["ctx.unscoped(use): the global-table allowlist only (ADR 0005 rule 8).<br/>BUILT in this step"]
+    kind -->|"tenant"| ten["JobContext, organization-bound: issued by the job layer after it finds the organization,<br/>carries organizationId only (no user, no role), recorded in a private WeakSet.<br/>Narrower scope than a member's. A missing or foreign entity is a no-op.<br/>NOT BUILT: built with the first real tenant job (orgs and invites). Register row 24, Proposed"]
+    ten --> actor{"does the job act as the person?"}
+    actor -->|"no (default)"| done1["Runs bound to the organization<br/>(authorization happened when the action was accepted, ADR 0005 rule 4)"]
+    actor -->|"yes: optional ctx.verifyActor()"| va["verifyMembership(db, actorUserId, organizationId) again at run time:<br/>null after the person was removed, and the job refuses (ADR 0002 rule 7)"]
+
+    classDef built fill:#d1fae5,stroke:#047857,color:#1f2937
+    classDef later fill:#fde68a,stroke:#b45309,color:#1f2937
+    class sys built
+    class ten,va later

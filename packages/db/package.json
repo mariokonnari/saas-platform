@@ -11,6 +11,10 @@
     ".": {
       "types": "./dist/src/index.d.ts",
       "default": "./dist/src/index.js"
+    },
+    "./ops": {
+      "types": "./dist/src/ops.d.ts",
+      "default": "./dist/src/ops.js"
     }
   },
   "dependencies": {

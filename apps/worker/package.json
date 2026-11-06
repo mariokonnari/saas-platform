@@ -5,9 +5,11 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
-    "dev": "node --watch --env-file-if-exists=../../.env dist/src/main.js"
+    "dev": "node --watch --env-file-if-exists=../../.env dist/src/main.js",
+    "demo:email": "node --env-file-if-exists=../../.env dist/src/dev/demo-email.js"
   },
   "dependencies": {
+    "@saas/core": "workspace:*",
     "@saas/db": "workspace:*",
     "@saas/shared": "workspace:*",
     "zod": "4.6.7"

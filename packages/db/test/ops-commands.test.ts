@@ -5,7 +5,7 @@ import path from "node:path";
 import pg from "pg";
 import { getRollbackPlans } from "pg-boss";
 import { afterAll, describe, expect, it } from "vitest";
-import { migrateDatabase } from "../src/index.js";
+import { migrateDatabase } from "../src/ops.js";
 import { ROLE_NAMES } from "../src/roles/names.js";
 import { trackThrowawayDatabases, type ThrowawayDatabase } from "./support/database.js";
 import {

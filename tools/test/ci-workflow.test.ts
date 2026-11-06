@@ -112,6 +112,19 @@ describe("ADR 0008: the CI workflow, jobs", () => {
     expect(indexOfLine(jobs().get("signals")!, /run: pnpm signals$/)).toBeGreaterThan(-1);
   });
 
+  it("signals prepares its database like a deploy, in this order: install, compile, ops bootstrap, ops migrate, then the check", () => {
+    const lines = jobs().get("signals")!;
+    const order = [
+      /run: pnpm install --frozen-lockfile$/,
+      /run: pnpm exec tsc -b$/,
+      /run: pnpm --filter @saas\/ops bootstrap$/,
+      /run: pnpm --filter @saas\/ops migrate$/,
+      /run: pnpm signals$/,
+    ].map((pattern) => indexOfLine(lines, pattern));
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
   it("every script the workflow runs exists in package.json", () => {
     const scripts = (JSON.parse(read("package.json")) as { scripts: Record<string, string> })
       .scripts;
@@ -226,7 +239,9 @@ describe("ADR 0008: the CI workflow, PostgreSQL service and Playwright", () => {
 
 // The database in CI (sub-step D of the runnable spike, reworked in step c2). The tests of packages/db need a
 // real PostgreSQL, so the two jobs that run them, check and guard, get the same service. Since step c2 each of
-// those two test steps receives FOUR credentials (register row 20): the admin, which is the service's own
+// those two test steps receives FOUR credentials (register row 20); since sub-step 5c of the jobs step the signals job
+// has the same service too and prepares it with `ops bootstrap` and `ops migrate`, each step with only the credentials it
+// needs (see MAY_HOLD below). The four: the admin, which is the service's own
 // superuser, and the three roles of the brief's "Database roles" section, with their fixed user names and
 // three different fake passwords. These rules are a function of the workflow text so that each one can be
 // shown to fail on a copy with one deliberate change.
@@ -260,13 +275,15 @@ function databasePolicyProblems(workflowText: string): string[] {
   };
 
   const checkService = serviceOf("check");
-  const guardService = serviceOf("guard");
-  if (checkService === undefined) problems.push("check has no postgres service");
-  if (guardService === undefined) problems.push("guard has no postgres service");
-  if (checkService !== undefined && guardService !== undefined && checkService !== guardService) {
-    problems.push("check and guard do not have the same postgres service");
+  for (const job of ["check", "guard", "signals"]) {
+    if (serviceOf(job) === undefined) problems.push(`${job} has no postgres service`);
   }
-  if (serviceOf("signals") !== undefined) problems.push("signals has a service it does not need");
+  for (const job of ["guard", "signals"]) {
+    const mine = serviceOf(job);
+    if (checkService !== undefined && mine !== undefined && checkService !== mine) {
+      problems.push(`check and ${job} do not have the same postgres service`);
+    }
+  }
 
   const field = (name: string) =>
     new RegExp(`^\\s+${name}: (\\S+)$`, "m").exec(checkService ?? "")?.[1];
@@ -277,44 +294,82 @@ function databasePolicyProblems(workflowText: string): string[] {
     problems.push("the service does not publish 5432:5432");
   }
 
-  // Each credential appears exactly twice, once in the step that runs the tests of check and once in that of
-  // guard, and nowhere else: not job-wide, not in signals, not in a step that has nothing to do with the database.
+  // Which step of which job may hold which credentials (register row 20, sub-step 5c). Nothing else holds one: not
+  // job-wide, not in a step that has nothing to do with the database. In signals the least privilege is per step.
   const expectedAdmin = `postgres://${user}:${password}@127.0.0.1:5432/${database}`;
-  const found: Array<{ job: string; name: string; value: string; step: string }> = [];
+  const steps: Array<{ job: string; run: string; names: string[]; values: Map<string, string> }> =
+    [];
   for (const [job, body] of perJob) {
-    body.forEach((line, index) => {
-      const match = new RegExp(`^\\s+(${CREDENTIAL_VARIABLES.join("|")}): (\\S+)$`).exec(line);
-      if (!match) return;
-      const before = body.slice(0, index);
-      const stepStart = before.map((entry) => entry.startsWith("      - name:")).lastIndexOf(true);
-      found.push({
-        job,
-        name: match[1]!,
-        value: match[2]!,
-        step: before.slice(stepStart).join("\n"),
-      });
-    });
+    let step: (typeof steps)[number] | undefined;
+    for (const line of body) {
+      if (line.startsWith("      - name:")) {
+        steps.push((step = { job, run: "", names: [], values: new Map() }));
+        continue;
+      }
+      if (step === undefined) continue;
+      const run = /^ {8}run: (.+)$/.exec(line);
+      if (run) step.run = run[1]!;
+      const credential = new RegExp(`^\\s+(${CREDENTIAL_VARIABLES.join("|")}): (\\S+)$`).exec(line);
+      if (credential) {
+        step.names.push(credential[1]!);
+        step.values.set(credential[1]!, credential[2]!);
+      }
+    }
   }
+  const TEST_STEP = { run: "pnpm test", names: CREDENTIAL_VARIABLES };
+  const MAY_HOLD: Record<string, Array<{ run: string; names: string[] }>> = {
+    check: [TEST_STEP],
+    guard: [TEST_STEP],
+    signals: [
+      { run: "pnpm --filter @saas/ops bootstrap", names: CREDENTIAL_VARIABLES },
+      { run: "pnpm --filter @saas/ops migrate", names: ["MIGRATION_DATABASE_URL"] },
+      { run: "pnpm signals", names: ["RUNTIME_DATABASE_URL"] },
+    ],
+  };
   for (const name of CREDENTIAL_VARIABLES) {
-    const count = found.filter((entry) => entry.name === name).length;
-    if (count !== 2) problems.push(`${name} appears ${count} times, expected 2`);
+    const count = steps.reduce((sum, step) => sum + step.names.filter((n) => n === name).length, 0);
+    const expected = Object.values(MAY_HOLD)
+      .flat()
+      .filter((entry) => entry.names.includes(name)).length;
+    if (count !== expected) problems.push(`${name} appears ${count} times, expected ${expected}`);
   }
-  for (const entry of found) {
-    if (!["check", "guard"].includes(entry.job)) {
-      problems.push(`the database URL ${entry.name} is in the ${entry.job} job`);
-    }
-    if (!/run: pnpm test$/m.test(entry.step)) {
-      problems.push(`the ${entry.name} in ${entry.job} is not in the step that runs the tests`);
+  for (const step of steps) {
+    const allowed = MAY_HOLD[step.job]?.find((entry) => entry.run === step.run);
+    for (const name of step.names) {
+      if (!allowed?.names.includes(name)) {
+        problems.push(
+          `the ${name} in ${step.job} is not in a step that may hold it ("${step.run}")`,
+        );
+      }
     }
   }
-  for (const job of ["check", "guard"]) {
-    const names = new Set(found.filter((entry) => entry.job === job).map((entry) => entry.name));
-    for (const name of CREDENTIAL_VARIABLES) {
-      if (!names.has(name)) problems.push(`${job} passes no ${name}`);
+  for (const [job, list] of Object.entries(MAY_HOLD)) {
+    for (const entry of list) {
+      const step = steps.find((candidate) => candidate.job === job && candidate.run === entry.run);
+      if (step === undefined) {
+        problems.push(`${job} has no step "${entry.run}"`);
+        continue;
+      }
+      for (const name of entry.names) {
+        if (!step.names.includes(name)) problems.push(`${job} passes no ${name} to "${entry.run}"`);
+      }
     }
-    const mine = found.filter((entry) => entry.job === job);
-    const admin = mine.find((entry) => entry.name === "ADMIN_DATABASE_URL");
-    if (admin && admin.value !== expectedAdmin) {
+  }
+
+  for (const job of Object.keys(MAY_HOLD)) {
+    // Every credential of a job has one value in all of its steps, so the steps cannot disagree.
+    const values = new Map<string, Set<string>>();
+    for (const step of steps.filter((candidate) => candidate.job === job)) {
+      for (const [name, value] of step.values) {
+        values.set(name, (values.get(name) ?? new Set()).add(value));
+      }
+    }
+    for (const [name, set] of values) {
+      if (set.size > 1)
+        problems.push(`the ${name} in ${job} has different values in different steps`);
+    }
+    const admin = [...(values.get("ADMIN_DATABASE_URL") ?? [])][0];
+    if (admin !== undefined && admin !== expectedAdmin) {
       problems.push(`the ADMIN_DATABASE_URL in ${job} does not match the service`);
     }
     // The three roles: their fixed user names, the same server and database as the service, and three
@@ -322,11 +377,11 @@ function databasePolicyProblems(workflowText: string): string[] {
     const passwords = new Map<string, string>();
     if (password !== undefined) passwords.set("service", password);
     for (const [name, role] of Object.entries(ROLE_USERS)) {
-      const entry = mine.find((candidate) => candidate.name === name);
-      if (!entry) continue;
+      const value = [...(values.get(name) ?? [])][0];
+      if (value === undefined) continue;
       let parsed: URL;
       try {
-        parsed = new URL(entry.value);
+        parsed = new URL(value);
       } catch {
         problems.push(`the ${name} in ${job} is not a URL`);
         continue;
@@ -358,7 +413,7 @@ function databasePolicyProblems(workflowText: string): string[] {
 }
 
 describe("ADR 0008: the database in CI (sub-step D, reworked in step c2)", () => {
-  it("check and guard have the same service, only they receive the four credentials, and each is what it should be", () => {
+  it("check, guard and signals have the same service, only the listed steps receive credentials, and each is what it should be", () => {
     expect(databasePolicyProblems(workflow)).toEqual([]);
   });
 
@@ -374,8 +429,13 @@ describe("ADR 0008: the database in CI (sub-step D, reworked in step c2)", () =>
     expect(code).not.toContain("secrets.");
   });
 
-  const SIGNALS_STEP =
-    "      - name: Send real SIGTERM and SIGINT to the compiled api and worker\n        run: pnpm signals";
+  // The head of the env block of the step that runs `pnpm signals`: a line put after it lands in that step.
+  const SIGNALS_ENV = "        run: pnpm signals\n        env:\n";
+  const MIGRATE_ENV = "        run: pnpm --filter @saas/ops migrate\n        env:\n";
+  const RUNTIME_LINE =
+    "          RUNTIME_DATABASE_URL: postgres://saas_runtime:ci-runtime-not-a-secret@127.0.0.1:5432/ci\n";
+  const ADMIN_LINE =
+    "          ADMIN_DATABASE_URL: postgres://ci:ci-only-not-a-secret@127.0.0.1:5432/ci\n";
   const LINT_STEP = "      - name: Lint and format check\n        run: pnpm lint";
   const ADMIN_ENV =
     "        env:\n          ADMIN_DATABASE_URL: postgres://ci:ci-only-not-a-secret@127.0.0.1:5432/ci";
@@ -408,9 +468,44 @@ describe("ADR 0008: the database in CI (sub-step D, reworked in step c2)", () =>
       "ADMIN_DATABASE_URL in check does not match the service",
     ],
     [
-      "the admin URL in the signals job",
-      (text: string) => text.replace(SIGNALS_STEP, `${SIGNALS_STEP}\n${ADMIN_ENV}`),
-      "the database URL ADMIN_DATABASE_URL is in the signals job",
+      "the admin URL in the step that runs the signals check (it needs only the runtime role)",
+      (text: string) => text.replace(SIGNALS_ENV, `${SIGNALS_ENV}${ADMIN_LINE}`),
+      'the ADMIN_DATABASE_URL in signals is not in a step that may hold it ("pnpm signals")',
+    ],
+    [
+      "the runtime URL also in the migrate step (which needs only the migration role)",
+      (text: string) => text.replace(MIGRATE_ENV, `${MIGRATE_ENV}${RUNTIME_LINE}`),
+      'the RUNTIME_DATABASE_URL in signals is not in a step that may hold it ("pnpm --filter @saas/ops migrate")',
+    ],
+    [
+      "the runtime URL missing from the signals check",
+      (text: string) =>
+        text.replace(`${SIGNALS_ENV}${RUNTIME_LINE}`, "        run: pnpm signals\n"),
+      'signals passes no RUNTIME_DATABASE_URL to "pnpm signals"',
+    ],
+    [
+      "the signals job without its service",
+      (text: string) =>
+        text.replace(/( {2}signals:[\s\S]*?) {4}services:[\s\S]*? {4}steps:/, "$1    steps:"),
+      "signals has no postgres service",
+    ],
+    [
+      "a different image tag in the signals service",
+      (text: string) =>
+        text.replace(
+          /( {2}signals:[\s\S]*?image: )postgres:18\.6-trixie/,
+          "$1postgres:17.5-trixie",
+        ),
+      "check and signals do not have the same postgres service",
+    ],
+    [
+      "the migrate step removed from signals",
+      (text: string) =>
+        text.replace(
+          / {6}- name: Migrate the database[^\n]*\n {8}run: [^\n]*\n {8}env:\n {10}MIGRATION_DATABASE_URL: \S+\n\n/,
+          "",
+        ),
+      'signals has no step "pnpm --filter @saas/ops migrate"',
     ],
     [
       "a job-level env block",
@@ -424,7 +519,7 @@ describe("ADR 0008: the database in CI (sub-step D, reworked in step c2)", () =>
     [
       "the admin URL in a step that has nothing to do with the database (lint)",
       (text: string) => text.replace(LINT_STEP, `${LINT_STEP}\n${ADMIN_ENV}`),
-      "ADMIN_DATABASE_URL appears 3 times",
+      "ADMIN_DATABASE_URL appears 4 times, expected 3",
     ],
     [
       "the port not published",
@@ -467,7 +562,7 @@ describe("ADR 0008: the database in CI (sub-step D, reworked in step c2)", () =>
     [
       "the erasure URL missing from the guard",
       (text: string) => text.replace(/( {2}guard:[\s\S]*?)\n {10}ERASURE_DATABASE_URL: \S+/, "$1"),
-      "ERASURE_DATABASE_URL appears 1 times",
+      "ERASURE_DATABASE_URL appears 2 times, expected 3",
     ],
   ])("negative control: %s is rejected", (_name, mutate, expected) => {
     const changed = mutate(workflow);

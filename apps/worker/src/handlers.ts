@@ -1,0 +1,127 @@
+import {
+  MailerError,
+  messageIdFor,
+  testEmail,
+  buildLink,
+  type Mailer,
+  type RenderedEmail,
+} from "@saas/core";
+import { PermanentJobError, type JobHandlers } from "@saas/db";
+import type { EmailTemplate } from "@saas/shared";
+
+/** The part of a logger the handlers need. @saas/core's logger fits. */
+export interface HandlerLog {
+  info(fields: Record<string, unknown>, message: string): void;
+  warn(fields: Record<string, unknown>, message: string): void;
+}
+
+export interface HandlerDeps {
+  log: HandlerLog;
+  mailer: Mailer;
+  /** `APP_BASE_URL`: every link in a message starts here. */
+  baseUrl: string;
+  /** Whether the base URL must be https (`NODE_ENV=production`). */
+  production: boolean;
+  /** The domain of `MAIL_FROM`: the right-hand side of the Message-ID. */
+  messageIdDomain: string;
+}
+
+/** The user of the job no longer exists (deleted or erased between the enqueue and the send). Retrying cannot bring it back. */
+export class RecipientGoneError extends PermanentJobError {
+  override name = "RecipientGoneError";
+  readonly code = "RECIPIENT_GONE";
+}
+
+/** The mail server refused the message for good (an SMTP 5xx, or a message the guard refused). `code` is the mailer's code and reply code. */
+export class MailRejectedError extends PermanentJobError {
+  override name = "MailRejectedError";
+  readonly code: string;
+  constructor(cause: MailerError) {
+    super("the mail was rejected");
+    this.code =
+      cause.responseCode === undefined ? cause.code : `${cause.code}:${cause.responseCode}`;
+  }
+}
+
+function render(
+  template: EmailTemplate,
+  name: string,
+  link: (path: string) => string,
+): RenderedEmail {
+  switch (template) {
+    case "test-email":
+      return testEmail({ name, link });
+  }
+}
+
+/**
+ * The job handlers of the worker, one per system queue of the registry (a missing one is a compile error).
+ *
+ * `email.send` (sub-step 6, replacing the TEMPORARY handler of 5a). The payload holds a user id and a template NAME, never an
+ * address (ADR 0005 rule 3): the address is read here, through the unscoped scope, and lives only in memory for the send.
+ *
+ *   1. Read the user. The scope's transaction CLOSES before the send, so a slow mail server never holds a database connection.
+ *      A user that is gone is a `RecipientGoneError` (permanent, a distinct class): a dead-letter entry that support can find.
+ *   2. Render the template and send, with a Message-ID made from the JOB id. A retry of the same job sends the same Message-ID.
+ *   3. A permanent `MailerError` becomes a `MailRejectedError` (a `PermanentJobError`: dead-letter queue, no retries). A transient
+ *      one is rethrown and the policy retries it with backoff (5 retries).
+ *
+ * THE DUPLICATE WINDOW, as ADR 0005 accepted it and decision D6 kept it (no send ledger, note N144): if this process sends and
+ * then dies, or the connection to the database fails, before pg-boss records the job as completed, the job runs again and the
+ * message is sent twice. The two copies carry the SAME Message-ID, so a person or a mail client can recognize the duplicate; nothing
+ * suppresses it. Two jobs enqueued with the same dedupe key after the first completed are two jobs, with two Message-IDs.
+ *
+ * Logging: ids, the template name, the attempt and, on a failure, the kind, the error class, the code and the reply code. Never an
+ * address, a subject, a body, a link or an SMTP error message (those echo `RCPT TO:<address>`).
+ */
+export function createHandlers({
+  log,
+  mailer,
+  baseUrl,
+  production,
+  messageIdDomain,
+}: HandlerDeps): JobHandlers {
+  return {
+    "email.send": async ({ payload, jobId, attempt, correlationId, signal }, context) => {
+      const ids = {
+        jobId,
+        userId: payload.userId,
+        template: payload.template,
+        correlationId,
+        attempt,
+      };
+
+      const user = await context.unscoped((scope) => scope.users.findById(payload.userId));
+      if (user === null) {
+        log.warn(ids, "email recipient no longer exists");
+        throw new RecipientGoneError("the recipient no longer exists");
+      }
+
+      const message = render(payload.template, user.name, (path) =>
+        buildLink(baseUrl, path, {}, { production }),
+      );
+      signal.throwIfAborted();
+      try {
+        await mailer.send({
+          to: user.email,
+          ...message,
+          messageId: messageIdFor(jobId, messageIdDomain),
+        });
+      } catch (error) {
+        if (!(error instanceof MailerError)) throw error;
+        log.warn(
+          {
+            ...ids,
+            kind: error.kind,
+            errorClass: error.name,
+            errorCode: error.code,
+            ...(error.responseCode === undefined ? {} : { responseCode: error.responseCode }),
+          },
+          "email send failed",
+        );
+        throw error.kind === "permanent" ? new MailRejectedError(error) : error;
+      }
+      log.info(ids, "email sent");
+    },
+  };
+}

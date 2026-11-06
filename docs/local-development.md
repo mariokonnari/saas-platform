@@ -17,7 +17,7 @@ flowchart LR
     subgraph apps["Apps: each env.ts validates only its own variables"]
         web["apps/web, Vite dev server<br/>127.0.0.1:5180<br/>WEB_PORT, API_HOST, API_PORT"]
         api["apps/api, Fastify<br/>127.0.0.1:3100, GET /health<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>API_HOST, API_PORT, SHUTDOWN_TIMEOUT_MS"]
-        worker["apps/worker, waits for jobs<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>SHUTDOWN_TIMEOUT_MS"]
+        worker["apps/worker, waits for jobs<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>SHUTDOWN_TIMEOUT_MS, NODE_ENV,<br/>MAIL_TRANSPORT, SMTP_*, MAIL_FROM,<br/>APP_BASE_URL"]
         ops["apps/ops, command line<br/>bootstrap: ADMIN_DATABASE_URL and the 3 role URLs<br/>migrate: MIGRATION_DATABASE_URL<br/>erasure: ERASURE_DATABASE_URL (not built)"]
     end
 
@@ -37,9 +37,10 @@ flowchart LR
     envfile --> ops
 
     api -.->|"later: data layer, step c onward"| pg
-    worker -.->|"later"| pg
+    worker -->|"job queue, pg-boss (sub-step 5)"| pg
+    demo["apps/worker demo:email<br/>development only, runtime role"] -->|"user + job, one transaction"| pg
     ops -->|"bootstrap once, then migrate (step c2)"| pg
-    worker -.->|"later: jobs and email step"| mp
+    worker -->|"SMTP, sub-step 6"| mp
 
     note["ADMIN_DATABASE_URL is the compose superuser:<br/>only ops bootstrap and the test harness read it.<br/>The API and the worker use saas_runtime only."]
     note -.- envfile
@@ -80,7 +81,7 @@ Check that it works:
 
 ```powershell
 docker compose exec postgres psql -U saas_dev -d saas_dev -c "SELECT version();"   # expect PostgreSQL 18.x
-# Mailpit's web UI (captured emails): http://localhost:8025
+# Mailpit's web UI (captured emails): http://127.0.0.1:8025
 ```
 
 Stop the services:
@@ -144,12 +145,137 @@ sequenceDiagram
 
 | Process | 0 | 1 | other |
 |---|---|---|---|
-| `apps/api`, `apps/worker` | clean shutdown | runtime failure, failed or timed-out shutdown | **78**: invalid configuration, the message names the variables and never their values |
+| `apps/api`, `apps/worker` | clean shutdown | runtime failure, failed or timed-out shutdown | **78**: invalid configuration, the message names the variables and never their values. **69** (worker): the database is unreachable or not migrated; a supervisor may restart it |
 | `apps/ops` | done (and `help`) | the command failed, **or is not implemented yet** (a pipeline must stop) | **64**: no command or an unknown command |
 
 Windows: Ctrl+C reaches the handlers, but `taskkill` and `process.kill("SIGTERM")` end a Node process at once without running them, so the real-signal path cannot be shown on this machine. The shutdown function is tested directly instead, with a fake clock (`apps/api/src/shutdown.test.ts`).
 
 **A clean build:** delete the `dist/` folders (and `apps/web/build/`). Each project keeps its incremental build state inside its own output folder, so that is a complete reset. (When the state sat beside the output, deleting only `dist/` made `tsc -b` think the project was up to date and skip the rebuild.)
+
+## See an email sent: the worker and the demo (jobs and email)
+
+Everyday analogy: the API (later) will drop a note in a tray (a row in the database) saying "send this person a message". The worker is the clerk who watches the tray, writes the message and posts it. Mailpit is a letterbox that catches every letter instead of delivering it. `demo:email` is you dropping one note in the tray by hand, so you can watch the clerk work. Source of the flow: [docs/diagrams/jobs-email-flow.mmd](diagrams/jobs-email-flow.mmd).
+
+Windows PowerShell, from the repository root. Docker Desktop must be running.
+
+**1. Start PostgreSQL and Mailpit.**
+
+```powershell
+docker compose up -d --wait
+docker compose ps            # both should say "healthy"
+```
+
+**2. Check your `.env`.** The demo needs the four database URLs and the mail variables. If you have no `.env`, `Copy-Item .env.example .env` is all there is to do. If you have one from an earlier step, this lists the names that `.env.example` has and your `.env` lacks (names only, never values):
+
+```powershell
+$have = Get-Content .env | Where-Object { $_ -match '^\s*[A-Z_]+\s*=' } | ForEach-Object { ($_ -split '=')[0].Trim() }
+Get-Content .env.example | Where-Object { $_ -match '^[A-Z_]+=' } | ForEach-Object { ($_ -split '=')[0] } | Where-Object { $have -notcontains $_ }
+```
+
+Copy every line it names from `.env.example` (lines such as `MAIL_TRANSPORT` and the ports have defaults, so a missing one is harmless). What matters for the demo:
+
+| Variable | Value in `.env.example` | Used by |
+|---|---|---|
+| `ADMIN_DATABASE_URL`, `RUNTIME_DATABASE_URL`, `MIGRATION_DATABASE_URL`, `ERASURE_DATABASE_URL` | four URLs on `127.0.0.1:54320`, four different users | `ops bootstrap` (all four), `ops migrate` (migration), the worker and the demo (**runtime only**) |
+| `MAIL_TRANSPORT` | `smtp` (the default if the line is missing) | the worker |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE` | `127.0.0.1`, `1025`, `none` (plain text: fine for a local catcher, refused in production) | the worker |
+| `MAIL_FROM` | `no-reply@saas.example.test` | the worker; the domain is the right-hand side of the `Message-ID` |
+| `APP_BASE_URL` | `http://127.0.0.1:5180` | the worker; every link in a message starts here |
+| `MAILPIT_SMTP_PORT`, `MAILPIT_UI_PORT` | `1025`, `8025` | `compose.yaml` |
+
+**3. Build, create the roles, migrate.** Both ops commands are safe to repeat. `migrate` also creates the job queue; without it the worker exits with code 69.
+
+```powershell
+pnpm install
+pnpm build
+pnpm --filter "@saas/ops" bootstrap
+pnpm --filter "@saas/ops" migrate
+```
+
+You should see `the job queues are in place (2 created, ...)` the first time and `0 created` afterwards.
+
+**4. Terminal 1: start the worker.** Leave it running; this is where you read what happens.
+
+```powershell
+pnpm --filter "@saas/worker" dev
+```
+
+Expect one line: `"msg":"worker started"`. (The worker is `node --watch` on `apps/worker/dist`: after you edit its code, run `pnpm build` and it restarts.)
+
+**5. Terminal 2: queue one email.**
+
+```powershell
+pnpm --filter "@saas/worker" demo:email alice@example.test
+```
+
+It prints `queued`, a `job id` and a `correlation id` (and never a mail setting). In one database transaction it created the user (with a demo name; a user that already has the address is left unchanged) and the job. Within a few seconds, terminal 1 prints, with the same job id and correlation id:
+
+- `"msg":"job started"` (attempt 1)
+- `"msg":"email sent"`, then `"msg":"job completed"` with `"outcome":"completed"`
+
+The address is **not** in any worker line: the job holds a user id and a template name, and the worker logs ids only.
+
+**6. Open http://127.0.0.1:8025.** The message "Test email" is there, sent to `alice@example.test`. Open it and look at the headers: `Message-ID` is `<job id>@saas.example.test`, with the job id from step 5. If a worker ever sends the same job twice (it can: see the duplicate window, note N144), both copies carry the same `Message-ID`.
+
+**7. The retry experiment, with the real timings.** Stop the catcher, queue an email, watch the worker fail and retry, start the catcher.
+
+```powershell
+docker compose stop mailpit
+pnpm --filter "@saas/worker" demo:email bob@example.test
+# watch terminal 1 for the first "will be retried" line, then:
+docker compose start mailpit
+```
+
+The real policy is in `packages/shared/src/jobs.ts`: `retryLimit 5`, `retryDelaySeconds 30`, `retryBackoff true`, `retryDelayMaxSeconds 900`. The formula pg-boss 12.38.0 applies (`plans.js`, the statement that fails a job) makes the wait before retry *n* equal to `30 s x 2^(n-1) x (a random factor from 1 to 2)`, capped at 900 s. The random factor is jitter, so two jobs do not retry in the same second.
+
+| Retry | Wait after the failure |
+|---|---|
+| 1 | **30 to 60 s** |
+| 2 | 60 to 120 s |
+| 3 | 120 to 240 s |
+| 4 | 240 to 480 s |
+| 5 | 480 to 900 s (the cap) |
+
+That is 6 attempts in all. After the fifth retry fails, the job goes to the dead-letter queue `email.send.dead` and the worker logs an error. From the first failure to that point: at least 930 s (15.5 minutes) and at most 1800 s (30 minutes), **plus** the time each failed attempt itself takes. So expect the first retry **30 to 60 seconds after the first failure**: you have time to start Mailpit again. When the next attempt finds Mailpit up, you see `email sent` and the message in the UI, with the same `Message-ID` that the failed attempts would have used.
+
+What a failed attempt looks like in terminal 1: `"msg":"email send failed"` with `"kind":"transient"` and an `errorCode`, then `"msg":"job failed, will be retried"` with `"outcome":"retry"`, and the next attempt starts with a higher `attempt` number. How long a failed attempt takes depends on how the connection fails: a refused connection is immediate; a connection that goes nowhere waits for the 10-second connect timeout. **Not measured on this Windows machine** (a "not proven" item, note N186): in the Linux container, a stopped Mailpit gave `ETIMEDOUT` after about 10 s.
+
+Mailpit keeps its messages in memory: stopping it **deletes the messages it had caught** (seen in the Linux run). That is expected.
+
+To see the rows: `docker compose exec postgres psql -U saas_dev -d saas_dev -c "select state, retry_count, left(id::text, 8) as id from pgboss.job order by created_on"` (as the container's superuser; no application role is used for looking).
+
+**What was tested with short delays.** The proof in the brief (note N186) used 2-second delays, set through an internal seam (`ensureQueuesFor` with a copy of the registry), only to make the run short. The waits it logged (4.0 s and 8.0 s) fit the same formula. The real policy is unchanged, and `ops migrate` puts it back.
+
+**8. Stop.** Ctrl+C in terminal 1 (the worker finishes the running job and exits), then `docker compose down` (keeps the data) or `docker compose down -v` (deletes it).
+
+### The demo command is development only
+
+`demo:email` refuses to run when `NODE_ENV=production` (exit code 78 and a message) and checks its argument with the same guard as the mailer (exit code 64). It uses the runtime role only, reads no mail setting, and prints a job id and a correlation id. `main.ts` does not import it and no script other than `demo:email` names it; tests check all of that (`apps/worker/test/demo-email.test.ts`). It **is** compiled into `dist/` with everything else, as the test files are: there is no separate production build yet, and the deploy step must leave `dist/**/dev/` out of the image (a landing row in the brief).
+
+### Exit codes of the demo and the worker
+
+| Code | Meaning | What to do |
+|---|---|---|
+| 0 | done | |
+| 1 | the job was deduplicated (demo), or a runtime failure | read the output |
+| 64 | the demo got no address, two, or one the mailer would refuse | give one plain address such as `name@host` |
+| 69 | a dependency is down: the database is unreachable, or `ops migrate` has not run (a missing job queue or schema) | `docker compose ps`, then `ops migrate`; a supervisor may restart the worker |
+| 78 | invalid configuration, or the demo in production; the message **names the variable** and never its value | fix that variable in `.env`; restarting does not help |
+
+### Troubleshooting the demo
+
+| Symptom | Cause and fix |
+|---|---|
+| The worker exits with 78 and names `MAIL_FROM`, `SMTP_HOST`, `SMTP_PORT` or `APP_BASE_URL` | That variable is missing or invalid in `.env`. Copy it from `.env.example` (step 2). |
+| The worker or the demo exits with 69 | The database is down or not migrated. `docker compose ps`; if it is up, run step 3 again. The worker's line `worker failed to start` carries only an error class and a code (for example `ECONNREFUSED`), never the connection string. |
+| `demo:email` says `RUNTIME_DATABASE_URL` must be set | `.env` has no such line, or the command did not run through `pnpm --filter`, which sets the folder `../../.env` is read from. Use the command exactly as shown. |
+| `demo:email` printed `queued` but nothing happens | The worker is not running (terminal 1), or it exited. The job waits in the database and runs when a worker starts. |
+| The worker logs `email send failed` again and again | The catcher is down or the SMTP settings are wrong. `docker compose ps`; check `SMTP_HOST`, `SMTP_PORT` and `SMTP_SECURE=none`. |
+| `Cannot find module ... dist/src/dev/demo-email.js` | Not built yet. `pnpm build`. |
+| The message is not in http://127.0.0.1:8025 | Mailpit was restarted (it forgets its messages), or the port in `.env` differs (`MAILPIT_UI_PORT`). |
+| `job queue is missing, run ops migrate` | Step 3 was skipped, or the database was recreated. |
+
+**Where to look:** terminal 1 (the worker's JSON lines), `docker compose ps`, `docker compose logs mailpit`, `docker compose logs postgres`, and the `pgboss.job` rows (command above).
 
 ## Checks
 
@@ -163,7 +289,8 @@ Run from the repository root. `pnpm test` includes the `packages/db` tests, whic
 | `pnpm test` | Builds, deletes old reports, then runs Vitest in every workspace. Writes `reports/vitest/<workspace>.json`. |
 | `pnpm guard` | The skipped-test guard. **Run it after `pnpm test`:** it reads those reports and fails closed if they are missing. |
 | `pnpm build` | `tsc -b`, then any workspace build script (the web production build). |
-| `pnpm signals` | Starts the compiled api and worker, sends a real SIGTERM and SIGINT, and expects a clean exit. **Needs Linux:** on Windows it exits 2 with a message, on purpose. See "Continuous integration" below. |
+| `pnpm signals` | Starts the compiled api and worker, sends a real SIGTERM and SIGINT, and expects a clean exit. The worker connects to its database, so **`RUNTIME_DATABASE_URL` must name a migrated database** (`ops bootstrap`, then `ops migrate`); without it the worker cases fail. **Needs Linux:** on Windows it exits 2 with a message, on purpose. See "Continuous integration" below. |
+| `pnpm --filter @saas/core test:mailpit` | The Mailpit contract test (sub-step 6): sends through the real SMTP transport to Mailpit and reads the message back over its HTTP API. **Not part of `pnpm test`** (the skipped-test guard bans a test that skips itself when a service is absent), so start Mailpit first with `docker compose up -d --wait mailpit`; when it is not running the test FAILS and says so. It reads `MAILPIT_SMTP_PORT`, `MAILPIT_UI_PORT` and `MAILPIT_HOST` (default 127.0.0.1). Running it in CI is a landing row of the hardening step. |
 
 Packages are compiled (`tsc -b`), so an app sees `packages/shared` only after it is built. `pnpm dev` and `pnpm test` both build first.
 
@@ -188,11 +315,11 @@ The workflow is [.github/workflows/ci.yml](../.github/workflows/ci.yml); the dec
 |---|---|
 | `check` | A `postgres:18.6-trixie` service (the tag of `compose.yaml`; the log must show 18.x), then frozen install, `pnpm lint`, `pnpm typecheck`, `pnpm build`, `pnpm test`. The service is published on port 5432, and the four database URLs (fake credentials: the service's own user as the admin, and the three roles) reach only the `pnpm test` step. |
 | `guard` | The same PostgreSQL service as `check` (it runs the same tests), frozen install, `pnpm test` (writes the JSON reports), then `pnpm guard`. Its own job, so a skipped protected test is a red job. |
-| `signals` | Frozen install, then `pnpm signals`: a real SIGTERM and SIGINT to the compiled api and worker, and a bad configuration that must exit 78. |
+| `signals` | The same PostgreSQL service as `check`, frozen install, `pnpm exec tsc -b`, `ops bootstrap` (the four URLs, this step only), `ops migrate` (the migration URL only), then `pnpm signals` (the runtime URL only): a real SIGTERM and SIGINT to the compiled api and worker (the worker starts on the database and exits 0), an unreachable database that must exit 69, and a bad configuration that must exit 78. |
 
 Playwright has no job yet, deliberately: a placeholder job would look like a pass (note N43).
 
-**Run the signals check on Windows, in a Linux container.** The command below mounts the repository read-only and works on a **copy** inside the container, so nothing can write to your `node_modules` (a Linux container must never share it: the native binaries are platform-specific). Docker Desktop must be running.
+**Run the signals check on Windows, in a Linux container.** The worker needs a migrated PostgreSQL, so the command below is not enough on its own any more: start a throwaway `postgres:18.6-trixie` on a private Docker network, run `pnpm --filter @saas/ops bootstrap` and `pnpm --filter @saas/ops migrate` in the container with the four URLs pointing at it (the sequence of the `signals` job, note N178), and pass `RUNTIME_DATABASE_URL` to `pnpm signals`. The command below shows the container and the copy only. It mounts the repository read-only and works on a **copy** inside the container, so nothing can write to your `node_modules` (a Linux container must never share it: the native binaries are platform-specific). Docker Desktop must be running.
 
 ```powershell
 docker run --rm -e CI=true -v "${PWD}:/src:ro" node:24.22.0-trixie-slim sh -c 'mkdir /work && cd /src && tar --exclude=node_modules --exclude=dist --exclude=build --exclude=reports --exclude=.git --exclude=.env -cf - . | tar -C /work -xf - && cd /work && npm install -g pnpm@12.14.0 > /dev/null 2>&1 && pnpm install --frozen-lockfile > /dev/null && pnpm signals'
@@ -227,7 +354,8 @@ If you change `POSTGRES_PORT`, also change the port inside the four `*_DATABASE_
 | App or command | Variables it reads |
 |---|---|
 | `apps/api` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL`, `API_HOST`, `API_PORT`, `SHUTDOWN_TIMEOUT_MS` |
-| `apps/worker` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL`, `SHUTDOWN_TIMEOUT_MS` |
+| `apps/worker` demo:email (development only) | `RUNTIME_DATABASE_URL`, `NODE_ENV`. No mail setting. |
+| `apps/worker` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL`, `SHUTDOWN_TIMEOUT_MS`, `NODE_ENV`, `MAIL_TRANSPORT`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER` and `SMTP_PASSWORD` (together or not at all), `MAIL_FROM`, `APP_BASE_URL` (sub-step 6; production refuses the in-memory transport, plain-text SMTP and an http base URL) |
 | `apps/web` (the Vite dev server, in `vite.config.ts`) | `WEB_PORT`, `API_HOST`, `API_PORT`. Never a database URL. |
 | `apps/ops` bootstrap | `ADMIN_DATABASE_URL`, `RUNTIME_DATABASE_URL`, `MIGRATION_DATABASE_URL`, `ERASURE_DATABASE_URL`, `LOG_LEVEL`. The only command that reads the admin credential, because it creates the three roles |
 | `apps/ops` migrate | `MIGRATION_DATABASE_URL`, `LOG_LEVEL`. The user in the URL must be `saas_migration` |

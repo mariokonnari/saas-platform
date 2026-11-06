@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { ROLE_NAMES, type BootstrapOptions, type MigrateDatabaseOptions } from "@saas/db";
+import { ROLE_NAMES, type BootstrapOptions, type MigrateDatabaseOptions } from "@saas/db/ops";
 import { describe, expect, it } from "vitest";
 import { runBootstrap } from "../src/commands/bootstrap.js";
 import { runMigrate } from "../src/commands/migrate.js";
@@ -51,7 +51,12 @@ function expectNoSecrets(text: string) {
 }
 
 describe("ops migrate", () => {
-  const ok = async () => ({ jobsSchema: { before: null, after: 30 }, grantedJobTables: 14 });
+  const queues = { created: ["email.send.dead", "email.send"], updated: [], unchanged: [] };
+  const ok = async () => ({
+    jobsSchema: { before: null, after: 30 },
+    grantedJobTables: 14,
+    queues,
+  });
 
   it("passes the migration URL, and only that one, to the database function", async () => {
     const { io, lines } = capture();
@@ -68,6 +73,9 @@ describe("ops migrate", () => {
     expect(code).toBe(EXIT_OK);
     expect(received).toEqual([{ connectionString: migrationUrl }]);
     expect(lines.join("\n")).toContain("installed (version 30)");
+    expect(lines.join("\n")).toContain(
+      "the job queues are in place (2 created, 0 updated, 0 unchanged)",
+    );
     expectNoSecrets(lines.join("\n"));
   });
 
@@ -79,7 +87,7 @@ describe("ops migrate", () => {
       const { io, lines } = capture();
       await runMigrate(
         { io, env: fullEnv },
-        { migrateDatabase: async () => ({ jobsSchema: result, grantedJobTables: 1 }) },
+        { migrateDatabase: async () => ({ jobsSchema: result, grantedJobTables: 1, queues }) },
       );
       expect(lines.join("\n")).toContain(words);
     }

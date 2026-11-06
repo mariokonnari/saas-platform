@@ -286,3 +286,119 @@ sequenceDiagram
 - **What changed:** rule 8 defines a "system context" for jobs only. The project brief now defines one **unscoped context** used by system jobs and by API routes with no organization (login, password reset, the Stripe webhook route and the others on ADR 0011's explicit list). Jobs get the global-table allowlist only. API routes may also use a short list of named user-scoped functions (proposed, not yet confirmed). Enforcement is in code plus tests; a database-level system role is a listed stretch item. The rule that a system job cannot read or write tenant-owned tables is unchanged.
 - **Caused by:** the consistency review finding C-04.
 - **The original text above is unchanged.**
+
+### 2026-11-02: the jobs facade, the enqueue design and the job-context design (jobs-and-email step)
+
+- **Original rules refined:** rule 1 (enqueue in the same transaction), rule 2 (idempotent handlers), rule 3 (ids only), rule 4 (handlers build their tenant context from `organizationId`), rule 8 (the system context), the confirmed defaults (retries, dead letter, the worker as a separate entrypoint) and the known gap "At-least-once means rare duplicates".
+- **What changed (decided by the owner, 2026-11-02):**
+  1. **`pg-boss` is imported only inside `packages/db`.** Applications use a facade: `scope.jobs.enqueue(...)` for the producer side and `createJobWorker(...)` for the worker. `createJobs` leaves the application surface (exceptions-register row 18 closes in the same change), and the public entry splits into `@saas/db` (the scoped layer and the facade) and `@saas/db/ops` (migrate, bootstrap, the pg-boss schema and queue creation).
+  2. **The enqueue design is a method on the scope (option A).** `scope.jobs.enqueue(queue, payload)` runs on the scope's own transaction and never returns it. The organization scope accepts tenant queues and takes `organizationId` from the verified context, never from the caller; the unscoped scope accepts system queues only. A queue of the wrong kind is a type error and a run-time rejection (rule 8). Options B (jobs collected and sent just before COMMIT) and C (an opaque transaction handle) were rejected; the reasons are in the diagram below and in the decision notes of the project brief.
+  3. **A job never carries a `VerifiedContext`.** The payload is an envelope (version, correlation id) plus ids; it is validated with the registry's Zod schema at enqueue and again when the handler starts. The queue registry (`packages/shared`) is the one list of queue names, kinds (`system` or `tenant`), payload schemas and policies.
+  4. **The job-context design (recorded now, built later).** A handler of a **system** queue gets the unscoped scope (built in this step). A handler of a **tenant** queue gets a `JobContext`: organization-bound, issued only by the job layer after it finds the organization, carrying `organizationId` and no user and no role, with a narrower scope than a member's; a missing or foreign entity is a no-op (rule 4). A job that must act as a person calls `verifyActor()`, which verifies the membership again at run time and returns `null` once the person was removed (ADR 0002 rule 7). **Only the enqueue side is built in the jobs-and-email step.** The handler side of tenant jobs is built with the first real tenant job (orgs and invites); until then the real registry has system queues only and the tenant path is tested with a test-only registry. Exceptions-register row 24 stays Proposed with that trigger.
+  5. **Dedupe at enqueue** uses the queue policy `short` with a `singletonKey`, optionally with a time window. **No send-tracking table (ledger) is built now.** The duplicate window of the known gap stays, and is documented where it matters. A landing row adds a ledger when a duplicate email would cause harm or support needs delivery status. **Found in sub-step 3:** under the policy `short` pg-boss keeps one queued job per singleton key, and a job with no key is one more group, so a second keyless enqueue was dropped (a distinct email lost); the job layer therefore gives a `short` queue a key on every enqueue, the caller's `dedupeKey` or else the correlation id.
+  6. **Retries and dead letter:** exponential backoff with a bounded number of attempts per queue, then a dead-letter queue that nothing consumes and an error log line; alerting and replay stay out of scope. **Session cleanup moves to the auth step:** it needs the `sessions` table, which that step creates; the jobs step's scheduled example is a test-only registry queue.
+- **Evidence (four experiments on pg-boss 12.38.0 and PostgreSQL 18.6, real output in the project brief, note N142):** `send({ db })` needs `start()` on the sender; a plain `singletonKey` does not dedupe, the policy `short` with a key does (while a job is queued) and `singletonSeconds` adds a slot-aligned window that a duplicate can straddle; `TestClock` drives cron and retry backoff without sleeps, and needs the right to create objects in the `pgboss` schema (so not the runtime role); a worker killed in the middle of a job leaves the job `active` until `expireInSeconds`, then it is retried and completed once by another worker.
+- **What it means in plain words:** the waiter writes the order ticket on the same page as the sale, but is never handed the ledger; the cooks (the worker) get a key to their own station when the order is read, never the waiter's badge; and a cook who vanishes mid-dish is noticed when the timer runs out, and the dish is cooked again.
+- **Diagrams:** [docs/diagrams/jobs-enqueue-design.mmd](../diagrams/jobs-enqueue-design.mmd) (embedded below), [docs/diagrams/jobs-context-design.mmd](../diagrams/jobs-context-design.mmd) and [docs/diagrams/jobs-email-flow.mmd](../diagrams/jobs-email-flow.mmd).
+- **Caused by:** exceptions-register row 18, the landing rows of the data foundation (the transaction exposure, a job never carries a context), and the owner's decisions D1 and D2 on the plan of the jobs-and-email step.
+- **The original text above is unchanged.**
+
+```mermaid
+flowchart TD
+    %% Jobs and email, sub-step 1: how a scope exposes the transaction for an atomic enqueue (decision notes N142 to N145).
+    %% Source of the diagram embedded in docs/project-brief.md and in the 2026-11-02 amendment of ADR 0005. Keep the copies in sync.
+    q{"How does a job join the transaction of a business write<br/>without the raw transaction reaching application code?"}
+    q --> A["A. A method on the scope: scope.jobs.enqueue(queue, payload)<br/>CHOSEN. The transaction is used inside packages/db and never returned"]
+    q --> B["B. Deferred: scope.jobs.after(...) collects jobs,<br/>database.ts sends them just before COMMIT"]
+    q --> C["C. An opaque TxHandle passed to enqueue(handle, context, ...)"]
+
+    A --> A1["Org scope: tenant queues only, organizationId taken from the context.<br/>Unscoped scope: system queues only (allowlist). The wrong kind is a type error and a run-time reject"]
+    A --> A2["Proven on pg-boss 12.38.0: send({db}) needs boss.start() (its queue lookup uses its own pool).<br/>A statement that fails inside the callback aborts the transaction,<br/>so a later enqueue THROWS and the commit silently rolls back everything, the earlier job too"]
+    B -.->|"against"| B1["No job id and no 'deduplicated' answer for the caller;<br/>a send failure shows up after the business code thinks it is done"]
+    C -.->|"against"| C1["Application code holds a transaction capability it can store or pass around;<br/>the caller must pass the organization correctly, which is the mistake to prevent"]
+
+    classDef chosen stroke-width:3px,fill:#d1fae5,stroke:#047857,color:#1f2937
+    classDef against fill:#fecaca,stroke:#b91c1c,color:#1f2937
+    class A chosen
+    class B1,C1 against
+```
+
+### 2026-11-03: the worker runtime, first half (jobs-and-email sub-step 5a)
+
+- **Original rules refined:** rule 2 (idempotent handlers), rule 8 (the system context, now at run time), the confirmed defaults (retries, dead letter, the worker as a separate entrypoint) and the amendment of 2026-11-02, item 6 (retries and dead letter).
+- **What changed (instructed by the owner, 2026-11-03):**
+  1. **`createJobWorker` in `packages/db/src/jobs/worker.ts` is the only code that calls `boss.work`** (a scan test holds it, like `.send(` and `createQueue(`). It imports nothing from `@saas/core`: the logger comes in through a small `JobLog` interface, so `packages/db` stays persistence-only. The worker never creates a queue and never migrates; it supervises.
+  2. **A handler gets `{ jobId, attempt, correlationId, signal, payload }` and `{ unscoped(use) }`.** The payload is parsed with the queue's strict schema before the handler runs (the second validation of the amendment of 2026-11-02, item 3). `Handlers` is a record over the system queues, so a queue without a handler is a compile error. A tenant queue is refused at construction (the tenant handler side waits for the first tenant job, register row 24).
+  3. **Permanent failures skip the retries through pg-boss's own per-job result.** Each queue is worked with `perJobResults: true`; the handler of the facade returns `completed`, `failed` or `deadletter` for the job, and `deadletter` "fails the job terminally and routes it straight to the queue's dead letter queue, bypassing any remaining retries" (pg-boss 12.38.0, `types.d.ts`). An invalid payload and a `PermanentJobError` return `deadletter`; any other error returns `failed`, and pg-boss retries it by the queue's policy and dead-letters it after the last attempt. The tests show it (state `failed`, `retry_count` 0, one job in the dead-letter queue, the handler never called for an invalid payload).
+  4. **Logging is the class and the code of an error, never its message and never the payload.** One line at the start and one at the end of an attempt, with the queue, the job id, the attempt, the duration, the outcome and the correlation id; an error-level line on the last failed attempt and on a permanent failure, with the same correlation id. The failure output stored in `pgboss.job.output` is the same class and code.
+  5. **The pool of the worker's own pg-boss instance is the sum of the queues' concurrency plus a fixed headroom** (`poolSizeFor`), so that the polling of every worker, the settlements and the maintenance pass never wait for a connection that handlers hold.
+- **What it means in plain words:** the cooks (workers) read each ticket with a checklist before cooking; a ticket that is not a valid order goes straight to the "cannot be cooked" tray, a dish that fails is retried by the house rules and then goes to the same tray with a note that names the kind of problem and never the order.
+- **Evidence:** the brief, notes N166 to N169, and `packages/db/test/jobs-worker.test.ts` and `jobs-worker-clock.test.ts`.
+- **Diagram:** [docs/diagrams/jobs-worker-lifecycle.mmd](../diagrams/jobs-worker-lifecycle.mmd) (embedded below).
+- **The original text above is unchanged.**
+
+```mermaid
+sequenceDiagram
+    %% Jobs and email, sub-steps 5a and 5b: the start of a worker and the life of one job, from enqueue to completion, retry, the dead-letter queue, a killed worker and the cron scheduler (decision notes N166 to N169 and N171 to N175).
+    %% Source of the diagram embedded in docs/project-brief.md and in the 2026-11-03 amendment of ADR 0005. Keep the copies in sync.
+    autonumber
+    participant S as Scope (withUnscoped, runtime role)
+    participant DB as PostgreSQL (pgboss schema)
+    participant W as createJobWorker (packages/db, the only boss.work)
+    participant H as Handler (apps/worker)
+    participant L as JobLog (injected, no @saas/core in packages/db)
+
+    Note over W,DB: start() of the worker (sub-step 5b: the queue check, note N171)
+    W->>DB: boss.start() with supervise on, then getQueue(queue) and getQueue(deadLetter) for every queue of the registry
+    alt the pgboss schema or a queue is missing
+        W->>L: error "job queue is missing, run ops migrate" (the queue's name, from the registry)
+        W-->>W: start() rejects (code QUEUE_MISSING); apps/worker logs "worker failed to start" (class and code) and exits 69
+    else all queues exist
+        W->>DB: boss.work(queue) for every queue (a missing queue would raise no error here, so the check above is needed)
+    end
+    S->>DB: scope.jobs.enqueue(queue, ids) in the scope's transaction
+    Note over S,DB: commit keeps the job, rollback removes it (sub-step 3)
+    loop every poll, up to the queue's concurrency handlers at once
+        W->>DB: fetch 1 job (batchSize 1, includeMetadata, perJobResults)
+        W->>W: parse job.data with the queue's strict schema
+        alt payload invalid
+            W->>L: error "payload is invalid" (class InvalidPayload, no payload, no issues)
+            W-->>DB: settle as deadletter, no retries, the dead-letter queue gets the job
+        else payload valid
+            W->>L: info "job started" (queue, jobId, attempt, correlationId)
+            W->>H: handler({ jobId, attempt, correlationId, signal, payload }, { unscoped })
+            alt handler returns
+                W->>L: info "job completed" (durationMs, outcome)
+                W-->>DB: settle as completed
+            else handler throws PermanentJobError
+                W->>L: error "failed permanently" (class and code only)
+                W-->>DB: settle as deadletter, no retries
+            else handler throws anything else
+                alt attempts left (retryCount below retryLimit)
+                    W->>L: warn "will be retried" (class and code only, never the message)
+                    W-->>DB: settle as failed, start_after = now + delay (backoff and jitter)
+                    Note over DB,W: the same job is claimed again later, attempt + 1
+                else last attempt
+                    W->>L: error "failed on its last attempt, dead-lettered" (same correlationId)
+                    W-->>DB: settle as failed, pg-boss moves it to the dead-letter queue
+                end
+            end
+        end
+    end
+    Note over W,DB: stop(graceful): no new fetch, running handlers finish until the timeout, then their AbortSignal fires and their jobs are failed (retried by the policy). A worker killed instead leaves the job active until expireInSeconds, then the supervisor retries it (note N142 (d))
+    Note over W,DB: a worker killed with SIGKILL leaves its job active. A supervising worker (supervise true) finds it after expireInSeconds, on its next maintenance pass (superviseIntervalSeconds and monitorIntervalSeconds, a minute by default), moves it to retry, and the job runs once more with retry_count 1 (note N173)
+    Note over W,DB: cron: a schedule row in pgboss.schedule is fired by a worker started with schedule true, one job per minute slot, even when two workers have schedule true (note N172); the registry's cron field is not read by anything yet (note N171)
+```
+
+### Amendment 2026-11-03 (sub-step 5b): the worker's start checks its queues, and the harder paths are tests
+
+- **What changed:** `createJobWorker`'s `start()` now checks, before any `boss.work`, that every queue of the registry and its dead-letter queue exist, and fails with `code: "QUEUE_MISSING"` if not (pg-boss raises no error for `work()` on a missing queue, shown by an experiment). The application exits 69, as for any dependency that is not ready (note N170). Tests of the harder paths were added: a SIGKILL of a worker mid-job recovered by a supervisor, cron once across two workers, the startup failures of the compiled worker, and a pin of the `PUBLIC` `EXECUTE` limit.
+- **What did not change:** the registry's `cron` field is still read by nothing; where schedules get registered is open (note N171, recommendation A: `ensureQueues`).
+- **Evidence:** the brief, notes N171 to N175. The diagram of the amendment above was updated in the same step.
+
+### Amendment 2026-11-03 (sub-step 5c): the worker's signals are tested against a real database, and `createJobs` is gone
+
+- **What changed:** the CI job `signals` runs `ops bootstrap` and `ops migrate` on a PostgreSQL service and then sends a real SIGTERM and SIGINT to the compiled worker, which must start on the database and exit 0 through its shutdown handler. `createJobs` (the earlier unscoped pg-boss factory) and `installJobsSchema` are deleted; the raw pg-boss instances that a few tests need are built by a test-only helper. The test seam `maintenanceIntervalSeconds` is a property of the internal `createJobWorkerFor` only, and a type-level test keeps it off `createJobWorker`.
+- **What did not change:** every rule above, and the open question of where cron schedules are registered (note N171).
+- **Evidence:** the brief, notes N176 to N178.
+- **The original text above is unchanged.**

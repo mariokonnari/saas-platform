@@ -1,7 +1,10 @@
+import { JOB_QUEUES, type JobQueues, type QueueRegistry } from "@saas/shared";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { assertIssued, type VerifiedContext } from "./context.js";
 import { attachReader, type Database, type Tx } from "./handle.js";
+import { createJobLayer, type JobLayer } from "./jobs/layer.js";
+import { createSender, type JobSender } from "./jobs/sender.js";
 import {
   organizationScope,
   unscopedScope,
@@ -17,16 +20,20 @@ import {
 const CONNECTION_TIMEOUT_MS = 10_000;
 
 const pools = new WeakMap<Database, pg.Pool>();
+/** The sender of each Database made by `createDatabase` (a Database from `databaseFromPool` has none). */
+const senders = new WeakMap<Database, JobSender>();
 
 /**
  * Opens the pool. The connection string is the RUNTIME role's, handed in by the caller: this module reads no
- * environment variable. `onError` receives the errors of idle connections (a restarted server, say), which the
- * pool discards by itself; with no listener an idle error would take the process down.
+ * environment variable. `onError` is REQUIRED (jobs-and-email step, sub-step 2): it receives the errors of idle
+ * connections (a restarted server, say), which the pool discards by itself, and with no listener an idle error would
+ * take the process down. A default that swallowed them would hide an unreachable server, so the caller decides;
+ * every app wires it to its logger (sub-step 4).
  */
 export function createDatabase(options: {
   connectionString: string;
   max?: number;
-  onError?: (error: Error) => void;
+  onError: (error: Error) => void;
 }): Database {
   return databaseFromPool(
     new pg.Pool({
@@ -35,6 +42,8 @@ export function createDatabase(options: {
       ...(options.max === undefined ? {} : { max: options.max }),
     }),
     options.onError,
+    // The sender is started by the first enqueue, not here: a process that never enqueues never opens its connection.
+    createSender({ connectionString: options.connectionString, onError: options.onError }),
   );
 }
 
@@ -44,11 +53,25 @@ export function createDatabase(options: {
  */
 export function databaseFromPool(
   pool: pg.Pool,
-  onError: (error: Error) => void = () => undefined,
+  onError: (error: Error) => void,
+  sender?: JobSender,
 ): Database {
   pool.on("error", onError);
-  const database: Database = Object.freeze({ close: () => pool.end() });
+  // The sender is stopped first, so that no enqueue is in flight on a pool that is being ended; both are always closed.
+  // Closing twice is harmless: pg's Pool.end() throws the second time, so the first close is remembered.
+  let closing: Promise<void> | undefined;
+  const database: Database = Object.freeze({
+    close: () =>
+      (closing ??= (async () => {
+        try {
+          await sender?.close();
+        } finally {
+          await pool.end();
+        }
+      })()),
+  });
   pools.set(database, pool);
+  if (sender !== undefined) senders.set(database, sender);
   const reader = drizzle({ client: pool });
   attachReader(database, (use) => use(reader));
   return database;
@@ -85,24 +108,52 @@ async function runInTransaction<T>(pool: pg.Pool, run: (tx: Tx) => Promise<T>): 
   }
 }
 
-/**
- * Runs `use` in one transaction, scoped to the organization of `context` and to nothing else. The context must be
- * one that `verifyMembership` issued: a type error otherwise, and, because a type is erased, a refusal here at run
- * time for a forged, cast, copied or missing one. The check runs before a connection is taken.
- */
-export async function withOrganization<T>(
-  database: Database,
-  context: VerifiedContext,
-  use: (scope: OrganizationScope) => Promise<T>,
-): Promise<T> {
-  assertIssued(context);
-  return runInTransaction(poolOf(database), (tx) => use(organizationScope(tx, context)));
+function senderOf(database: Database): () => JobSender {
+  return () => {
+    const sender = senders.get(database);
+    if (sender === undefined) {
+      throw new Error("this Database has no job sender: it was not made by createDatabase");
+    }
+    return sender;
+  };
 }
 
-/** Runs `use` in one transaction with the scope for calls that have no organization: global tables only. */
-export async function withUnscoped<T>(
-  database: Database,
-  use: (scope: UnscopedScope) => Promise<T>,
-): Promise<T> {
-  return runInTransaction(poolOf(database), (tx) => use(unscopedScope(tx)));
+/**
+ * The two entry points of the scoped layer for ONE job registry. The package entry exports the ones bound to the real
+ * registry (`withOrganization`, `withUnscoped` below); the tests of the tenant path call this with the registry that
+ * exists only in tests, which is why this function is NOT exported from the entry (like `databaseFromPool`).
+ */
+export function scopedLayerFor<R extends QueueRegistry>(registry: R) {
+  const layer: JobLayer<R> = createJobLayer(registry);
+  return {
+    /**
+     * Runs `use` in one transaction, scoped to the organization of `context` and to nothing else. The context must be
+     * one that `verifyMembership` issued: a type error otherwise, and, because a type is erased, a refusal here at run
+     * time for a forged, cast, copied or missing one. The check runs before a connection is taken.
+     */
+    async withOrganization<T>(
+      database: Database,
+      context: VerifiedContext,
+      use: (scope: OrganizationScope<R>) => Promise<T>,
+    ): Promise<T> {
+      assertIssued(context);
+      return runInTransaction(poolOf(database), (tx) =>
+        use(organizationScope(tx, context, layer, senderOf(database))),
+      );
+    },
+    /** Runs `use` in one transaction with the scope for calls that have no organization: global tables only. */
+    async withUnscoped<T>(
+      database: Database,
+      use: (scope: UnscopedScope<R>) => Promise<T>,
+    ): Promise<T> {
+      return runInTransaction(poolOf(database), (tx) =>
+        use(unscopedScope(tx, layer, senderOf(database))),
+      );
+    },
+  };
 }
+
+const real = scopedLayerFor<JobQueues>(JOB_QUEUES);
+
+export const withOrganization = real.withOrganization;
+export const withUnscoped = real.withUnscoped;

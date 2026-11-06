@@ -1,4 +1,4 @@
-import { migrateDatabase, ROLE_NAMES } from "@saas/db";
+import { migrateDatabase, ROLE_NAMES } from "@saas/db/ops";
 import { EnvError, loadMigrationEnv } from "../env.js";
 import { EXIT_CONFIG, EXIT_FAILURE, EXIT_OK, type CommandContext } from "../io.js";
 import { describeFailure, secretsOf } from "./safe.js";
@@ -8,7 +8,7 @@ export interface MigrateDeps {
 }
 
 /**
- * `ops migrate`: the reviewed SQL migrations, then the pg-boss schema, then the runtime role's grants on it,
+ * `ops migrate`: the reviewed SQL migrations, then the pg-boss schema, then the runtime role's grants on it, then the job queues,
  * under the migration role (ADR 0007, ADR 0008 rule 6). It reads only `MIGRATION_DATABASE_URL`. The URL must
  * use the migration role's user name: running it as the admin or as another role would make that role the
  * owner of every table, which is the one thing the roles exist to prevent.
@@ -50,6 +50,10 @@ export async function runMigrate(
     io.out(`ops migrate: the pg-boss schema is ${jobs}.`);
     io.out(
       `ops migrate: ${ROLE_NAMES.runtime} has data access on ${result.grantedJobTables} pg-boss tables.`,
+    );
+    const { created, updated, unchanged } = result.queues;
+    io.out(
+      `ops migrate: the job queues are in place (${created.length} created, ${updated.length} updated, ${unchanged.length} unchanged).`,
     );
     return EXIT_OK;
   } catch (error) {

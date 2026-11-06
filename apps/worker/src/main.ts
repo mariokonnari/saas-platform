@@ -1,8 +1,18 @@
+import {
+  createLogger,
+  createMemoryMailer,
+  createSmtpMailer,
+  createShutdown,
+  databaseErrorHandler,
+  describeError,
+  EXIT_CONFIG,
+  EXIT_FAILURE,
+  EXIT_UNAVAILABLE,
+  type Mailer,
+} from "@saas/core";
+import { createDatabase, createJobWorker, jobWorkerPoolSize } from "@saas/db";
 import { EnvError, loadProcessEnv, type WorkerEnv } from "./env.js";
-import { EXIT_CONFIG, EXIT_FAILURE } from "./exit-codes.js";
-import { createLogger } from "./log.js";
-import { createShutdown } from "./shutdown.js";
-import { createWorker } from "./worker.js";
+import { createHandlers } from "./handlers.js";
 
 // The process entry point: wiring only, so it has no test of its own. Everything it calls is tested.
 
@@ -11,7 +21,8 @@ function loadEnvOrExit(): WorkerEnv {
     return loadProcessEnv();
   } catch (error) {
     if (error instanceof EnvError) {
-      // The message names variables and rules, never values.
+      // The logger is configured from the environment, so it does not exist yet. The message names
+      // variables and rules, never values.
       console.error(error.message);
       process.exit(EXIT_CONFIG);
     }
@@ -19,12 +30,65 @@ function loadEnvOrExit(): WorkerEnv {
   }
 }
 
-const env = loadEnvOrExit();
-const log = createLogger({ level: env.LOG_LEVEL });
-const worker = createWorker({ log });
+function createMailer(settings: WorkerEnv): Mailer {
+  if (settings.MAIL_TRANSPORT === "memory") return createMemoryMailer({ from: settings.MAIL_FROM });
+  // The schema guarantees the host and the port for the smtp transport, and the user and the password together.
+  return createSmtpMailer({
+    host: settings.SMTP_HOST ?? "",
+    port: settings.SMTP_PORT ?? 0,
+    security: settings.SMTP_SECURE,
+    from: settings.MAIL_FROM,
+    ...(settings.SMTP_USER === undefined || settings.SMTP_PASSWORD === undefined
+      ? {}
+      : { auth: { user: settings.SMTP_USER, password: settings.SMTP_PASSWORD } }),
+  });
+}
 
+/** Handlers get this share of the shutdown limit to finish; the rest is left for closing the database. */
+const HANDLER_SHARE_OF_SHUTDOWN = 0.6;
+
+const env = loadEnvOrExit();
+const log = createLogger({ service: "worker", level: env.LOG_LEVEL });
+
+// The pool opens no connection until the first query. Its idle-connection errors go to the logger as a class and a
+// code, never as a connection string.
+const onError = databaseErrorHandler(log);
+// Its size is the worker's rule (total concurrency plus headroom): each running handler can hold a connection.
+const database = createDatabase({
+  connectionString: env.RUNTIME_DATABASE_URL,
+  max: jobWorkerPoolSize(),
+  onError,
+});
+
+const jobWorker = createJobWorker({
+  connectionString: env.RUNTIME_DATABASE_URL,
+  database,
+  handlers: createHandlers({
+    log,
+    mailer: createMailer(env),
+    baseUrl: env.APP_BASE_URL,
+    production: env.NODE_ENV === "production",
+    messageIdDomain: env.MAIL_FROM.slice(env.MAIL_FROM.lastIndexOf("@") + 1),
+  }),
+  // The cron scheduler is wired in sub-step 5a and exercised in 5b; no real queue has a cron today.
+  schedule: false,
+  log,
+  onError,
+});
+
+// The worker stops first (running handlers finish or are aborted), then the database closes: a handler that is still
+// running needs it. The worker's share of the limit is smaller than the whole, so the database step still runs.
 const shutdown = createShutdown({
-  close: () => worker.stop(),
+  steps: [
+    {
+      name: "worker",
+      run: () =>
+        jobWorker.stop({
+          timeoutMs: Math.floor(env.SHUTDOWN_TIMEOUT_MS * HANDLER_SHARE_OF_SHUTDOWN),
+        }),
+    },
+    { name: "database", run: () => database.close() },
+  ],
   timeoutMs: env.SHUTDOWN_TIMEOUT_MS,
   log,
   exit: (code) => process.exit(code),
@@ -40,4 +104,15 @@ for (const event of ["uncaughtException", "unhandledRejection"] as const) {
   });
 }
 
-worker.start();
+try {
+  await jobWorker.start();
+  log.info({}, "worker started");
+} catch (error) {
+  // A worker that cannot start (the database is unreachable, the job schema is missing or older than this version of
+  // pg-boss) has a dependency problem, not an invalid configuration: exit with the "unavailable" code (69), so that a
+  // supervisor may restart it once the dependency is back (78 means "do not restart"). Only the class and the code are
+  // logged, never the error, which can quote the connection string.
+  log.error(describeError(error), "worker failed to start");
+  await database.close().catch(() => undefined);
+  process.exit(EXIT_UNAVAILABLE);
+}

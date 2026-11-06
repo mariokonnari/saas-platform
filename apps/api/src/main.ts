@@ -1,7 +1,7 @@
+import { createShutdown, databaseErrorHandler, EXIT_CONFIG, EXIT_FAILURE } from "@saas/core";
+import { createDatabase } from "@saas/db";
 import { buildApp } from "./app.js";
 import { EnvError, loadProcessEnv, type ApiEnv } from "./env.js";
-import { EXIT_CONFIG, EXIT_FAILURE } from "./exit-codes.js";
-import { createShutdown } from "./shutdown.js";
 
 // The process entry point: wiring only, so it has no test of its own. Everything it calls is tested.
 
@@ -22,8 +22,18 @@ function loadEnvOrExit(): ApiEnv {
 const env = loadEnvOrExit();
 const app = buildApp({ logLevel: env.LOG_LEVEL });
 
+// The pool opens no connection until the first query, so the API starts without a database. Its idle-connection errors
+// (a restarted server) go to the logger as a class and a code, never as a connection string.
+const database = createDatabase({
+  connectionString: env.RUNTIME_DATABASE_URL,
+  onError: databaseErrorHandler(app.log),
+});
+
 const shutdown = createShutdown({
-  close: () => app.close(),
+  steps: [
+    { name: "http server", run: () => app.close() },
+    { name: "database", run: () => database.close() },
+  ],
   timeoutMs: env.SHUTDOWN_TIMEOUT_MS,
   log: app.log,
   exit: (code) => process.exit(code),

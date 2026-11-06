@@ -1,0 +1,33 @@
+sequenceDiagram
+    %% Jobs and email, sub-step 4: the life of a server process with packages/core (decision notes N162 to N165).
+    %% Source of the diagram embedded in docs/project-brief.md. Keep the two in sync.
+    autonumber
+    participant OS as Operating system
+    participant P as Process (apps/api or apps/worker, main.ts)
+    participant C as @saas/core (logger, shutdown)
+    participant DB as Database (@saas/db, pool, job sender)
+    participant L as Log destination (standard output)
+
+    P->>P: load the environment (Zod); an invalid one: console.error of names only, exit 78
+    P->>C: createLogger / createLoggerOptions({ service, level }), one redaction for both apps
+    P->>DB: createDatabase({ connectionString, onError: databaseErrorHandler(log) })
+    Note over P,DB: the pool opens no connection until the first query; the job sender starts at the first enqueue
+    DB-->>C: an idle-connection error (restarted server)
+    C->>L: ONE error line with the error class and code, never the message or the connection string
+    P->>L: any other line goes through redactSensitive: sensitive KEYS are redacted at any depth, in a field, an error, its cause and a child's bindings
+    Note over C,L: a secret inside a message string is NOT caught (note N29): redaction is by key name
+    OS->>P: SIGTERM or SIGINT
+    P->>C: shutdown(signal)
+    C->>C: first signal only; a second one is logged and ignored
+    loop each step, in order, inside ONE time limit
+        C->>P: step.run() (http server or worker first, database last)
+        alt a step fails
+            C->>L: step failed, and the next step still runs
+        end
+    end
+    alt every step finished
+        C->>OS: exit 0
+    else a step failed, or the time ran out
+        C->>OS: exit 1
+    end
+    Note over C,L: if the destination itself fails, the line is lost, one fixed message goes to standard error, and the caller is never told

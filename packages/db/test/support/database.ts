@@ -163,36 +163,6 @@ export function assertSpikeRoleName(name: string | undefined): asserts name is s
 
 export interface ThrowawayRole {
   name: string;
-  /** The connection string of this role for a database. The password is fake and only ever local. */
-  urlFor(database: Pick<ThrowawayDatabase, "url">): string;
-}
-
-/**
- * Creates a login role that stands in for a restricted runtime role: not a superuser, no CREATEDB, no
- * CREATEROLE, and no privilege on anything until a test grants it. The real roles arrive in step c2.
- */
-export async function createThrowawayRole(): Promise<ThrowawayRole> {
-  const name = `${SPIKE_ROLE_PREFIX}${Date.now().toString(36)}_${randomBytes(4).toString("hex")}`;
-  assertSpikeRoleName(name);
-  const password = "fake-not-a-secret";
-  const admin = new pg.Client({ connectionString: adminUrl() });
-  await admin.connect();
-  try {
-    await admin.query(
-      `CREATE ROLE ${name} LOGIN PASSWORD '${password}' NOSUPERUSER NOCREATEDB NOCREATEROLE`,
-    );
-  } finally {
-    await admin.end();
-  }
-  return {
-    name,
-    urlFor(database) {
-      const url = new URL(database.url);
-      url.username = name;
-      url.password = password;
-      return url.toString();
-    },
-  };
 }
 
 /** Drops a throwaway role. The databases it has privileges in must be dropped first. */
@@ -330,12 +300,6 @@ export function trackThrowawayDatabases(options: LeakCheckOptions = {}) {
       created.push(database);
       return database;
     },
-    /** A throwaway role, dropped by `finish()` after the databases it has privileges in. */
-    async createRole(): Promise<ThrowawayRole> {
-      const role = await createThrowawayRole();
-      roles.push(role);
-      return role;
-    },
     /**
      * Three names for the roles of one bootstrap, none of them created yet. The roles that exist by then are
      * dropped by `finish()`, after the databases. The real names (saas_runtime and so on) are never used
@@ -345,7 +309,7 @@ export function trackThrowawayDatabases(options: LeakCheckOptions = {}) {
       const make = () => {
         const name = `${SPIKE_ROLE_PREFIX}${Date.now().toString(36)}_${randomBytes(4).toString("hex")}`;
         assertSpikeRoleName(name);
-        roles.push({ name, urlFor: () => "" });
+        roles.push({ name });
         return name;
       };
       return { runtime: make(), migration: make(), erasure: make() };

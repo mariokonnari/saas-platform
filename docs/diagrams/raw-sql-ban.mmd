@@ -12,14 +12,14 @@ flowchart TD
     app -->|"import pg, drizzle-orm"| driver["boundary:driver"]
     app -->|"import @saas/db/subpath<br/>or ../packages/db/..."| deep["boundary:db-deep<br/>second guard: package.json exports,<br/>ERR_PACKAGE_PATH_NOT_EXPORTED"]
     app -->|"a sibling-folder path<br/>../../db/src/..."| gap2["not caught:<br/>the general rule of note N18<br/>(data foundation)"]
-    app -->|"createJobs from @saas/db"| jobs["boundary:db-createjobs<br/>until register row 18 is closed"]
+    app -->|"pg-boss, or @saas/db/ops from api, worker, shared, tools"| jobs["boundary:pgboss, boundary:db-ops<br/>(jobs-and-email step: row 18 CLOSED)"]
     app -->|"a public export that returns a Pool,<br/>an SQL object or a PgBoss"| surface["db-public-surface test<br/>reads the types of the entry"]
     app -->|"a public data-layer function"| ok["allowed"]
 
     src -->|"no"| banned["boundary:raw-sql: sql, new SQL()<br/>boundary:connection: pg<br/>boundary:raw-call: .execute .query .$client"]
     src -->|"yes: migrate.ts, jobs/install.ts,<br/>jobs/enqueue.ts"| lifted["One block per file:<br/>only the listed rule is lifted,<br/>the others stay on"]
 
-    jobs -.->|"the leak it hides"| gap1["createJobs returns a PgBoss;<br/>getDb().executeSql runs raw SQL.<br/>Listed as the one known gap in the surface test"]
+    jobs -.->|"what it closed"| gap1["createJobs returned a PgBoss;<br/>getDb().executeSql runs raw SQL.<br/>Exported from neither entry now; the surface test bans any pg-boss type"]
 
     classDef lint fill:#d1fae5,stroke:#047857,color:#1f2937
     classDef types fill:#dbeafe,stroke:#1d4ed8,color:#1f2937

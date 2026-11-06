@@ -132,10 +132,19 @@ describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
     ESLINT_TEST_TIMEOUT_MS,
   );
 
-  it("row #18 records the createJobs gap that the surface test and the lint rule point at", () => {
+  // Row 18 (createJobs returned a PgBoss) was closed by the jobs facade (jobs-and-email step, sub-step 2): the row stays
+  // for the record, with the status Closed, and nothing that pointed at the gap is left to point at it.
+  it("row #18 is Closed: it records the gap and its closing, and the lint tag and the known-gap list are gone", () => {
     const text = register.get(18)!;
     expect(text).toContain("createJobs");
     expect(text).toContain("executeSql");
+    expect(text).toMatch(/|s*Closeds*|s*$/);
+    expect(readFileSync(path.join(repoRoot, "eslint.config.js"), "utf8")).not.toContain(
+      "db-createjobs",
+    );
+    expect(
+      readFileSync(path.join(repoRoot, "tools", "test", "db-public-surface.test.ts"), "utf8"),
+    ).not.toContain("KNOWN_GAPS");
   });
 
   // Necessary and sufficient: the real file, linted as if it were an unregistered file, trips exactly

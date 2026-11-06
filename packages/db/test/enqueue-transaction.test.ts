@@ -3,9 +3,10 @@ import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { PgBoss } from "pg-boss";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, expectTypeOf, inject, it } from "vitest";
-import { createJobs, enqueue, type EnqueueOptions } from "../src/index.js";
+import { enqueue, type EnqueueOptions } from "../src/jobs/enqueue.js";
 import { ROLE_NAMES } from "../src/roles/names.js";
 import { trackClones, type CloneDatabase } from "./support/harness.js";
+import { createRuntimeBoss } from "./support/runtime-boss.js";
 
 // PERMANENT regression test for ADR 0005 rule 1 and its verification spike (assumption 1, checklist S1):
 // a job enqueued in a Drizzle transaction that rolls back does not exist, one that commits exists exactly
@@ -47,11 +48,9 @@ beforeAll(async () => {
     await owner.end();
   }
   clones.reserve(3, "the pg-boss pool");
-  boss = createJobs({
+  boss = createRuntimeBoss({
     connectionString: database.url.runtime,
     max: 3,
-    supervise: false,
-    schedule: false,
     onError: (error) => bossErrors.push(error),
   });
   await boss.start();

@@ -26,7 +26,8 @@ flowchart LR
     envfile --> ops
 
     api -.->|"later: data layer, step c onward"| pg
-    worker -.->|"later"| pg
+    worker -->|"job queue, pg-boss (sub-step 5)"| pg
+    demo["apps/worker demo:email<br/>development only, runtime role"] -->|"user + job, one transaction"| pg
     ops -->|"bootstrap once, then migrate (step c2)"| pg
     worker -.->|"later: jobs and email step"| mp
 

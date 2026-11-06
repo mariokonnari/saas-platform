@@ -1,0 +1,34 @@
+sequenceDiagram
+    %% Jobs and email, sub-step 3: scope.jobs.enqueue as built (decision notes N156 to N158).
+    %% Source of the diagram embedded in docs/project-brief.md. Keep the two in sync.
+    autonumber
+    participant App as Caller (the API, later)
+    participant D as database.ts (withOrganization, withUnscoped, runInTransaction)
+    participant J as jobs/layer.ts (createJobLayer)
+    participant S as jobs/sender.ts (one pg-boss instance, pool of 1, runtime role)
+    participant P as PostgreSQL
+
+    App->>D: withOrganization(database, context, use)
+    D->>P: BEGIN on a client of the Database's own pool
+    D->>App: use(scope), scope.jobs bound to THIS transaction (the transaction is never returned)
+    App->>J: scope.jobs.enqueue(queue, payload, options)
+    J->>J: queue in the registry? scope kind matches (tenant for the organization scope, system for the unscoped scope)?
+    J->>J: payload is an object, holds no issued VerifiedContext, gives no v, correlationId or organizationId
+    J->>J: parse { v, correlationId, organizationId from the context, ...payload } with the queue's strict Zod schema
+    Note over J: a refusal names the queue and the fields, never a value
+    J->>S: ready() (the first call starts the instance: migrate, createSchema, supervise, schedule all off)
+    J->>P: pg-boss send(queue, data, { db: this transaction, singletonKey }) , singletonKey = dedupeKey, or the correlation id on a short queue
+    alt a row was inserted
+        P-->>App: { status: queued, jobId, correlationId }
+    else the key is already queued (policy short)
+        P-->>App: { status: deduplicated }
+    end
+    alt use returns
+        D->>P: COMMIT: the business rows and the job appear together
+    else use throws
+        D->>P: ROLLBACK: neither exists
+    else a statement failed inside use and the error was swallowed
+        Note over D,P: the transaction is aborted, a later enqueue throws, and COMMIT acts as ROLLBACK without an error (documented limit, hardening landing row)
+    end
+    App->>D: database.close()
+    D->>S: close(): stop the instance and end its pool, then end the Database's pool (a second close does nothing)

@@ -1,11 +1,19 @@
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   EXIT_CONFIG,
+  EXIT_UNAVAILABLE,
   EXIT_NEEDS_LINUX,
   EXIT_OK,
+  expectedCaseLabels,
   judgeConfigRun,
   judgeSignalRun,
+  judgeStartupFailureRun,
+  missingCases,
   platformProblem,
+  SIGNAL_CASES,
+  SIGNALS_SENT,
   type Outcome,
 } from "../src/signals/check.js";
 
@@ -104,5 +112,102 @@ describe("ADR 0007: the signals check, verdict on an invalid configuration", () 
       "hunter2",
     );
     expect(unnamed.join()).toContain("did not name RUNTIME_DATABASE_URL");
+  });
+});
+
+describe("the signals check: the worker whose database is unreachable", () => {
+  const output =
+    '{"level":50,"msg":"worker failed to start","errorClass":"Error","errorCode":"ECONNREFUSED"}\n';
+
+  it("accepts exit 69 with the failure logged and the password absent", () => {
+    expect(
+      judgeStartupFailureRun({ code: EXIT_UNAVAILABLE, signal: null, output }, "hunter2"),
+    ).toEqual([]);
+  });
+
+  it("rejects another exit code, a missing log line and a printed password", () => {
+    expect(judgeStartupFailureRun({ code: 0, signal: null, output }, "hunter2").join()).toContain(
+      "expected 69",
+    );
+    expect(
+      judgeStartupFailureRun(
+        { code: EXIT_UNAVAILABLE, signal: null, output: "bad\n" },
+        "hunter2",
+      ).join(),
+    ).toContain('did not log "worker failed to start"');
+    expect(
+      judgeStartupFailureRun(
+        { code: EXIT_UNAVAILABLE, signal: null, output: `${output}postgres://u:hunter2@h/d\n` },
+        "hunter2",
+      ).join(),
+    ).toContain("printed the connection string's password");
+  });
+});
+
+describe("the signals check: no credential in the output of a signalled process (sub-step 5c)", () => {
+  // Run-time sentinels, as CLAUDE.md rule 15 asks: no credential-looking literal is written in this file.
+  const secret = randomBytes(12).toString("hex");
+
+  it("accepts a clean run that does not hold the secret, and rejects one that prints it", () => {
+    expect(judgeSignalRun(clean, "SIGTERM", [secret])).toEqual([]);
+    const leaked = {
+      ...clean,
+      output: `${SHUT_DOWN_LOGS}postgres://u:${secret}@h/d
+`,
+    };
+    expect(judgeSignalRun(leaked, "SIGTERM", [secret]).join()).toContain("printed a credential");
+  });
+
+  it("control: the same leak is not noticed when no secret is given, so the secret list is what finds it", () => {
+    const leaked = {
+      ...clean,
+      output: `${SHUT_DOWN_LOGS}postgres://u:${secret}@h/d
+`,
+    };
+    expect(judgeSignalRun(leaked, "SIGTERM")).toEqual([]);
+  });
+
+  it("an empty secret (no URL was given) matches nothing", () => {
+    expect(judgeSignalRun(clean, "SIGTERM", [""])).toEqual([]);
+  });
+});
+
+describe("the signals check: the plan of cases (sub-step 5c)", () => {
+  it("sends SIGTERM and SIGINT to the api AND to the worker, and runs the worker's startup failure and both invalid configurations", () => {
+    expect(SIGNALS_SENT).toEqual(["SIGTERM", "SIGINT"]);
+    expect(SIGNAL_CASES.map((c) => c.name)).toEqual(["api", "worker"]);
+    expect(expectedCaseLabels()).toEqual([
+      "api SIGTERM",
+      "worker SIGTERM",
+      "api SIGINT",
+      "worker SIGINT",
+      "worker startup failure",
+      "api invalid configuration",
+      "worker invalid configuration",
+    ]);
+  });
+
+  it("the worker is ready when it logs that it started, which needs the database", () => {
+    expect(SIGNAL_CASES.find((c) => c.name === "worker")).toMatchObject({
+      entry: "apps/worker/dist/src/main.js",
+      ready: "worker started",
+    });
+  });
+
+  it("a case that was not run is reported as missing, and a complete run reports none", () => {
+    expect(missingCases(expectedCaseLabels())).toEqual([]);
+    expect(missingCases(expectedCaseLabels().filter((l) => l !== "worker SIGTERM"))).toEqual([
+      "worker SIGTERM",
+    ]);
+  });
+
+  it("main.ts runs its cases from that plan and checks for missing ones: it has no list of its own", () => {
+    const main = readFileSync(new URL("../../tools/src/signals/main.ts", import.meta.url), "utf8");
+    expect(main).toMatch(/for \(const signal of SIGNALS_SENT\)/);
+    expect(main).toMatch(/for \(const target of SIGNAL_CASES\)/);
+    expect(main).toMatch(/missingCases\(ran\)/);
+    // The worker refuses to start without its mail settings (sub-step 6): both cases that start it hand them over.
+    expect(main.match(/\.\.\.WORKER_MAIL_ENV/g)).toHaveLength(2);
+    expect(main).toMatch(/MAIL_TRANSPORT: "memory"/);
   });
 });

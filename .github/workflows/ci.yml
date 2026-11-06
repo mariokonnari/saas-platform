@@ -156,10 +156,29 @@ jobs:
   # compiled api and worker exit cleanly through it. It needs Linux: on Windows Node ends a process on
   # SIGTERM without running its handlers. The script fails on any other platform and is not behind a
   # skip condition (tools/src/signals, note N41).
+  # The worker connects to its database when it starts, so this job has the same postgres service as
+  # check and guard, and prepares it the way a deploy does: `ops bootstrap` (the roles), then `ops migrate`
+  # (the migrations, the pg-boss schema and the job queues). Each step below gets only the credentials it
+  # needs: the admin one only the bootstrap, the migration role only the migrate, the runtime role only
+  # the check, which is all the worker ever holds (sub-step 5c, tools/test/ci-workflow.test.ts).
   signals:
     name: signals
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:18.6-trixie
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci-only-not-a-secret
+          POSTGRES_DB: ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -178,8 +197,26 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Compile (the ops commands, the api and the worker run from their compiled output)
+        run: pnpm exec tsc -b
+
+      - name: Create the database roles (ops bootstrap)
+        run: pnpm --filter @saas/ops bootstrap
+        env:
+          ADMIN_DATABASE_URL: postgres://ci:ci-only-not-a-secret@127.0.0.1:5432/ci
+          RUNTIME_DATABASE_URL: postgres://saas_runtime:ci-runtime-not-a-secret@127.0.0.1:5432/ci
+          MIGRATION_DATABASE_URL: postgres://saas_migration:ci-migration-not-a-secret@127.0.0.1:5432/ci
+          ERASURE_DATABASE_URL: postgres://saas_erasure:ci-erasure-not-a-secret@127.0.0.1:5432/ci
+
+      - name: Migrate the database and create the job queues (ops migrate)
+        run: pnpm --filter @saas/ops migrate
+        env:
+          MIGRATION_DATABASE_URL: postgres://saas_migration:ci-migration-not-a-secret@127.0.0.1:5432/ci
+
       - name: Send real SIGTERM and SIGINT to the compiled api and worker
         run: pnpm signals
+        env:
+          RUNTIME_DATABASE_URL: postgres://saas_runtime:ci-runtime-not-a-secret@127.0.0.1:5432/ci
 
   # PLAYWRIGHT: not implemented, deliberately not a job. ADR 0008 puts a small Playwright smoke suite
   # in its own job, required for merge but isolated from the security suites, once the UI has real

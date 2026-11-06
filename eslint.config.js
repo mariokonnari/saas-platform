@@ -39,10 +39,28 @@ import relativeWorkspace from "./eslint-rules/relative-workspace.js";
 // tools/test/design-css.test.ts covers the stylesheets.
 //
 // Raw SQL and the public surface of @saas/db (decision note N71):
-// - `boundary:db-deep`: only the public entry of @saas/db may be imported, never a subpath. Its relative-path
-//   branch was replaced by `boundary:relative-workspace` (data foundation, note N18).
-// - `boundary:db-createjobs`: `createJobs` is banned by name in api, worker and ops until
-//   exceptions-register row #18 is closed (it returns a PgBoss, whose `getDb().executeSql` runs raw SQL).
+// - `boundary:db-deep`: @saas/db has exactly two entries, `@saas/db` and `@saas/db/ops` (ADR 0007 amendment of
+//   2026-11-02); any other subpath is banned. Its relative-path branch was replaced by
+//   `boundary:relative-workspace` (data foundation, note N18).
+// - `boundary:db-ops`: `@saas/db/ops` (migrate, bootstrap, the pg-boss schema) is for apps/ops only. Every other
+//   profile bans it, and apps/web bans all of @saas/db.
+// - `boundary:pgboss`: `pg-boss` is imported only inside packages/db (ADR 0005 amendment of 2026-11-02, note N145).
+// - `boundary:nodemailer`: `nodemailer` is imported only inside packages/core/src/mail (jobs-and-email sub-step 6, decision D5,
+//   note N147). Its address parser and its file and URL reading have a long advisory history (note N179), so one folder
+//   wraps it behind the `Mailer` interface and nothing else sees it.
+// - `boundary:core-isolation` and `boundary:core-users` (ADR 0007 amendment of 2026-11-02, note N145): packages/core is
+//   server-side infrastructure only, so it imports nothing from packages/db or from an app; and only the server apps may
+//   import it (not apps/web, packages/shared, packages/db or tools).
+// - `server:static-log-messages`: in apps/api, apps/worker and packages/core a log call (trace, debug, info, warn, error,
+//   fatal) whose message is a template literal with expressions or a concatenation is an error: the variable parts go in
+//   the fields object, where redaction sees them by key name (notes N29 and N162). What it cannot see: a message built
+//   elsewhere and passed as a variable, a conditional or a function call that returns one, and the messages a library
+//   writes itself (Fastify's, pino's).
+// - `server:no-console`: no `console.log` and its relatives in apps/api, apps/worker and packages/core (the logger is the
+//   one way to write a line). `console.error` stays legal for the one case where no logger exists yet: the environment
+//   failure in main.ts, before the level is known.
+//   It closed exceptions-register row #18 (`createJobs` returned a PgBoss, whose `getDb().executeSql` runs raw SQL):
+//   the facade is the only way an app reaches the queue, and a surface test fails if a pg-boss type is exported.
 // - Inside packages/db/src: `boundary:raw-sql` (`sql` from drizzle-orm, `new SQL()`), `boundary:connection`
 //   (`pg`) and `boundary:raw-call` (`.execute()`, `.query()`, `.$client`). The last is name-based: there
 //   is no type information (note N23), so a renamed method escapes it. Each file that legitimately needs
@@ -104,17 +122,81 @@ const TOOLS = {
 const DB_DEEP = {
   tag: "boundary:db-deep",
   message:
-    "Import @saas/db only through its public entry, never a subpath or a path into its node_modules folder (ADR 0001 rule 7, ADR 0007 rule 1). A deep import bypasses the package's `exports`. A relative path into packages/db is banned by boundary:relative-workspace.",
-  regex: `^@saas${SEP}db${SEP}` + `|(?:^|${SEP})node_modules${SEP}@saas${SEP}db${SEP}`,
+    "Import @saas/db only through its two entries, @saas/db and @saas/db/ops, never another subpath or a path into its node_modules folder (ADR 0001 rule 7, ADR 0007 rule 1 and its amendment of 2026-11-02). A deep import bypasses the package's `exports`. A relative path into packages/db is banned by boundary:relative-workspace.",
+  // The lookahead lets exactly `@saas/db/ops` through (it is judged by DB_OPS); `ops/`, `ops.js` and `OPS` are deep.
+  regex: `^@saas${SEP}db${SEP}(?!ops$)` + `|(?:^|${SEP})node_modules${SEP}@saas${SEP}db${SEP}`,
 };
 
 /** @type {Boundary} */
-const DB_CREATE_JOBS = {
-  tag: "boundary:db-createjobs",
+const DB_OPS = {
+  tag: "boundary:db-ops",
   message:
-    "createJobs is banned in apps until exceptions-register row #18 is closed: it returns a PgBoss, and getDb().executeSql runs raw SQL. import() and require() of @saas/db are banned with it, because they cannot be checked by name.",
-  regex: `^@saas${SEP}db$`,
-  importNames: ["createJobs"],
+    "@saas/db/ops (migrate, bootstrap, the pg-boss schema and queue creation) is for apps/ops only (ADR 0007 amendment of 2026-11-02). The API and the worker hold the runtime role and import @saas/db.",
+  regex: `^@saas${SEP}db${SEP}ops$`,
+};
+
+/** @type {Boundary} */
+const PGBOSS = {
+  tag: "boundary:pgboss",
+  message:
+    "Only packages/db may import pg-boss (ADR 0005 amendment of 2026-11-02, note N145). Its PgBoss object can run raw SQL (getDb().executeSql), so an app uses the facade: scope.jobs.enqueue and createJobWorker from @saas/db.",
+  regex: `^pg-boss(?:${SEP}|$)` + `|(?:^|${SEP})node_modules${SEP}pg-boss(?:${SEP}|$)`,
+};
+
+/** @type {Boundary} */
+const NODEMAILER = {
+  tag: "boundary:nodemailer",
+  message:
+    "Only packages/core/src/mail may import nodemailer (decision D5, note N147). Its address parsing and its file and URL reading have a long advisory history, so every other file uses the Mailer interface of @saas/core.",
+  regex: `^nodemailer(?:${SEP}|$)` + `|(?:^|${SEP})node_modules${SEP}nodemailer(?:${SEP}|$)`,
+};
+
+/** @type {Boundary} */
+const CORE_ISOLATION = {
+  tag: "boundary:core-isolation",
+  message:
+    "packages/core is server-side infrastructure only (logging, shutdown, mail) and imports nothing from packages/db or from an app (ADR 0007 amendment of 2026-11-02, note N145). Domain logic does not belong in it.",
+  regex:
+    `^@saas${SEP}(?:db|api|worker|ops|web)(?:${SEP}|$)` +
+    `|(?:^|${SEP})node_modules${SEP}@saas${SEP}(?:db|api|worker|ops|web)(?:${SEP}|$)`,
+};
+
+/** @type {Boundary} */
+const CORE_USERS = {
+  tag: "boundary:core-users",
+  message:
+    "@saas/core is for the server apps (apps/api, apps/worker, apps/ops) only (ADR 0007 amendment of 2026-11-02, note N145). The browser app, packages/shared, packages/db and tools do not import it: it would bring server code into the browser bundle or make the persistence layer depend on logging.",
+  regex: `^@saas${SEP}core(?:${SEP}|$)|(?:^|${SEP})node_modules${SEP}@saas${SEP}core(?:${SEP}|$)`,
+};
+
+const CONSOLE_METHODS = "^(?:log|info|debug|warn|trace|dir|table)$";
+
+/** @type {Boundary} */
+const NO_CONSOLE = {
+  tag: "server:no-console",
+  message:
+    "No console.log (or info, debug, warn, trace, dir, table) in server code: write a line with the logger from @saas/core, which redacts. console.error is allowed only for the environment failure in main.ts, before a logger exists.",
+  selectors: [
+    `MemberExpression[computed=false][object.name='console'][property.name=/${CONSOLE_METHODS}/]`,
+    `MemberExpression[computed=true][object.name='console'][property.value=/${CONSOLE_METHODS}/]`,
+  ],
+};
+
+const LOG_LEVELS = "^(?:trace|debug|info|warn|error|fatal)$";
+const LOG_CALL = `CallExpression[callee.type='MemberExpression'][callee.computed=false][callee.property.name=/${LOG_LEVELS}/]`;
+const LOG_CALL_COMPUTED = `CallExpression[callee.type='MemberExpression'][callee.computed=true][callee.property.value=/${LOG_LEVELS}/]`;
+
+/** @type {Boundary} */
+const STATIC_LOG_MESSAGES = {
+  tag: "server:static-log-messages",
+  message:
+    'A log message is a fixed string. Put the variable parts in the fields object, where redaction can see them by key name: log.info({ userId }, "email sent"), not log.info(`email sent to ${id}`) and not "email sent to " + id. A value inside a message string is written as it is (notes N29 and N162).',
+  selectors: [
+    `${LOG_CALL} > TemplateLiteral[expressions.length>0]`,
+    `${LOG_CALL} > BinaryExpression[operator='+']`,
+    `${LOG_CALL_COMPUTED} > TemplateLiteral[expressions.length>0]`,
+    `${LOG_CALL_COMPUTED} > BinaryExpression[operator='+']`,
+  ],
 };
 
 /** @type {Boundary} */
@@ -217,7 +299,7 @@ const TEST_FILES = ["**/*.test.{ts,tsx}", "**/test/**/*.{ts,tsx}"];
 
 // What packages/db/src may not do (note N71). The tests under packages/db are outside this list on
 // purpose: they are not reachable through the package's `exports`.
-const SRC_BOUNDARIES = [OPS, TOOLS, RAW_SQL, DB_CONNECTION, RAW_CALL];
+const SRC_BOUNDARIES = [OPS, TOOLS, CORE_USERS, NODEMAILER, RAW_SQL, DB_CONNECTION, RAW_CALL];
 
 // What packages/db/test/leak may not do (decision D6, note N120): the same three forms as the source, with a
 // message that says where the SQL goes instead. `.query()` is banned with `sql` and `pg` because a client that a
@@ -225,6 +307,8 @@ const SRC_BOUNDARIES = [OPS, TOOLS, RAW_SQL, DB_CONNECTION, RAW_CALL];
 const LEAK_BOUNDARIES = [
   OPS,
   TOOLS,
+  CORE_USERS,
+  NODEMAILER,
   {
     ...RAW_SQL,
     message:
@@ -247,10 +331,18 @@ const LEAK_BOUNDARIES = [
  * profile replaces the earlier ones for its files, so it lists every boundary that applies to them.
  */
 const PROFILES = [
-  { name: "default", scopes: null, boundaries: [DRIVER, OPS, TOOLS, DB_DEEP] },
+  {
+    name: "default",
+    scopes: null,
+    boundaries: [DRIVER, OPS, TOOLS, DB_DEEP, DB_OPS, PGBOSS, NODEMAILER, CORE_USERS],
+  },
   // packages/db is the only place that may import the driver and the ORM, and may reach itself by
   // any path, so it has no DB_DEEP.
-  { name: "packages-db", scopes: ["packages/db"], boundaries: [OPS, TOOLS] },
+  {
+    name: "packages-db",
+    scopes: ["packages/db"],
+    boundaries: [OPS, TOOLS, CORE_USERS, NODEMAILER],
+  },
   // Inside packages/db the production source is stricter than the tests.
   { name: "packages-db-src", scopes: ["packages/db/src"], boundaries: SRC_BOUNDARIES },
   // The cross-tenant leak suite writes no SQL and opens no connection (decision D6, note N120): it attacks through
@@ -258,12 +350,53 @@ const PROFILES = [
   // outside this profile. The three tags are the in-package ones, so tools/test/lint-leak-profile.test.ts reads them.
   { name: "packages-db-leak", scopes: ["packages/db/test/leak"], boundaries: LEAK_BOUNDARIES },
   // apps/web may not import @saas/db at all, and that pattern already covers every deep form.
-  { name: "apps-web", scopes: ["apps/web"], boundaries: [DRIVER, OPS, TOOLS, WEB_DB] },
-  // api, worker and ops may import the public entry of @saas/db, but not createJobs (row #18).
+  {
+    name: "apps-web",
+    scopes: ["apps/web"],
+    boundaries: [DRIVER, OPS, TOOLS, WEB_DB, PGBOSS, NODEMAILER, CORE_USERS],
+  },
+  // The API and the worker import the app entry of @saas/db and nothing of its ops entry.
   {
     name: "apps-services",
-    scopes: ["apps/api", "apps/worker", "apps/ops"],
-    boundaries: [DRIVER, OPS, TOOLS, DB_DEEP, DB_CREATE_JOBS],
+    scopes: ["apps/api", "apps/worker"],
+    boundaries: [
+      DRIVER,
+      OPS,
+      TOOLS,
+      DB_DEEP,
+      DB_OPS,
+      PGBOSS,
+      NODEMAILER,
+      NO_CONSOLE,
+      STATIC_LOG_MESSAGES,
+    ],
+  },
+  // packages/core: infrastructure only. It may import neither the data layer nor an app, and it writes no console line.
+  {
+    name: "packages-core",
+    scopes: ["packages/core"],
+    boundaries: [
+      DRIVER,
+      OPS,
+      TOOLS,
+      PGBOSS,
+      NODEMAILER,
+      CORE_ISOLATION,
+      NO_CONSOLE,
+      STATIC_LOG_MESSAGES,
+    ],
+  },
+  // The one folder that may import nodemailer: the same boundaries as the rest of packages/core, without that one.
+  {
+    name: "packages-core-mail",
+    scopes: ["packages/core/src/mail"],
+    boundaries: [DRIVER, OPS, TOOLS, PGBOSS, CORE_ISOLATION, NO_CONSOLE, STATIC_LOG_MESSAGES],
+  },
+  // apps/ops is the one place that may import @saas/db/ops.
+  {
+    name: "apps-ops",
+    scopes: ["apps/ops"],
+    boundaries: [DRIVER, OPS, TOOLS, DB_DEEP, PGBOSS, NODEMAILER],
   },
 ];
 const SCOPES = PROFILES.flatMap((profile) => profile.scopes ?? []);
@@ -533,7 +666,7 @@ export const DB_EXCEPTIONS = [
     lifts: [DB_CONNECTION.tag, RAW_CALL.tag],
     register: 14,
     reason:
-      "installJobsSchema runs pg-boss's published construction SQL on its own client under the migration role.",
+      "The pg-boss schema helpers (the version check, the runtime role's grants and the role check of the migrate command) run SELECT, GRANT and REVOKE on their own client under the migration role.",
   },
   {
     file: "packages/db/src/jobs/enqueue.ts",

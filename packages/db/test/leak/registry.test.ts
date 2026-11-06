@@ -86,11 +86,13 @@ describe("rule 2: the operations of each scope equal the registered ones, in bot
         memberships: Object.keys(scope.memberships).sort(),
         organization: Object.keys(scope.organization).sort(),
       }));
-      expect(found.scopes).toEqual(
+      // `jobs` is the queue, not a model: its rules are in jobs-enqueue.test.ts.
+      expect(found.scopes.filter((key) => key !== "jobs")).toEqual(
         Object.values(REGISTRY)
           .map((model) => model.scope)
           .sort(),
       );
+      expect(found.scopes).toContain("jobs");
       for (const model of Object.values(REGISTRY)) {
         expect(operationGaps(found[model.scope], Object.keys(model.operations))).toEqual({
           unregistered: [],

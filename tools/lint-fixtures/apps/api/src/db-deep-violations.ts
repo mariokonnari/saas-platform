@@ -28,6 +28,16 @@ import i = require("@saas/db/dist/src/migrate.js");
 export type J = import("@saas/db/dist/src/migrate.js").K;
 // expect: no-restricted-imports boundary:db-deep trailing-slash
 import j from "@saas/db/";
+// expect: no-restricted-imports boundary:db-deep ops-trailing-slash
+import jo from "@saas/db/ops/";
+// expect: no-restricted-imports boundary:db-deep ops-subpath
+import jp from "@saas/db/ops/migrate.js";
+// expect: no-restricted-imports boundary:db-deep ops-extension
+import jq from "@saas/db/ops.js";
+// ESLint matches a pattern case-insensitively, so this is judged by boundary:db-ops, not by db-deep. Either way an app
+// cannot import it (and Node refuses the path: package exports are case-sensitive).
+// expect: no-restricted-imports boundary:db-ops ops-case
+import jr from "@saas/db/OPS";
 // expect: no-restricted-imports boundary:db-deep node-modules
 import k from "../../node_modules/@saas/db/dist/src/index.js";
 // expect: workspace/no-cross-workspace-relative-import boundary:relative-workspace relative

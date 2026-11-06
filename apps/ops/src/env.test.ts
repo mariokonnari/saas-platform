@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
 import { describe, expect, it } from "vitest";
-import { ROLE_NAMES } from "@saas/db";
+import { ROLE_NAMES } from "@saas/db/ops";
 import { EnvError, loadBootstrapEnv, loadErasureEnv, loadMigrationEnv } from "./env.js";
 
 const example = parseEnv(readFileSync(new URL("../../../.env.example", import.meta.url), "utf8"));
