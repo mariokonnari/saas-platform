@@ -33,6 +33,26 @@ export const TABLE_DECLARATIONS: Readonly<Record<string, TableDeclaration>> = {
     reason:
       "A person exists once and joins any number of organizations through memberships, so a user row has no organization of its own.",
   },
+  user_credentials: {
+    kind: "global",
+    reason:
+      "A password hash belongs to one person, who exists once across organizations (ADR 0013 D2); it carries no organization_id.",
+  },
+  sessions: {
+    kind: "global",
+    reason:
+      "Identity-only by design: a session names a user and carries no organization_id and no role; membership is looked up per request (ADR 0003 rule 1).",
+  },
+  auth_tokens: {
+    kind: "global",
+    reason:
+      "Single-use emailed tokens for email verification and password reset belong to a person, before and outside any organization (ADR 0013).",
+  },
+  rate_limits: {
+    kind: "global",
+    reason:
+      "Counters keyed by a hash of an IP address or of a submitted email, for requests that have no organization (login, sign-up, forgot-password).",
+  },
   organizations: {
     kind: "tenant-owned",
     scopedBy: "id",

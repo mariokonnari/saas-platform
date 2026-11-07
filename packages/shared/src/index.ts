@@ -10,6 +10,11 @@ export {
   shutdownTimeoutMsSchema,
 } from "./env.js";
 export { healthResponseSchema, type HealthResponse } from "./health.js";
+export {
+  AUTH_TOKEN_PURPOSES,
+  authTokenPurposeSchema,
+  type AuthTokenPurpose,
+} from "./auth-tokens.js";
 export { ROLES, roleSchema, type Role } from "./roles.js";
 export {
   EMAIL_TEMPLATES,

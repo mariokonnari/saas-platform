@@ -68,14 +68,28 @@ const withTables = (extra: Record<string, TableDeclaration>) => ({
 });
 
 describe("the real database, as built by `ops migrate`", () => {
-  it("holds the four tables and the two other schemas (so an empty read cannot pass)", () => {
+  it("holds the eight tables and the two other schemas (so an empty read cannot pass)", () => {
     expect(real.tables.map((table) => table.name)).toEqual([
+      "auth_tokens",
       "memberships",
       "organizations",
       "projects",
+      "rate_limits",
+      "sessions",
+      "user_credentials",
       "users",
     ]);
     expect(real.schemas).toEqual(["drizzle", "pgboss"]);
+  });
+
+  it("the four auth tables (ADR 0013) are global, and none of them has an organization_id", () => {
+    for (const name of ["user_credentials", "sessions", "auth_tokens", "rate_limits"]) {
+      expect(TABLE_DECLARATIONS[name]?.kind, name).toBe("global");
+      expect(
+        real.tables.find((table) => table.name === name)?.columns.has("organization_id"),
+        name,
+      ).toBe(false);
+    }
   });
 
   it("the declarations and the catalog agree: no problem (the control for every failure below)", () => {

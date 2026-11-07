@@ -178,45 +178,45 @@ Data (source: [docs/diagrams/0013-auth-er.mmd](../diagrams/0013-auth-er.mmd)):
 
 ```mermaid
 erDiagram
-    %% ADR 0013: the data of the auth step (designed 2026-11-06, built in stops 1 to 6). All four new tables are GLOBAL.
+    %% ADR 0013: the data of the auth step, AS BUILT in stop 1a (migrations 0003 and 0004, 2026-11-07). All four new tables are GLOBAL.
     %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
-    USERS ||--o| USER_CREDENTIALS : "has at most one"
-    USERS ||--o{ SESSIONS : "has"
-    USERS ||--o{ AUTH_TOKENS : "has"
+    USERS ||--o| USER_CREDENTIALS : "has at most one (ON DELETE CASCADE)"
+    USERS ||--o{ SESSIONS : "has (ON DELETE CASCADE)"
+    USERS ||--o{ AUTH_TOKENS : "has (ON DELETE CASCADE)"
 
     USERS {
         uuid id PK
         text email "unique on lower(email), immutable for the runtime role"
-        text name
-        timestamptz email_verified_at "NULL until the link is used; the only users column the runtime role may UPDATE"
+        text name "immutable for the runtime role"
+        timestamptz email_verified_at "NULL until the link is used. The only users column the runtime role may UPDATE"
     }
     USER_CREDENTIALS {
-        uuid user_id PK "FK users ON DELETE CASCADE, one row per user"
-        text password_hash "argon2id PHC string, CHECK starts with $argon2id$"
-        timestamptz password_changed_at
+        uuid user_id PK "also FK users, so one password per user. Runtime: no UPDATE on it, no DELETE"
+        text password_hash "CHECK starts with $argon2id$ and length <= 255. Runtime UPDATE"
+        timestamptz password_changed_at "NOT NULL, default now(). Runtime UPDATE"
     }
     SESSIONS {
-        bytea id_hash PK "SHA-256 of the cookie value, CHECK length 32"
-        uuid user_id FK "ON DELETE CASCADE, indexed"
-        text csrf_token "rotated with the session id"
-        timestamptz created_at
-        timestamptz last_seen_at "UPDATE granted on this column"
-        timestamptz idle_expires_at "UPDATE granted; CHECK idle <= absolute"
-        timestamptz absolute_expires_at
+        bytea id_hash PK "SHA-256 of the cookie value, CHECK length = 32"
+        uuid user_id FK "NOT NULL, indexed (sessions_user_id_idx), never updatable"
+        text csrf_token "CHECK exactly 43 base64url characters, never updatable. Rotated by delete and insert with the id"
+        timestamptz created_at "default now(), never updatable"
+        timestamptz last_seen_at "NOT NULL, default now(). Runtime UPDATE"
+        timestamptz idle_expires_at "NOT NULL, CHECK idle <= absolute. Runtime UPDATE"
+        timestamptz absolute_expires_at "NOT NULL, never updatable"
     }
     AUTH_TOKENS {
-        bytea token_hash PK "SHA-256 of the emailed token, CHECK length 32"
-        uuid user_id FK "ON DELETE CASCADE"
-        text purpose "CHECK in (email_verification, password_reset)"
-        timestamptz expires_at "24 h or 1 h; CHECK expires_at > created_at"
-        timestamptz consumed_at "single use; UPDATE granted on this column"
-        timestamptz created_at
+        bytea token_hash PK "SHA-256 of the emailed token, CHECK length = 32"
+        uuid user_id FK "NOT NULL, never updatable"
+        text purpose "CHECK in (email_verification, password_reset), never updatable"
+        timestamptz expires_at "NOT NULL, CHECK expires_at > created_at, never updatable"
+        timestamptz consumed_at "NULL while live. The only updatable column. Partial UNIQUE (user_id, purpose) WHERE consumed_at IS NULL"
+        timestamptz created_at "default now(), never updatable"
     }
     RATE_LIMITS {
-        text bucket PK "login-ip, login-account, sign-up-ip, ..."
-        bytea key_hash PK "hash of the IP or of the submitted email, never the raw value"
-        timestamptz window_start PK
-        int count "CHECK >= 0"
+        text bucket PK "CHECK ^[a-z][a-z-]{0,39}$"
+        bytea key_hash PK "SHA-256 of an IP or of a submitted email, CHECK length = 32"
+        timestamptz window_start PK "start of the fixed window, computed in the database"
+        int count "NOT NULL, CHECK >= 0. No foreign key, whole-table runtime UPDATE and DELETE"
     }
 ```
 
@@ -307,3 +307,12 @@ flowchart TD
 "ADR 0003 gave me server-side sessions; this one is the mechanics around them. I set the password only when the person clicks the emailed link, so nobody can register someone else's address with a password of their own, which is the pre-hijacking attack. The token is in the URL fragment so no server or log ever sees it, and only a POST consumes it, so a mail scanner that opens the link cannot use it up. Passwords are argon2id from Node's own crypto, with the parameters in a PHC string so I can raise them and rehash on login. For CSRF I check where the request came from, and if the browser sent neither header I refuse it, and on top of that every authenticated write carries a token stored on the session row and rotated with the session id. Rate limits live in Postgres so they hold across instances; the cost is that someone who knows your address can slow your login, which I wrote down. Enumeration is closed by returning the same answer for every case and by always doing exactly one password verification per login, which I test by counting calls and not by timing. What I did not build: CORS for a subdomain deployment, a breach-list check, and cleanup of people who never finished signing up."
 
 **Περίληψη (Greek summary):** Ο κωδικός ορίζεται όταν ο χρήστης πατήσει το link του email (το token μπαίνει στο fragment του URL και καταναλώνεται μόνο από POST), ο hash μπαίνει σε ξεχωριστό πίνακα `user_credentials` με argon2id από τη Node. Το CSRF καλύπτεται με έλεγχο Origin και Sec-Fetch-Site και με token στο session row που αλλάζει μαζί με το session id. Το rate limiting γίνεται στο Postgres και το κόστος είναι ότι κάποιος που ξέρει το email σου μπορεί να σε καθυστερήσει. Το cleanup γίνεται με cron που καταχωρείται στο `ensureQueues`. Τα νέα foreign keys χρησιμοποιούν CASCADE ως συνειδητή εξαίρεση.
+
+## Amendments
+
+### 2026-11-07: stop 1a built the data model (migrations 0003 and 0004); what the build added to the decisions
+
+- **What changed:** nothing decided above was reversed. The build made five choices the ADR left open, and the ER diagram above now shows the tables **as built**. (1) **The CSRF token's length rule:** `sessions.csrf_token` has a CHECK that it is exactly 43 base64url characters (`^[A-Za-z0-9_-]{43}$`, the encoding of 32 random bytes): an empty or short token would make "the header equals the stored value" true for a client that sends no value. (2) **How the rate-limit window is stored:** `rate_limits.window_start` is a `timestamptz`, the start of the fixed window, computed in the database (`to_timestamp(floor(extract(epoch from now()) / seconds) * seconds)`); a plain timestamp lets a test backdate a window with ordinary arithmetic and makes the cleanup "window_start < now() - interval". (3) **Two extra CHECKs on `rate_limits`:** `bucket` must be a short lowercase word list (`^[a-z][a-z-]{0,39}$`) and `key_hash` exactly 32 bytes, so a raw IP address or email cannot be stored as a key. (4) **Indexes:** the only index besides the keys and the partial unique index is `sessions_user_id_idx` ("log out everywhere" and the cascade from `users` find a user's sessions by it). **No index was built for the cleanup queries**: they run on a schedule and not per request, the tables are small at this scale, and an index on `idle_expires_at` would be updated by every touch; the cleanup predicate for sessions is `idle_expires_at < now()` alone, because the CHECK makes idle never exceed absolute. `auth_tokens` has no full index on `user_id` (the partial unique index serves only live rows), so a cascade from `users` scans it: a landing row revisits this with the erasure work. (5) **Foreign keys:** the three `ON DELETE CASCADE` keys are pinned together with the four `RESTRICT` keys of the data foundation by `packages/db/test/foreign-key-actions.test.ts`, so a change in either direction fails (note N191).
+- **The grants as built** are the minimum the planned functions need: `user_credentials` SELECT, INSERT, UPDATE (`password_hash`, `password_changed_at`); `sessions` SELECT, INSERT, DELETE, UPDATE (`last_seen_at`, `idle_expires_at`); `auth_tokens` SELECT, INSERT, DELETE, UPDATE (`consumed_at`); `rate_limits` SELECT, INSERT, UPDATE, DELETE; `users` UPDATE (`email_verified_at`). The erasure role holds nothing.
+- **The original text above is unchanged.** The embedded ER diagram was replaced by the as-built copy (`docs/diagrams/0013-auth-er.mmd`), as the diagram rule requires.
+- **Caused by:** stop 1a of the auth step (notes N191 to N193 in the brief).

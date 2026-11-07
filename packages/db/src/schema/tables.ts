@@ -7,23 +7,45 @@
 //   organizations  tenant root  the tenant itself, scoped by its own `id` (ADR 0002)
 //   memberships    tenant-owned carries organization_id; the role lives here, never on the user (ADR 0002 rule 3)
 //   projects       tenant-owned carries organization_id; the demo resource (project brief)
+//   user_credentials, sessions, auth_tokens, rate_limits (auth step, ADR 0013): all GLOBAL, none carries an
+//                  organization_id: they hold who a person is and how they prove it, which spans organizations
+//                  (ADR 0003: a session is identity-only). Their foreign keys to users are ON DELETE CASCADE, a
+//                  deliberate exception to the RESTRICT of the four tables above (note N191).
 //
 // Every constraint says in a comment which attack or bug it prevents. The migration that creates them is
 // generated from this file (`pnpm --filter @saas/db generate`) and reviewed; the grants are a second,
 // hand-written migration, so that the access review is its own file.
-import { ROLES } from "@saas/shared";
+import { AUTH_TOKEN_PURPOSES, ROLES } from "@saas/shared";
 import { sql } from "drizzle-orm";
-import { check, pgTable, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import {
+  check,
+  customType,
+  index,
+  integer,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  unique,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
 
 /** A timestamp column: `timestamptz`, set by the database, never null. */
 const timestamptz = (name: string) =>
   timestamp(name, { withTimezone: true }).notNull().defaultNow();
 
+/** A `bytea` column (Drizzle has no built-in one). Used only for SHA-256 digests, which the CHECKs below hold to 32 bytes. */
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => "bytea" });
+
+/** The token purposes as the SQL list of the CHECK. The input is the constant AUTH_TOKEN_PURPOSES, never a request value. */
+const PURPOSE_LIST = sql.raw(AUTH_TOKEN_PURPOSES.map((purpose) => `'${purpose}'`).join(", "));
+
 /** The role names as the SQL list of the CHECK. The input is the constant ROLES, never a request value. */
 const ROLE_LIST = sql.raw(ROLES.map((role) => `'${role}'`).join(", "));
 
 // ---------------------------------------------------------------------------------------------------------
-// users: global. No credential columns: the auth step decides whether they are columns or a table (ADR 0003).
+// users: global. No credential columns: the password hash lives in user_credentials (ADR 0013 D2).
 // ---------------------------------------------------------------------------------------------------------
 export const users = pgTable(
   "users",
@@ -33,6 +55,9 @@ export const users = pgTable(
     // Stored as typed; compared only through lower() (note N58). Uniqueness is the index below.
     email: text("email").notNull(),
     name: text("name").notNull(),
+    // NULL until the person uses the emailed link (ADR 0013 D1). An address nobody has proven is never treated as
+    // owned. The runtime role may UPDATE only this column of users (the grants migration).
+    emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
     createdAt: timestamptz("created_at"),
     updatedAt: timestamptz("updated_at"),
   },
@@ -130,5 +155,126 @@ export const projects = pgTable(
       "projects_name_check",
       sql`${table.name} ~ '[^[:space:]]' and length(${table.name}) <= 200`,
     ),
+  ],
+);
+
+// ---------------------------------------------------------------------------------------------------------
+// The auth tables (ADR 0013). All global. Expiry and windows are decided by the DATABASE clock (now()), never the
+// application's: the repositories of stop 1b write the expressions, the tests backdate rows as the migration role.
+// ---------------------------------------------------------------------------------------------------------
+
+// user_credentials: the password hash, one row per user (ADR 0013 D2). A person who has not yet used the emailed link
+// has no row; a later OAuth user would have none either.
+export const userCredentials = pgTable(
+  "user_credentials",
+  {
+    // The primary key IS the foreign key: two passwords for one user cannot exist. CASCADE: a credential is
+    // meaningless without its user (note N191).
+    userId: uuid("user_id")
+      .primaryKey()
+      .references(() => users.id, { onDelete: "cascade" }),
+    passwordHash: text("password_hash").notNull(),
+    // The moment the password last changed: what a session issued earlier is judged against.
+    passwordChangedAt: timestamptz("password_changed_at"),
+  },
+  (table) => [
+    // A plaintext password, or another algorithm's output, stored by a bug: only an argon2id PHC string is accepted
+    // (ADR 0013 D7), and an unbounded value is refused.
+    check(
+      "user_credentials_password_hash_check",
+      sql`starts_with(${table.passwordHash}, '$argon2id$') and length(${table.passwordHash}) <= 255`,
+    ),
+  ],
+);
+
+// sessions: one row per logged-in browser (ADR 0003, ADR 0013). Identity only: no organization, no role.
+export const sessions = pgTable(
+  "sessions",
+  {
+    // SHA-256 of the cookie value; the cookie value itself is never stored (ADR 0003 rule 2).
+    idHash: bytea("id_hash").primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    // 32 random bytes as base64url, rotated with the session id (ADR 0013 D3).
+    csrfToken: text("csrf_token").notNull(),
+    createdAt: timestamptz("created_at"),
+    lastSeenAt: timestamptz("last_seen_at"),
+    idleExpiresAt: timestamp("idle_expires_at", { withTimezone: true }).notNull(),
+    absoluteExpiresAt: timestamp("absolute_expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    // "Log out everywhere" deletes by user, and a cascade from users finds a user's sessions by this column: without
+    // the index both scan the whole table. It is the only index here besides the keys (note N191).
+    index("sessions_user_id_idx").on(table.userId),
+    // A stored value that is not a SHA-256 digest (a raw cookie value stored by mistake, or an empty one).
+    check("sessions_id_hash_check", sql`length(${table.idHash}) = 32`),
+    // An empty, short or oversized CSRF token: an empty token would make "the header equals the stored value" true
+    // for a client that sends no header value at all. Exactly 43 base64url characters, the encoding of 32 bytes.
+    check("sessions_csrf_token_check", sql`${table.csrfToken} ~ '^[A-Za-z0-9_-]{43}$'`),
+    // Sliding the idle expiry past the hard maximum (ADR 0003 rule 5), enforced by the database whatever the code does.
+    check(
+      "sessions_idle_before_absolute_check",
+      sql`${table.idleExpiresAt} <= ${table.absoluteExpiresAt}`,
+    ),
+  ],
+);
+
+// auth_tokens: single-use emailed tokens for email verification and password reset, stored hashed (ADR 0013).
+export const authTokens = pgTable(
+  "auth_tokens",
+  {
+    // SHA-256 of the token in the emailed link; the token is never stored, so a leaked table opens no link.
+    tokenHash: bytea("token_hash").primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    purpose: text("purpose").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    // Set by the one statement that uses the token; NULL while the token is live (single use).
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    createdAt: timestamptz("created_at"),
+  },
+  (table) => [
+    // At most one live token per user and purpose: a resend replaces the first link instead of leaving two valid
+    // ones (ADR 0005, ADR 0013). A partial index; its predicate is an `sql` literal, never eq() (issue #4790).
+    uniqueIndex("auth_tokens_live_user_purpose_unique")
+      .on(table.userId, table.purpose)
+      .where(sql`${table.consumedAt} is null`),
+    // A stored value that is not a SHA-256 digest.
+    check("auth_tokens_token_hash_check", sql`length(${table.tokenHash}) = 32`),
+    // A verification token usable as a reset token, or any third purpose. The list is AUTH_TOKEN_PURPOSES.
+    check("auth_tokens_purpose_check", sql`${table.purpose} in (${PURPOSE_LIST})`),
+    // An immortal token, or one that was born expired and could never be used.
+    check("auth_tokens_expires_after_created_check", sql`${table.expiresAt} > ${table.createdAt}`),
+  ],
+);
+
+// rate_limits: one counter per bucket, key and fixed window (ADR 0013 D4). The key is a hash of an IP or of a
+// submitted email, never the raw value. No foreign key: a counter outlives nothing and belongs to no user.
+export const rateLimits = pgTable(
+  "rate_limits",
+  {
+    bucket: text("bucket").notNull(),
+    keyHash: bytea("key_hash").notNull(),
+    // The START of the fixed window as a timestamptz computed in the database
+    // (to_timestamp(floor(extract(epoch from now()) / seconds) * seconds)): a plain timestamp, so a test backdates a
+    // window with ordinary arithmetic and the cleanup is "window_start < now() - interval".
+    windowStart: timestamp("window_start", { withTimezone: true }).notNull(),
+    count: integer("count").notNull(),
+  },
+  (table) => [
+    // The composite key IS the counter's identity: one row per bucket, key and window, which the single
+    // INSERT ... ON CONFLICT DO UPDATE statement of stop 4 relies on.
+    primaryKey({
+      name: "rate_limits_pkey",
+      columns: [table.bucket, table.keyHash, table.windowStart],
+    }),
+    // A bucket name that is empty, unbounded or not a plain lowercase word list (the names are constants in code).
+    check("rate_limits_bucket_check", sql`${table.bucket} ~ '^[a-z][a-z-]{0,39}$'`),
+    // A stored value that is not a SHA-256 digest: in particular, a raw IP or a raw email address.
+    check("rate_limits_key_hash_check", sql`length(${table.keyHash}) = 32`),
+    // A negative counter, which would give an attacker extra attempts.
+    check("rate_limits_count_check", sql`${table.count} >= 0`),
   ],
 );

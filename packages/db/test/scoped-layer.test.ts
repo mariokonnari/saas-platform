@@ -20,6 +20,18 @@ import { openDatabase, twoOrganizations } from "./support/seed.js";
 const SLOW = { timeout: 120_000 };
 const UNIQUE_VIOLATION = "23505";
 
+// Auth step, stop 1a (ADR 0013): the four auth tables exist and are global, and their repositories are stop 1b. This is the
+// visible gap, and it EXPIRES BY ITSELF: the test "the exemption list expires by itself" fails the moment the unscoped scope
+// gains a repository for any of them (by the planned name, by the table's name, or under any other name), so stop 1b cannot
+// leave the list non-empty. Each entry carries the key it is planned to get (camelCase words against snake_case table names,
+// which 1b maps). Delete an entry when its repository exists; delete the list when it is empty.
+const WITHOUT_A_REPOSITORY_UNTIL_STOP_1B: ReadonlyArray<{ table: string; plannedKey: string }> = [
+  { table: "auth_tokens", plannedKey: "authTokens" },
+  { table: "rate_limits", plannedKey: "rateLimits" },
+  { table: "sessions", plannedKey: "sessions" },
+  { table: "user_credentials", plannedKey: "credentials" },
+];
+
 const template = inject("saasTemplate");
 const clones = trackClones(template);
 let clone: CloneDatabase;
@@ -306,8 +318,38 @@ describe("the shape of the scopes", SLOW, () => {
       .sort();
     // `jobs` is not a table: it reaches the queue (and no tenant row), so the table repositories are what is compared.
     const repositories = keys.filter((key) => key !== "jobs");
-    expect(repositories).toEqual(globalTables);
+    // The temporary exemption list (auth step, stop 1a): see WITHOUT_A_REPOSITORY_UNTIL_STOP_1B. Each entry must be a
+    // real global table (so the list cannot go stale), and the scope must hold a repository for every OTHER global table.
+    for (const { table } of WITHOUT_A_REPOSITORY_UNTIL_STOP_1B) {
+      expect(globalTables, table).toContain(table);
+    }
+    const exempt = WITHOUT_A_REPOSITORY_UNTIL_STOP_1B.map(({ table }) => table);
+    expect(repositories).toEqual(globalTables.filter((name) => !exempt.includes(name)));
     expect(keys).toEqual(["jobs", "users"]);
+  });
+
+  it("the exemption list expires by itself: the moment any listed table gains a repository, under ANY name, this fails until the entry is deleted", async () => {
+    const keys = await withUnscoped(database, async (scope) => Object.keys(scope).sort());
+    const repositories = keys.filter((key) => key !== "jobs");
+    if (WITHOUT_A_REPOSITORY_UNTIL_STOP_1B.length === 0) return; // the list is empty: nothing is exempt, nothing to expire
+    const how =
+      "Delete the entry from WITHOUT_A_REPOSITORY_UNTIL_STOP_1B and map the table to its key in the comparison above; when the list is empty, delete this test's guard.";
+    // By the planned name, and by the table's own name.
+    for (const { table, plannedKey } of WITHOUT_A_REPOSITORY_UNTIL_STOP_1B) {
+      expect(
+        repositories,
+        `${table} has a repository (${plannedKey}) but is still exempt. ${how}`,
+      ).not.toContain(plannedKey);
+      expect(
+        repositories,
+        `${table} has a repository (${table}) but is still exempt. ${how}`,
+      ).not.toContain(table);
+    }
+    // Under any other name: while the list is not empty, the only table repository is users.
+    expect(
+      repositories,
+      `The unscoped scope gained a repository while ${WITHOUT_A_REPOSITORY_UNTIL_STOP_1B.map(({ table }) => table).join(", ")} are still exempt. ${how}`,
+    ).toEqual(["users"]);
   });
 
   it("the unscoped scope has no projects: a type error, and a missing property at run time (@ts-expect-error)", async () => {
