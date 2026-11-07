@@ -166,10 +166,17 @@ describe("type level: the compiler refuses what the run-time check would", () =>
     "[type-level] there is no projects on the unscoped scope (@ts-expect-error): the global scope cannot reach a tenant table",
     async () => {
       await withUnscoped(world.database, async (scope) => {
-        // @ts-expect-error the unscoped scope has users, and the queue (not a table), and nothing else
+        // @ts-expect-error the unscoped scope has the global tables' repositories, and the queue (not a table), and nothing else
         const projects = scope.projects;
         expect(projects).toBeUndefined();
-        expect(Object.keys(scope).sort()).toEqual(["jobs", "users"]);
+        expect(Object.keys(scope).sort()).toEqual([
+          "authTokens",
+          "credentials",
+          "jobs",
+          "rateLimits",
+          "sessions",
+          "users",
+        ]);
       });
     },
     SLOW,

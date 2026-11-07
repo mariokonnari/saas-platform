@@ -29,12 +29,20 @@ export interface UsersScope {
    * trimmed and stored as typed. Two concurrent calls make one row.
    */
   ensureByEmail(input: { email: string; name: string }): Promise<User>;
+  /**
+   * Records that the person proved the address: sets `email_verified_at` to the database's now() the FIRST time and keeps
+   * that time on every later call. True if the user exists. It writes that one column and nothing else: the runtime role
+   * has no UPDATE on name, email or `updated_at` (migration 0004). `updated_at` is deliberately NOT touched: it means "the
+   * profile changed", verification is an event with its own timestamp, and the grant stays at one column (note N195).
+   */
+  markEmailVerified(userId: string): Promise<boolean>;
 }
 
 const columns = {
   id: users.id,
   email: users.email,
   name: users.name,
+  emailVerifiedAt: users.emailVerifiedAt,
   createdAt: users.createdAt,
 };
 
@@ -67,6 +75,17 @@ export function usersScope(tx: Tx): UsersScope {
       const user = await byEmail(address);
       if (user === null) throw new Error("ensureByEmail: the user was neither inserted nor found");
       return user;
+    },
+
+    async markEmailVerified(userId) {
+      if (!isUuid(userId)) return false;
+      // coalesce keeps the FIRST verification time: a second click on an old link changes nothing.
+      const rows = await tx
+        .update(users)
+        .set({ emailVerifiedAt: sql`coalesce(${users.emailVerifiedAt}, now())` })
+        .where(eq(users.id, userId))
+        .returning({ id: users.id });
+      return rows.length > 0;
     },
   };
 }

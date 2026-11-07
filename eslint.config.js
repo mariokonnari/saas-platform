@@ -703,6 +703,34 @@ export const DB_EXCEPTIONS = [
     reason:
       "The email lookup and insert are the one place that owns lower(email): they use the sql tag and .execute() for lower(email) = lower($1) and INSERT ... ON CONFLICT (lower(email)) DO NOTHING, which the query builder cannot express.",
   },
+  {
+    file: "packages/db/src/repositories/sessions.ts",
+    lifts: [RAW_SQL.tag],
+    register: 25,
+    reason:
+      "The sessions repository writes the expiry arithmetic with the sql tag (now() + make_interval(...), least(now() + idle, absolute_expires_at), and the cleanup predicates), because expiry is decided by the database clock and the query builder cannot express it.",
+  },
+  {
+    file: "packages/db/src/repositories/auth-tokens.ts",
+    lifts: [RAW_SQL.tag],
+    register: 26,
+    reason:
+      "The auth-tokens repository writes the token expiry (now() + make_interval(...), expires_at > now()) and the consumed_at time with the sql tag: a token is used by one UPDATE ... WHERE <live> RETURNING on the database clock.",
+  },
+  {
+    file: "packages/db/src/repositories/rate-limits.ts",
+    lifts: [RAW_SQL.tag],
+    register: 27,
+    reason:
+      "The rate-limits repository writes the fixed-window start (to_timestamp(floor(epoch(now()) / seconds) * seconds)), the atomic increment and the retention cutoff with the sql tag: the window is computed by the database, never by the application.",
+  },
+  {
+    file: "packages/db/src/repositories/credentials.ts",
+    lifts: [RAW_SQL.tag],
+    register: 28,
+    reason:
+      "The credentials repository sets password_changed_at to the database's now() in the upsert with the sql tag.",
+  },
 ];
 
 const exceptionBlocks = DB_EXCEPTIONS.map(({ file, lifts }) => ({

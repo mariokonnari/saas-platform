@@ -155,11 +155,18 @@ describe("findByEmail and findById", SLOW, () => {
     expect(await withUnscoped(database, (scope) => scope.users.findById("not-a-uuid"))).toBeNull();
   });
 
-  it("returns no column besides id, email, name and created_at", async () => {
+  it("returns no column besides id, email, name, email_verified_at and created_at (never a credential)", async () => {
     const made = await withUnscoped(database, (scope) =>
       scope.users.ensureByEmail({ email: address(), name: "Shape" }),
     );
-    expect(Object.keys(made).sort()).toEqual(["createdAt", "email", "id", "name"]);
+    expect(Object.keys(made).sort()).toEqual([
+      "createdAt",
+      "email",
+      "emailVerifiedAt",
+      "id",
+      "name",
+    ]);
+    expect(made.emailVerifiedAt).toBeNull();
   });
 });
 

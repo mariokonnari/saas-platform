@@ -1,0 +1,38 @@
+sequenceDiagram
+    %% ADR 0013, stop 1b: the life of a session as the auth repositories build it (packages/db, 2026-11-07). The caller (the API, later stops) holds only the cookie
+    %% value, hashes it with SHA-256 in packages/core and passes the DIGEST. Every time below is the database's now(), never the application's.
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    autonumber
+    participant API as API (a later stop)
+    participant R as sessions repository
+    participant DB as PostgreSQL
+
+    Note over API,DB: Login (stop 5 calls this): a NEW session, the presented one is deleted first
+    API->>R: delete(presented digest)
+    R->>DB: DELETE FROM sessions WHERE id_hash = $1
+    API->>R: create(digest, userId, csrfToken, idleSeconds, absoluteSeconds)
+    R->>R: refuse a bad digest, uuid, CSRF token or lifetime BEFORE any statement
+    R->>DB: INSERT idle = now() + idle, absolute = now() + absolute (idle clamped to absolute)
+
+    Note over API,DB: Every request with the cookie
+    API->>R: findValid(digest, touchEverySeconds, idleSeconds)
+    R->>DB: SELECT WHERE id_hash AND idle_expires_at > now() AND absolute_expires_at > now()
+    alt unknown, malformed or expired on either clock
+        DB-->>R: no row
+        R-->>API: null (the same answer for every case, and no write)
+    else alive
+        DB-->>R: userId, csrfToken, idle, absolute
+        R->>DB: UPDATE only WHERE last_seen_at <= now() - touchEvery (set last_seen_at = now(), idle = least(now() + idle, absolute))
+        Note over R,DB: Inside the interval this UPDATE matches no row: no write per request (ADR 0003 rule 5)
+        R-->>API: SessionIdentity (userId, csrfToken, idle, absolute)
+    end
+
+    Note over API,DB: Logout, log out everywhere, password change
+    API->>R: delete(digest)
+    R->>DB: DELETE one row (true once, then false)
+    API->>R: deleteAllForUser(userId, keep optional)
+    R->>DB: DELETE WHERE user_id = $1 AND id_hash <> keep (a malformed keep is refused, not ignored)
+
+    Note over API,DB: Hygiene, a scheduled job (stop 6): correctness never depends on it
+    API->>R: deleteExpired()
+    R->>DB: DELETE WHERE idle_expires_at < now() OR absolute_expires_at < now()

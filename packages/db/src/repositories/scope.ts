@@ -4,9 +4,13 @@ import { usersScope, type UsersScope } from "../email.js";
 import type { Tx } from "../handle.js";
 import type { JobLayer, OrganizationJobs, UnscopedJobs } from "../jobs/layer.js";
 import type { JobSender } from "../jobs/sender.js";
+import { authTokensRepository, type AuthTokensScope } from "./auth-tokens.js";
+import { credentialsRepository, type CredentialsScope } from "./credentials.js";
 import { membershipsRepository, type MembershipsScope } from "./memberships.js";
 import { organizationRepository, type OrganizationReader } from "./organizations.js";
 import { projectsRepository, type ProjectsScope } from "./projects.js";
+import { rateLimitsRepository, type RateLimitsScope } from "./rate-limits.js";
+import { sessionsRepository, type SessionsScope } from "./sessions.js";
 
 // The two scopes an application can get. A scope is built inside a transaction, and its repositories are bound to
 // that transaction and, for the organization scope, to the context: nothing in either takes an organization.
@@ -27,6 +31,16 @@ export interface OrganizationScope<R extends QueueRegistry = JobQueues> {
  */
 export interface UnscopedScope<R extends QueueRegistry = JobQueues> {
   users: UsersScope;
+  /**
+   * The auth tables (ADR 0013), all GLOBAL. The scope's keys are the global tables of the classification through this
+   * mapping, which a test holds exact: users -> users, user_credentials -> credentials, sessions -> sessions,
+   * auth_tokens -> authTokens, rate_limits -> rateLimits (camelCase words for the snake_case names, and no `user_` prefix
+   * where the scope is already about users).
+   */
+  credentials: CredentialsScope;
+  sessions: SessionsScope;
+  authTokens: AuthTokensScope;
+  rateLimits: RateLimitsScope;
   /** Enqueue a system job in THIS transaction. `jobs` is not a table: it reaches the queue and no tenant row. */
   jobs: UnscopedJobs<R>;
 }
@@ -50,5 +64,12 @@ export function unscopedScope<R extends QueueRegistry>(
   layer: JobLayer<R>,
   sender: () => JobSender,
 ): UnscopedScope<R> {
-  return Object.freeze({ users: usersScope(tx), jobs: layer.unscopedJobs(tx, sender) });
+  return Object.freeze({
+    users: usersScope(tx),
+    credentials: credentialsRepository(tx),
+    sessions: sessionsRepository(tx),
+    authTokens: authTokensRepository(tx),
+    rateLimits: rateLimitsRepository(tx),
+    jobs: layer.unscopedJobs(tx, sender),
+  });
 }

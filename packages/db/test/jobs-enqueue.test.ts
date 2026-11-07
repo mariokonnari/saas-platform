@@ -410,7 +410,15 @@ describe("tenant and system queues stay on their own scope (ADR 0005 rule 8)", (
       );
       const unscopedKeys = await withUnscoped(database, async (scope) => Object.keys(scope).sort());
       expect(organizationKeys).toEqual(["jobs", "memberships", "organization", "projects"]);
-      expect(unscopedKeys).toEqual(["jobs", "users"]);
+      // The system queue is on the unscoped scope beside its global-table repositories (the mapping is in scoped-layer.test.ts).
+      expect(unscopedKeys).toEqual([
+        "authTokens",
+        "credentials",
+        "jobs",
+        "rateLimits",
+        "sessions",
+        "users",
+      ]);
     },
     SLOW.timeout,
   );

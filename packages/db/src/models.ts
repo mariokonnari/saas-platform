@@ -21,7 +21,21 @@ export interface User {
   id: string;
   email: string;
   name: string;
+  /** When the person used the emailed link, or null while the address is unproven (ADR 0013 D1). */
+  emailVerifiedAt: Date | null;
   createdAt: Date;
+}
+
+/**
+ * Who a live session belongs to (ADR 0003 rule 1: identity only, no organization and no role). The cookie value and its hash
+ * are not in it. `csrfToken` is returned because the client must send it back (ADR 0013 D3).
+ */
+export interface SessionIdentity {
+  userId: string;
+  csrfToken: string;
+  /** The idle expiry after any slide this read did. Never later than `absoluteExpiresAt`. */
+  idleExpiresAt: Date;
+  absoluteExpiresAt: Date;
 }
 
 /** One person's membership of the organization of the context, with the three user fields a member list may show and no others. */

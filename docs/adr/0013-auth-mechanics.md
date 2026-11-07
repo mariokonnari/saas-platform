@@ -316,3 +316,61 @@ flowchart TD
 - **The grants as built** are the minimum the planned functions need: `user_credentials` SELECT, INSERT, UPDATE (`password_hash`, `password_changed_at`); `sessions` SELECT, INSERT, DELETE, UPDATE (`last_seen_at`, `idle_expires_at`); `auth_tokens` SELECT, INSERT, DELETE, UPDATE (`consumed_at`); `rate_limits` SELECT, INSERT, UPDATE, DELETE; `users` UPDATE (`email_verified_at`). The erasure role holds nothing.
 - **The original text above is unchanged.** The embedded ER diagram was replaced by the as-built copy (`docs/diagrams/0013-auth-er.mmd`), as the diagram rule requires.
 - **Caused by:** stop 1a of the auth step (notes N191 to N193 in the brief).
+
+### 2026-11-07: stop 1b built the auth repositories on the unscoped scope; the signatures as built
+
+- **Why this entry exists:** the data-layer API of this ADR was approved as part of the plan (2026-11-06) and was never written into the ADR text. It is written here, as built. Nothing decided above was reversed.
+- **Where they live:** on `UnscopedScope` only (the four tables are global, register row 7), in four files each registered as an exception to the in-package raw-SQL rules (rows 25 to 28, `boundary:raw-sql` only), plus `markEmailVerified` in `email.ts`. The scope's keys map to the global tables of the classification as `users` to `users`, `user_credentials` to `credentials`, `sessions` to `sessions`, `auth_tokens` to `authTokens` and `rate_limits` to `rateLimits`; a test holds the mapping exact.
+- **The rules every function follows:** expiry, windows and times are the DATABASE's `now()` inside the statement, never the application's (a test moves the process clock a year in both directions); only hashes and ids go in and out (the token, the cookie and the IP are hashed in packages/core, stop 2); a malformed hash in a LOOKUP is "nothing", in a write or a revocation it is refused with a fixed message; no error holds a value (an `AuthDataError` carries the operation and the SQLSTATE and nothing else, because the driver's and Drizzle's messages carry the failing row and the parameters).
+- **Signatures, with the three differences from the plan (each needed by its own intent):**
+  - `credentials.get(userId)` returns `{ passwordHash, passwordChangedAt } | null`; `credentials.set(userId, passwordHash)` creates or replaces and moves `password_changed_at` to now().
+  - `sessions.create({ idHash, userId, csrfToken, idleSeconds, absoluteSeconds })`; `sessions.findValid(idHash, { touchEverySeconds, idleSeconds })` returns a `SessionIdentity { userId, csrfToken, idleExpiresAt, absoluteExpiresAt } | null` and **takes the idle lifetime as well as the touch interval (difference 1: the plan said `findValid(tokenHash, touchEverySecs)`, but a slide has to know how far to slide)**; `sessions.delete(idHash)` returns a boolean; `sessions.deleteAllForUser(userId, keep?)` returns a count; `sessions.deleteExpired()` returns a count.
+  - `authTokens.issue({ userId, purpose, tokenHash, ttlSeconds })`; `authTokens.consume(purpose, tokenHash)` returns `{ userId } | null`; **`authTokens.deleteExpired()` is new (difference 2: the cleanup of stop 6 deletes expired tokens, and the plan listed no function for it)**.
+  - `rateLimits.hit({ bucket, keyHash, windowSeconds })` returns `{ count, windowStart, resetsInSeconds }` (the count is the plan's; the other two feed `Retry-After`); **`rateLimits.deleteExpired(retainSeconds)` takes the retention (difference 3: the table does not store a window's length, so the caller says how long to keep one)**.
+  - `users.markEmailVerified(userId)` returns a boolean and keeps the first verification time; the `User` model gains `emailVerifiedAt`.
+- **`users.updated_at` is not touched by verification** (the decision of note N194, taken in note N195): verification is an event with its own column; `updated_at` means "the profile changed"; the runtime role keeps UPDATE on exactly one column of `users`.
+- **Diagram:** the life of a session as built (source: [docs/diagrams/0013-session-life-sequence.mmd](../diagrams/0013-session-life-sequence.mmd)).
+
+```mermaid
+sequenceDiagram
+    %% ADR 0013, stop 1b: the life of a session as the auth repositories build it (packages/db, 2026-11-07). The caller (the API, later stops) holds only the cookie
+    %% value, hashes it with SHA-256 in packages/core and passes the DIGEST. Every time below is the database's now(), never the application's.
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    autonumber
+    participant API as API (a later stop)
+    participant R as sessions repository
+    participant DB as PostgreSQL
+
+    Note over API,DB: Login (stop 5 calls this): a NEW session, the presented one is deleted first
+    API->>R: delete(presented digest)
+    R->>DB: DELETE FROM sessions WHERE id_hash = $1
+    API->>R: create(digest, userId, csrfToken, idleSeconds, absoluteSeconds)
+    R->>R: refuse a bad digest, uuid, CSRF token or lifetime BEFORE any statement
+    R->>DB: INSERT idle = now() + idle, absolute = now() + absolute (idle clamped to absolute)
+
+    Note over API,DB: Every request with the cookie
+    API->>R: findValid(digest, touchEverySeconds, idleSeconds)
+    R->>DB: SELECT WHERE id_hash AND idle_expires_at > now() AND absolute_expires_at > now()
+    alt unknown, malformed or expired on either clock
+        DB-->>R: no row
+        R-->>API: null (the same answer for every case, and no write)
+    else alive
+        DB-->>R: userId, csrfToken, idle, absolute
+        R->>DB: UPDATE only WHERE last_seen_at <= now() - touchEvery (set last_seen_at = now(), idle = least(now() + idle, absolute))
+        Note over R,DB: Inside the interval this UPDATE matches no row: no write per request (ADR 0003 rule 5)
+        R-->>API: SessionIdentity (userId, csrfToken, idle, absolute)
+    end
+
+    Note over API,DB: Logout, log out everywhere, password change
+    API->>R: delete(digest)
+    R->>DB: DELETE one row (true once, then false)
+    API->>R: deleteAllForUser(userId, keep optional)
+    R->>DB: DELETE WHERE user_id = $1 AND id_hash <> keep (a malformed keep is refused, not ignored)
+
+    Note over API,DB: Hygiene, a scheduled job (stop 6): correctness never depends on it
+    API->>R: deleteExpired()
+    R->>DB: DELETE WHERE idle_expires_at < now() OR absolute_expires_at < now()
+```
+
+- **The original text above is unchanged.**
+- **Caused by:** stop 1b of the auth step (notes N195 to N199 in the brief).
