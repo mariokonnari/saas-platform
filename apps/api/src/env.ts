@@ -2,25 +2,66 @@ import {
   DEFAULT_API_HOST,
   DEFAULT_API_PORT,
   DEFAULT_SHUTDOWN_TIMEOUT_MS,
+  SESSION_ABSOLUTE_SECONDS_DEFAULT,
+  SESSION_COOKIE_NAME_DEFAULT,
+  SESSION_IDLE_SECONDS_DEFAULT,
+  SESSION_TOUCH_SECONDS_DEFAULT,
   databaseUrlSchema,
   hostSchema,
   logLevelSchema,
   portSchema,
+  sessionAbsoluteSecondsSchema,
+  sessionCookieNameSchema,
+  sessionIdleSecondsSchema,
+  sessionSettingsProblems,
+  sessionTouchSecondsSchema,
   shutdownTimeoutMsSchema,
+  trustedProxyHopsSchema,
 } from "@saas/shared";
 import { z } from "zod";
 
 // The API reads only what it needs: the runtime database role (data access, no DDL), where to
-// listen, how long a graceful shutdown may take, and the log level. It never sees the migration or
-// erasure URLs, and no code reads a generic DATABASE_URL.
-const apiEnvSchema = z.object({
-  RUNTIME_DATABASE_URL: databaseUrlSchema,
-  LOG_LEVEL: logLevelSchema,
-  // Loopback by default: listening on every interface is an explicit choice, made at deploy time.
-  API_HOST: hostSchema.default(DEFAULT_API_HOST),
-  API_PORT: portSchema.default(DEFAULT_API_PORT),
-  SHUTDOWN_TIMEOUT_MS: shutdownTimeoutMsSchema.default(DEFAULT_SHUTDOWN_TIMEOUT_MS),
-});
+// listen, how long a graceful shutdown may take, the log level, and (auth stop 3a) the session and cookie settings and the number
+// of trusted proxies. It never sees the migration or erasure URLs, and no code reads a generic DATABASE_URL.
+//
+// Every message names a variable and a rule and NEVER a value: the fragments in @saas/shared write fixed sentences, Zod's own
+// messages for these checks do not echo the input, and a test pushes a run-time sentinel through every invalid setting.
+//
+// The session settings have the ADR's values as defaults (7 days idle, 30 days absolute, a 5-minute touch interval, `__Host-sid`).
+// Production refuses a longer lifetime, a shorter touch interval and a cookie name without the `__Host-` prefix
+// (`sessionSettingsProblems`). TRUSTED_PROXY_HOPS is absent by default: then no proxy header is trusted and the client address is
+// the socket's (ADR 0013 D4). It is never `true`.
+const apiEnvSchema = z
+  .object({
+    NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+    RUNTIME_DATABASE_URL: databaseUrlSchema,
+    LOG_LEVEL: logLevelSchema,
+    // Loopback by default: listening on every interface is an explicit choice, made at deploy time.
+    API_HOST: hostSchema.default(DEFAULT_API_HOST),
+    API_PORT: portSchema.default(DEFAULT_API_PORT),
+    SHUTDOWN_TIMEOUT_MS: shutdownTimeoutMsSchema.default(DEFAULT_SHUTDOWN_TIMEOUT_MS),
+    SESSION_COOKIE_NAME: sessionCookieNameSchema.default(SESSION_COOKIE_NAME_DEFAULT),
+    SESSION_IDLE_SECONDS: sessionIdleSecondsSchema.default(SESSION_IDLE_SECONDS_DEFAULT),
+    SESSION_ABSOLUTE_SECONDS: sessionAbsoluteSecondsSchema.default(
+      SESSION_ABSOLUTE_SECONDS_DEFAULT,
+    ),
+    SESSION_TOUCH_SECONDS: sessionTouchSecondsSchema.default(SESSION_TOUCH_SECONDS_DEFAULT),
+    TRUSTED_PROXY_HOPS: trustedProxyHopsSchema.optional(),
+  })
+  .superRefine((env, ctx) => {
+    const problems = sessionSettingsProblems(
+      {
+        cookieName: env.SESSION_COOKIE_NAME,
+        idleSeconds: env.SESSION_IDLE_SECONDS,
+        absoluteSeconds: env.SESSION_ABSOLUTE_SECONDS,
+        touchSeconds: env.SESSION_TOUCH_SECONDS,
+      },
+      env.NODE_ENV === "production",
+    );
+    for (const { variable, message } of problems) {
+      ctx.addIssue({ code: "custom", path: [variable], message });
+    }
+  });
 
 export type ApiEnv = z.infer<typeof apiEnvSchema>;
 

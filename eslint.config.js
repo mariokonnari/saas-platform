@@ -61,6 +61,11 @@ import relativeWorkspace from "./eslint-rules/relative-workspace.js";
 //   failure in main.ts, before the level is known.
 //   It closed exceptions-register row #18 (`createJobs` returned a PgBoss, whose `getDb().executeSql` runs raw SQL):
 //   the facade is the only way an app reaches the queue, and a surface test fails if a pg-boss type is exported.
+// - `server:no-child-logger` (auth stop 3, notes N188 and N206): in apps/api, `.child(` on anything named `log` (request.log,
+//   app.log), `childLoggerFactory` and `setChildLoggerFactory` are errors. By name: a destructured alias is not seen.
+// - `auth:sensitive-callers` (auth stop 3, notes N195 and N206): in apps/api/src outside apps/api/src/auth, and in apps/worker,
+//   a reference to `sessions.create`, `credentials.set`, `authTokens.issue`, `authTokens.consume` or `users.markEmailVerified`
+//   is an error. By name: a destructured alias is not seen; a scan in tools/ lists the callers found in the real tree.
 // - Inside packages/db/src: `boundary:raw-sql` (`sql` from drizzle-orm, `new SQL()`), `boundary:connection`
 //   (`pg`) and `boundary:raw-call` (`.execute()`, `.query()`, `.$client`). The last is name-based: there
 //   is no type information (note N23), so a renamed method escapes it. Each file that legitimately needs
@@ -199,6 +204,53 @@ const STATIC_LOG_MESSAGES = {
   ],
 };
 
+/**
+ * Selectors for `X.<outer>.<inner>` in the four spellings of a dot or a bracket on each side (`a.log.child`, `a["log"].child`,
+ * `a.log["child"]`, `a["log"]["child"]`). A reference is flagged, not only a call, so `const f = a.log.child` is caught too.
+ * By NAME only: ESLint has no types here. A destructured alias (`const { log } = request; log.child()`), `const l = request.log`
+ * and a call through a variable are not seen (stated limit, notes N188 and N206).
+ * @param {string} outer
+ * @param {string} inner
+ */
+function memberPairSelectors(outer, inner) {
+  return [false, true].flatMap((innerComputed) =>
+    [false, true].map((outerComputed) => {
+      const innerKey = innerComputed ? `value='${inner}'` : `name='${inner}'`;
+      const outerKey = outerComputed ? `value='${outer}'` : `name='${outer}'`;
+      return `MemberExpression[computed=${innerComputed}][property.${innerKey}][object.type='MemberExpression'][object.computed=${outerComputed}][object.property.${outerKey}]`;
+    }),
+  );
+}
+
+/** @type {Boundary} */
+const NO_CHILD_LOGGER = {
+  tag: "server:no-child-logger",
+  message:
+    "No child logger in apps/api: .child( on request.log or app.log is banned (note N188). A child logger carries bindings that the redaction walk does not see by key name, and Fastify's per-request child is the one the redaction tests prove. Put the variable parts in the fields object of each call.",
+  selectors: [
+    ...memberPairSelectors("log", "child"),
+    "Property[key.name='childLoggerFactory']",
+    "CallExpression[callee.type='MemberExpression'][callee.property.name='setChildLoggerFactory']",
+  ],
+};
+
+/** The five data functions that only the API's auth module may call (landing row of stop 1b, note N195). */
+const SENSITIVE_FUNCTIONS = [
+  ["sessions", "create"],
+  ["credentials", "set"],
+  ["authTokens", "issue"],
+  ["authTokens", "consume"],
+  ["users", "markEmailVerified"],
+];
+
+/** @type {Boundary} */
+const AUTH_ONLY_CALLERS = {
+  tag: "auth:sensitive-callers",
+  message:
+    "Only the API's auth module (apps/api/src/auth) may use sessions.create, credentials.set, authTokens.issue, authTokens.consume and users.markEmailVerified (notes N195 and N206). Each is an account takeover when reached from the wrong place. This check is by name only: a destructured alias or a variable holding the function is not seen.",
+  selectors: SENSITIVE_FUNCTIONS.flatMap(([outer, inner]) => memberPairSelectors(outer, inner)),
+};
+
 /** @type {Boundary} */
 const RAW_SQL = {
   tag: "boundary:raw-sql",
@@ -326,6 +378,19 @@ const LEAK_BOUNDARIES = [
   },
 ];
 
+/** What the API and the worker share: the import boundaries and the two logging rules. */
+const SERVICE_BOUNDARIES = [
+  DRIVER,
+  OPS,
+  TOOLS,
+  DB_DEEP,
+  DB_OPS,
+  PGBOSS,
+  NODEMAILER,
+  NO_CONSOLE,
+  STATIC_LOG_MESSAGES,
+];
+
 /**
  * Who may import what. The first profile covers everything not matched by a later one. A later
  * profile replaces the earlier ones for its files, so it lists every boundary that applies to them.
@@ -358,18 +423,21 @@ const PROFILES = [
   // The API and the worker import the app entry of @saas/db and nothing of its ops entry.
   {
     name: "apps-services",
-    scopes: ["apps/api", "apps/worker"],
-    boundaries: [
-      DRIVER,
-      OPS,
-      TOOLS,
-      DB_DEEP,
-      DB_OPS,
-      PGBOSS,
-      NODEMAILER,
-      NO_CONSOLE,
-      STATIC_LOG_MESSAGES,
-    ],
+    scopes: ["apps/worker"],
+    boundaries: [...SERVICE_BOUNDARIES, AUTH_ONLY_CALLERS],
+  },
+  // apps/api: no child logger anywhere (note N188). Its source, but not its tests, may not use the five sensitive data
+  // functions outside the auth module; the auth module has its own profile, which lifts only that one boundary.
+  { name: "apps-api", scopes: ["apps/api"], boundaries: [...SERVICE_BOUNDARIES, NO_CHILD_LOGGER] },
+  {
+    name: "apps-api-src",
+    scopes: ["apps/api/src"],
+    boundaries: [...SERVICE_BOUNDARIES, NO_CHILD_LOGGER, AUTH_ONLY_CALLERS],
+  },
+  {
+    name: "apps-api-auth",
+    scopes: ["apps/api/src/auth"],
+    boundaries: [...SERVICE_BOUNDARIES, NO_CHILD_LOGGER],
   },
   // packages/core: infrastructure only. It may import neither the data layer nor an app, and it writes no console line.
   {

@@ -1,0 +1,19 @@
+flowchart TD
+    %% ADR 0013, stop 3a: the 14-day minimum release age as pnpm 12.14.0 enforces it, as measured (2026-11-08).
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    subgraph ADD["pnpm add or a plain install (resolution)"]
+        A["A range to resolve, direct or transitive<br/>for example cookie ^2.0.0 under @fastify/cookie"] --> B["The versions that satisfy the range"]
+        B --> C{"Any version at least 14 days old?"}
+        C -->|yes| D["The newest of those is chosen<br/>cookie 2.0.1, not the 3-day-old 2.0.2"]
+        C -->|"no, or an exact young pin"| F{"minimumReleaseAgeExclude lists it?"}
+        F -->|yes| G["Allowed. The policy test requires the comment above the entry:<br/>reason, added date, remove-when"]
+        F -->|no| H["strict: ERR_PNPM_NO_MATURE_MATCHING_VERSION<br/>nothing is added, the lockfile is unchanged"]
+    end
+    subgraph FROZEN["pnpm install --frozen-lockfile (CI)"]
+        L["Every entry already in pnpm-lock.yaml"] --> M{"Any entry younger than 14 days?"}
+        M -->|no| N["Install proceeds"]
+        M -->|yes| O["Fails: the lockfile contains entries the policy rejects<br/>measured the same with minimumReleaseAgeStrict false"]
+    end
+    T["tools/test/pnpm-policy.test.ts pins the value 20160, strict true,<br/>and the comment block on every exclusion"] -.-> ADD
+    classDef refuse stroke-width:3px
+    class H,O refuse

@@ -329,6 +329,28 @@ Replace `pnpm signals` with `pnpm lint && pnpm typecheck && pnpm build && pnpm t
 
 **Repository settings are not changed by this repository.** For a red job to block a merge, the three checks (`check`, `guard`, `signals`) must be made required in the GitHub settings, which is the owner's to do. There is no Dependabot, so the action pins in the workflow are updated by hand (the procedure is in the brief, under the table of pinned actions in the b5 section).
 
+## Adding a dependency: the 14-day rule
+
+`pnpm-workspace.yaml` sets `minimumReleaseAge: 20160` (14 days, in minutes) and `minimumReleaseAgeStrict: true`. No version, direct or transitive, may be installed or sit in `pnpm-lock.yaml` until it is 14 days old (note N204; [ADR 0013](adr/0013-auth-mechanics.md), amendment of 2026-11-08). The flow is drawn in [docs/diagrams/0013-release-age.mmd](diagrams/0013-release-age.mmd).
+
+**What you see.**
+
+- `pnpm add some-package@1.2.3` where 1.2.3 is younger than 14 days stops with `ERR_PNPM_NO_MATURE_MATCHING_VERSION`, names the version and its publish time, and changes nothing.
+- `pnpm add some-package` (no version) picks the newest version that is old enough, not the newest. A package that depends on a range gets the newest old-enough version inside it.
+- `pnpm install --frozen-lockfile` (what CI runs) stops with `ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION` if the lockfile holds any entry younger than 14 days, for example after a merge that brought one in.
+
+**What to do.** Use the newest version that is 14 days old (`npm view <package> time` shows the dates) and pin it exactly. If you need an urgent security fix that is younger, add an entry to `minimumReleaseAgeExclude` in a pull request, with the comment block the test requires directly above it:
+
+```yaml
+minimumReleaseAgeExclude:
+  # reason: GHSA-xxxx fixed in 1.2.4, which is 3 days old
+  # added: 2026-12-01
+  # remove when: 1.2.4 is 14 days old, or a newer release replaces it
+  - some-package@1.2.4
+```
+
+The test `tools/test/pnpm-policy.test.ts` (part of `pnpm test`) fails when the value or the strictness changes, and when an entry lacks any of the three parts. The list is read by a person at every milestone. Never bypass the rule with an environment variable or a flag.
+
 ## Ports
 
 All ports are bound to `127.0.0.1`, so nothing is reachable from your network. The API and web defaults avoid 3000 and 8080, which other tools commonly take, and both are defined once in `packages/shared`. The Vite dev server uses `strictPort`: if 5180 is taken it fails instead of quietly moving to another port. If you change `API_HOST` or `API_PORT`, the dev proxy follows.
@@ -353,7 +375,7 @@ If you change `POSTGRES_PORT`, also change the port inside the four `*_DATABASE_
 
 | App or command | Variables it reads |
 |---|---|
-| `apps/api` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL`, `API_HOST`, `API_PORT`, `SHUTDOWN_TIMEOUT_MS` |
+| `apps/api` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL`, `API_HOST`, `API_PORT`, `SHUTDOWN_TIMEOUT_MS`, `NODE_ENV`, and (stop 3a, all optional, defaults from ADR 0013) `SESSION_COOKIE_NAME`, `SESSION_IDLE_SECONDS`, `SESSION_ABSOLUTE_SECONDS`, `SESSION_TOUCH_SECONDS`, `TRUSTED_PROXY_HOPS`. Production refuses a cookie name without `__Host-`, longer lifetimes than the ADR and a touch interval under 60 s; no message prints a value |
 | `apps/worker` demo:email (development only) | `RUNTIME_DATABASE_URL`, `NODE_ENV`. No mail setting. |
 | `apps/worker` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL`, `SHUTDOWN_TIMEOUT_MS`, `NODE_ENV`, `MAIL_TRANSPORT`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER` and `SMTP_PASSWORD` (together or not at all), `MAIL_FROM`, `APP_BASE_URL` (sub-step 6; production refuses the in-memory transport, plain-text SMTP and an http base URL) |
 | `apps/web` (the Vite dev server, in `vite.config.ts`) | `WEB_PORT`, `API_HOST`, `API_PORT`. Never a database URL. |

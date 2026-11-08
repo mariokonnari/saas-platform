@@ -1,0 +1,27 @@
+sequenceDiagram
+    %% ADR 0013, stop 3a: how the API starts, and what the worker does not do (2026-11-08).
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    participant P as Process (apps/api main.ts)
+    participant E as loadEnv (Zod fragments of @saas/shared)
+    participant A as buildApp
+    participant H as Password hasher (packages/core)
+    participant W as Worker (apps/worker main.ts)
+    P->>E: read the environment
+    alt a setting is invalid, or production refuses it
+        E-->>P: EnvError naming variables and rules, never values
+        P->>P: exit 78 (configuration)
+    else valid
+        E-->>P: ApiEnv (database, log level, session and cookie settings, proxy hops)
+    end
+    P->>A: buildApp(logLevel, trustProxyHops)
+    Note over A: onRoute policy hook and onSend headers hook are installed BEFORE any route, trustProxy is a function, never true
+    P->>H: await warmUpOrExit(warmUpPasswords)
+    Note over H: importing @saas/core derived nothing, this is the first and only start-up derivation (one argon2id, about 45 ms and 19 MiB)
+    alt the dummy hash cannot be made
+        H-->>P: PasswordHashError (fixed message, no cause)
+        P->>P: log fatal, exit 1, the API refuses to start
+    else made
+        H-->>P: ready
+        P->>P: app.listen
+    end
+    Note over W: the worker never calls warmUpPasswords and never pays for the dummy hash (a scan of its main.ts holds that)

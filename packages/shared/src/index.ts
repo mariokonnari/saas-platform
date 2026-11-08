@@ -42,3 +42,21 @@ export {
   type TenantQueue,
   type TenantQueuesOf,
 } from "./jobs.js";
+export {
+  SESSION_ABSOLUTE_SECONDS_DEFAULT,
+  SESSION_COOKIE_NAME_DEFAULT,
+  SESSION_IDLE_SECONDS_DEFAULT,
+  SESSION_MAX_SECONDS,
+  SESSION_MIN_SECONDS,
+  SESSION_PRODUCTION,
+  SESSION_TOUCH_SECONDS_DEFAULT,
+  TRUSTED_PROXY_HOPS_MAX,
+  sessionAbsoluteSecondsSchema,
+  sessionCookieNameSchema,
+  sessionIdleSecondsSchema,
+  sessionSettingsProblems,
+  sessionTouchSecondsSchema,
+  trustedProxyHopsSchema,
+  type SessionSettings,
+  type SettingProblem,
+} from "./auth-policy.js";

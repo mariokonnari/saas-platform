@@ -50,6 +50,24 @@ describe("ADR 0007: redactSensitive", () => {
     "SMTP_PASSWORD",
     "smtp_host",
     "smtpUser",
+    // The session and the CSRF value (auth stop 3a, note N206): credentials by what they are, not by a word they contain.
+    "csrf",
+    "CSRF",
+    "csrfSecret",
+    "x-csrf-token",
+    "_csrf",
+    "session",
+    "Session",
+    "sessionId",
+    "session_id",
+    "userSession",
+    "x-session",
+    "sessions",
+    "sid",
+    "SID",
+    "cookieSid",
+    "cookie_sid",
+    "sid-hash",
   ])("redacts the key %s", (key) => {
     expect(redactSensitive({ [key]: "value" })).toEqual({ [key]: REDACTED });
   });
@@ -66,6 +84,14 @@ describe("ADR 0007: redactSensitive", () => {
     "textureId",
     "location",
     "stomach",
+    // `sid` and `session` are whole words, never substrings.
+    "side",
+    "sidebar",
+    "inside",
+    "residual",
+    "considered",
+    "sessionless",
+    "obsessive",
   ])("leaves the key %s alone", (key) => {
     // "cookies_enabled_count_of_users" and "authorized" contain a header name but are not one.
     expect(redactSensitive({ [key]: "value" })).toEqual({ [key]: "value" });

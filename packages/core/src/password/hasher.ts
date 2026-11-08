@@ -84,6 +84,12 @@ export interface PasswordHasher {
    * password yet). Exactly one derivation runs whatever `stored` is. Never throws for a wrong password.
    */
   check(password: unknown, stored: string | null | undefined): Promise<PasswordCheck>;
+  /**
+   * Makes the dummy hash now (one derivation, not gated) and resolves when it exists; rejects with PasswordHashError if it cannot
+   * be made (after the one retry that every use gets). The API awaits it before it listens and refuses to start if it rejects.
+   * Calling it again is free once the dummy exists. Never required for correctness: without it the first unknown-account login makes it.
+   */
+  warmUp(): Promise<void>;
   /** True or false only: the same as `check(...).ok`. */
   verify(password: unknown, stored: string | null | undefined): Promise<boolean>;
   /** True when the stored hash is weaker than the current constants, or is not a usable hash (a malformed one is replaced at the next login). */
@@ -136,12 +142,17 @@ export function createPasswordHasher(options: PasswordHasherOptions = {}): Passw
     tagBytes: cost.tagBytes,
   };
 
-  // The DUMMY hash, made when the hasher is made (module start for the default one) with the CURRENT parameters from a random
-  // password and a random salt. The unknown-account path derives against it, so that path costs what a real one costs.
+  // The DUMMY hash, made with the CURRENT parameters from a random password and a random salt. The unknown-account path derives
+  // against it, so that path costs what a real one costs.
+  //
+  // It is made by `warmUp()` (the API awaits it before it listens) or, if nobody called that, by the first unknown-account login.
+  // NOTHING IS DERIVED WHEN THE HASHER IS MADE OR WHEN THIS PACKAGE IS IMPORTED (auth stop 3a): the worker and the ops commands
+  // import @saas/core and must not pay for ~45 ms and 19 MiB they never use. Without a warm-up the first unknown-account login
+  // would cost two derivations and the others one, which is why the API warms up.
   //
   // If making it FAILS (an allocation, a thread), two things must hold. (1) The failure must not become an unhandled rejection:
-  // the default hasher is made in every process that imports this package, and an unhandled rejection ends a Node process. So
-  // every attempt carries a handler of its own at once; the failure is kept in the promise and surfaces when a login uses it.
+  // an unhandled rejection ends a Node process. So every attempt carries a handler of its own at once; the failure is kept in the
+  // promise and surfaces when a login (or the warm-up) uses it.
   // (2) The failure must not be PERMANENT: if every unknown-account login failed for the rest of the process while known accounts
   // worked, the difference would tell an attacker which addresses exist. So the next use makes a new attempt (one, shared by
   // callers that arrive together). If that fails too, the caller gets a PasswordHashError, as it would for any hash.
@@ -160,12 +171,14 @@ export function createPasswordHasher(options: PasswordHasherOptions = {}): Passw
     attempt.catch(() => undefined); // handled at once: no unhandled rejection, whatever happens to it later
     return attempt;
   };
-  let dummy = makeDummy();
+  let dummy: Promise<ParsedHash> | undefined;
   const currentDummy = (): Promise<ParsedHash> => {
+    dummy ??= makeDummy();
     const seen = dummy;
     return seen.catch(() => {
-      if (dummy === seen) dummy = makeDummy(); // the first caller to see the failure retries; the others share that attempt
-      return dummy;
+      // the first caller to see the failure retries; the others share that attempt
+      if (dummy === seen) dummy = makeDummy();
+      return dummy ?? seen;
     });
   };
 
@@ -221,6 +234,9 @@ export function createPasswordHasher(options: PasswordHasherOptions = {}): Passw
       return encodePhc(cost, salt, tag);
     },
     check,
+    async warmUp() {
+      await currentDummy();
+    },
     async verify(password, stored) {
       return (await check(password, stored)).ok;
     },

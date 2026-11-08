@@ -1,7 +1,14 @@
-import { createShutdown, databaseErrorHandler, EXIT_CONFIG, EXIT_FAILURE } from "@saas/core";
+import {
+  createShutdown,
+  databaseErrorHandler,
+  EXIT_CONFIG,
+  EXIT_FAILURE,
+  warmUpPasswords,
+} from "@saas/core";
 import { createDatabase } from "@saas/db";
 import { buildApp } from "./app.js";
 import { EnvError, loadProcessEnv, type ApiEnv } from "./env.js";
+import { warmUpOrExit } from "./startup.js";
 
 // The process entry point: wiring only, so it has no test of its own. Everything it calls is tested.
 
@@ -20,7 +27,7 @@ function loadEnvOrExit(): ApiEnv {
 }
 
 const env = loadEnvOrExit();
-const app = buildApp({ logLevel: env.LOG_LEVEL });
+const app = buildApp({ logLevel: env.LOG_LEVEL, trustProxyHops: env.TRUSTED_PROXY_HOPS });
 
 // The pool opens no connection until the first query, so the API starts without a database. Its idle-connection errors
 // (a restarted server) go to the logger as a class and a code, never as a connection string.
@@ -48,6 +55,10 @@ for (const event of ["uncaughtException", "unhandledRejection"] as const) {
     process.exit(EXIT_FAILURE);
   });
 }
+
+// The dummy password hash is made BEFORE the API listens (auth stop 3a): no login pays for it, and if it cannot be made the API
+// does not start. Importing @saas/core derives nothing, so the worker never pays for this.
+await warmUpOrExit({ warmUp: warmUpPasswords, log: app.log, exit: (code) => process.exit(code) });
 
 try {
   await app.listen({ host: env.API_HOST, port: env.API_PORT });

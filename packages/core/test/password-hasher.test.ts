@@ -218,11 +218,35 @@ describe("NFKC and the size check", () => {
 });
 
 describe("ONE derivation on every path: the unknown-account path costs the same work (shown by counting, never by timing)", () => {
-  it("the dummy hash is made when the hasher is made (module start for the default one), with the CURRENT parameters", () => {
+  it("making a hasher derives NOTHING (auth stop 3a: importing @saas/core costs the worker nothing)", async () => {
     const { calls } = counting();
-    expect(calls).toHaveLength(1); // the dummy derivation, started synchronously by the constructor
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(calls).toHaveLength(0);
+  });
+
+  it("warmUp makes the dummy hash, with the CURRENT parameters, and a second warmUp derives nothing more", async () => {
+    const { hasher, calls } = counting();
+    await hasher.warmUp();
+    expect(calls).toHaveLength(1); // the dummy derivation
     expect(calls[0]).toMatchObject({ ...CHEAP, tagBytes: ARGON2_TAG_BYTES });
     expect(calls[0]!.nonce).toHaveLength(ARGON2_SALT_BYTES);
+    await hasher.warmUp();
+    expect(calls).toHaveLength(1);
+  });
+
+  it("after warmUp the FIRST unknown-account login costs one derivation, like every other; without it the first costs two (why the API warms up)", async () => {
+    const warm = counting();
+    await warm.hasher.warmUp();
+    const warmBefore = warm.calls.length;
+    await warm.hasher.check(password(), null);
+    expect(warm.calls.length - warmBefore).toBe(1);
+
+    const cold = counting();
+    await cold.hasher.check(password(), null);
+    expect(cold.calls).toHaveLength(2); // the lazy dummy, then the request
+    const coldBefore = cold.calls.length;
+    await cold.hasher.check(password(), null);
+    expect(cold.calls.length - coldBefore).toBe(1);
   });
 
   it("an existing account: exactly ONE derivation, right password or wrong, with the STORED parameters", async () => {
@@ -262,6 +286,7 @@ describe("ONE derivation on every path: the unknown-account path costs the same 
     "%s: exactly ONE derivation, and it is the DUMMY one with the current parameters",
     async (_name, stored) => {
       const { hasher, calls, comparisons } = counting();
+      await hasher.warmUp(); // the dummy exists before the login, as it does in the API
       const before = calls.length;
       const result = await hasher.check(password(), stored);
       expect(result).toEqual({ ok: false, needsRehash: false });

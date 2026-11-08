@@ -1,6 +1,7 @@
 // The password module of packages/core (auth step, stop 2): hashing, verification, the policy and the gate. Server-side infrastructure
-// only: no domain logic, no database, nothing from packages/db or the apps. The functions below use ONE hasher made when this
-// module is first imported, so its dummy hash (for unknown accounts) exists before the first login. `createPasswordHasher` is the
+// only: no domain logic, no database, nothing from packages/db or the apps. The functions below use ONE hasher, made when this
+// module is first imported. Importing derives NOTHING (auth stop 3a): the dummy hash for unknown accounts is made by
+// `warmUpPasswords()`, which the API awaits before it listens; the worker and the ops commands never call it and never pay. `createPasswordHasher` is the
 // seam for tests that change the constants, count derivations or fill the gate.
 import { createPasswordHasher } from "./hasher.js";
 import { evaluatePolicy, type PolicyContext } from "./policy.js";
@@ -16,6 +17,12 @@ export const verifyPassword = hasher.verify;
 export const checkPassword = hasher.check;
 /** True when the stored hash is weaker than the current constants or is not a usable hash. */
 export const needsRehash = hasher.needsRehash;
+/**
+ * Makes the dummy hash for unknown accounts now. The API awaits this before it listens, so no login pays for it and the first
+ * unknown-account login costs what the others cost. Rejects with `PasswordHashError` if the machine cannot derive a hash at all; the API
+ * then refuses to start.
+ */
+export const warmUpPasswords = hasher.warmUp;
 
 export type PolicyOutcome = { ok: true } | { ok: false; reasons: PasswordPolicyReason[] };
 

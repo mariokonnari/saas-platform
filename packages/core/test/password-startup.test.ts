@@ -1,12 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import crypto, { randomBytes } from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
+import { describe, expect, it, vi } from "vitest";
 import { PasswordHashError } from "../src/password/errors.js";
 import { createPasswordHasher, deriveWithNode, type Argon2Derive } from "../src/password/hasher.js";
 
 // Two things about the START of the password module (auth step, stop 2; the owner's conditions before the commit).
 //
-// 1. The default hasher makes its dummy hash in EVERY process that imports @saas/core. If that derivation fails it must not become
+// 1. The dummy hash is made by warmUp (the API awaits it) or by the first unknown-account login; importing derives nothing. If that
+//    derivation fails it must not become
 //    an unhandled rejection (that ends a Node process), and it must not stay broken for good (unknown accounts would then fail
 //    while known ones work, which tells an attacker which addresses exist).
 // 2. crypto.argon2 must not print a process warning. The stability finding of stop 2 rests on an INFERENCE: the Node documentation
@@ -55,20 +57,84 @@ function failingFirst(failures: number) {
   return { derive, calls: () => calls };
 }
 
-describe("a failing dummy derivation at start", () => {
+describe("a failing dummy derivation (the warm-up, and the first use when nobody warmed up)", () => {
   it("never becomes an unhandled rejection or an uncaught exception, even when every derivation fails", async () => {
     const watcher = watch();
     try {
-      createPasswordHasher({
+      const hasher = createPasswordHasher({
         cost: CHEAP,
         derive: async () => Promise.reject(new Error("always fails")),
       });
+      await hasher.warmUp().catch(() => undefined);
       await flush();
       expect(watcher.unhandled).toEqual([]);
       expect(watcher.uncaught).toEqual([]);
     } finally {
       watcher.stop();
     }
+  });
+
+  it("making a hasher whose derivation always fails is harmless: nothing runs until warmUp or a login asks", async () => {
+    const watcher = watch();
+    try {
+      let calls = 0;
+      createPasswordHasher({
+        cost: CHEAP,
+        derive: async () => {
+          calls += 1;
+          throw new Error("always fails");
+        },
+      });
+      await flush();
+      expect(calls).toBe(0);
+      expect(watcher.unhandled).toEqual([]);
+    } finally {
+      watcher.stop();
+    }
+  });
+
+  it("warmUp REJECTS with a PasswordHashError when the dummy cannot be made (the API then refuses to start), and the error leaks nothing", async () => {
+    const watcher = watch();
+    try {
+      const secretish = randomBytes(12).toString("hex");
+      const hasher = createPasswordHasher({
+        cost: CHEAP,
+        derive: async (message) => {
+          throw new Error(`simulated failure ${secretish} for ${message.length} bytes`);
+        },
+      });
+      const error = await hasher.warmUp().then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(error).toBeInstanceOf(PasswordHashError);
+      expect(String(error) + (error as Error).stack).not.toContain(secretish);
+      expect((error as Error).cause).toBeUndefined();
+      await flush();
+      expect(watcher.unhandled).toEqual([]);
+      expect(watcher.uncaught).toEqual([]);
+    } finally {
+      watcher.stop();
+    }
+  });
+
+  it("warmUp survives ONE transient failure (the same single retry every use gets) and resolves", async () => {
+    const { derive, calls } = failingFirst(1);
+    const hasher = createPasswordHasher({ cost: CHEAP, derive });
+    await hasher.warmUp();
+    expect(calls()).toBe(2); // the failed attempt and its retry
+    // The dummy exists now: an unknown-account login is one derivation, like any other.
+    expect(await hasher.check(password(), null)).toEqual({ ok: false, needsRehash: false });
+    expect(calls()).toBe(3);
+  });
+
+  it("a rejected warmUp is not permanent either: a later login makes a new dummy and succeeds", async () => {
+    const { derive, calls } = failingFirst(2);
+    const hasher = createPasswordHasher({ cost: CHEAP, derive });
+    await expect(hasher.warmUp()).rejects.toBeInstanceOf(PasswordHashError);
+    expect(calls()).toBe(2);
+    expect(await hasher.check(password(), null)).toEqual({ ok: false, needsRehash: false });
+    expect(calls()).toBe(4); // a new dummy, then the request
   });
 
   it("when every derivation fails, a login gets a PasswordHashError (a 500 for the caller), the process lives, and nothing is leaked", async () => {
@@ -90,16 +156,15 @@ describe("a failing dummy derivation at start", () => {
     }
   });
 
-  it("one failed dummy is NOT permanent: the next unknown-account login makes a new one and succeeds, and the failure leaks nothing", async () => {
+  it("without a warm-up, one failed dummy is NOT permanent: the next unknown-account login makes a new one and succeeds", async () => {
     const watcher = watch();
     try {
       const { derive, calls } = failingFirst(1);
       const hasher = createPasswordHasher({ cost: CHEAP, derive });
       await flush();
-      expect(calls()).toBe(1); // the dummy at start, which failed
-      expect(watcher.unhandled).toEqual([]);
+      expect(calls()).toBe(0); // nothing at start
 
-      // The first use sees the failure, makes ONE new dummy, then derives for the request: three derivations in all.
+      // The first use makes the dummy (it fails), makes ONE new dummy, then derives for the request: three derivations in all.
       expect(await hasher.check(password(), null)).toEqual({ ok: false, needsRehash: false });
       expect(calls()).toBe(3);
       // The new dummy is kept: the next unknown-account login is one derivation again, like any other.
@@ -114,7 +179,6 @@ describe("a failing dummy derivation at start", () => {
   it("callers that arrive together after the failure share ONE new attempt (a burst does not make a burst of dummies)", async () => {
     const { derive, calls } = failingFirst(1);
     const hasher = createPasswordHasher({ cost: CHEAP, derive });
-    await flush();
     const results = await Promise.all(
       Array.from({ length: 5 }, () => hasher.check(password(), null)),
     );
@@ -122,13 +186,18 @@ describe("a failing dummy derivation at start", () => {
     expect(calls()).toBe(1 + 1 + 5); // the failed dummy, ONE retry, and one derivation per request
   });
 
-  it("an existing account does not depend on the dummy at all: hashing and verifying work while the first dummy has failed", async () => {
-    const { derive } = failingFirst(1);
+  it("an existing account does not depend on the dummy at all: hashing and verifying work while the dummy cannot be made", async () => {
+    // The dummy's message is 32 random bytes; the passwords of this file are shorter, so only the dummy fails.
+    const derive: Argon2Derive = async (message, nonce, cost) => {
+      if (message.length === 32) throw new Error("the dummy cannot be made");
+      return deriveWithNode(message, nonce, cost);
+    };
     const hasher = createPasswordHasher({ cost: CHEAP, derive });
     const pw = password();
     const stored = await hasher.hash(pw);
     expect(await hasher.check(pw, stored)).toEqual({ ok: true, needsRehash: false });
     expect(await hasher.check(`${pw}!`, stored)).toEqual({ ok: false, needsRehash: false });
+    await expect(hasher.check(pw, null)).rejects.toBeInstanceOf(PasswordHashError);
   });
 });
 
@@ -182,5 +251,42 @@ describe("crypto.argon2 emits no process warning (Node 24.22.0)", () => {
     expect(run.status).toBe(0);
     expect(run.stderr).toBe("");
     expect(JSON.parse(run.stdout)).toEqual({ error: null, seen: [] });
+  }, 30_000);
+});
+
+describe("importing @saas/core derives nothing (auth stop 3a: the worker no longer pays for the dummy hash)", () => {
+  it("evaluating the whole package calls crypto.argon2 zero times, and warmUpPasswords then calls it once", async () => {
+    const spy = vi.spyOn(crypto, "argon2");
+    syncBuiltinESMExports(); // the named import of the hasher reads the spy
+    try {
+      vi.resetModules();
+      const core = await import("../src/index.js");
+      await flush();
+      expect(spy).not.toHaveBeenCalled();
+      expect(typeof core.warmUpPasswords).toBe("function");
+
+      await core.warmUpPasswords();
+      expect(spy).toHaveBeenCalledTimes(1);
+      await core.warmUpPasswords();
+      expect(spy).toHaveBeenCalledTimes(1); // the dummy exists: a second warm-up costs nothing
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
+  }, 30_000);
+
+  it("control: the spy DOES see a derivation when one is made (so zero means something)", async () => {
+    const spy = vi.spyOn(crypto, "argon2");
+    syncBuiltinESMExports();
+    try {
+      vi.resetModules();
+      const core = await import("../src/index.js");
+      const hasher = core.createPasswordHasher();
+      await hasher.check(password(), null);
+      expect(spy.mock.calls.length).toBeGreaterThan(0);
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
   }, 30_000);
 });

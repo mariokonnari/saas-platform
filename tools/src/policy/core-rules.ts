@@ -100,7 +100,7 @@ export function coreManifestProblems(manifest: {
   );
 }
 
-function listTs(repoRoot: string, dir: string): string[] {
+export function listTs(repoRoot: string, dir: string): string[] {
   return readdirSync(path.join(repoRoot, dir), { withFileTypes: true }).flatMap((entry) =>
     entry.isDirectory()
       ? entry.name === "node_modules" || entry.name === "dist"

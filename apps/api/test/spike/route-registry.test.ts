@@ -1,6 +1,5 @@
 import Fastify from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildApp } from "../../src/app.js";
 import { installRouteRegistry, registryProblems, type RouteEntry } from "../../spike/registry.js";
 import { appCloser, buildFixtureApp } from "./support.js";
 
@@ -71,7 +70,7 @@ describe("14a: a root onRoute hook enumerates every route, with its method, URL 
   it("exposeHeadRoutes: false is the switch that removes the HEAD routes (and then the hook does not see them)", async () => {
     const app = closer.track(Fastify({ exposeHeadRoutes: false }));
     const registry = installRouteRegistry(app, { throwOnMissingPolicy: true });
-    app.get("/g", { config: { policy: { kind: "public" } } }, async () => "x");
+    app.get("/g", { config: { spikePolicy: { kind: "public" } } }, async () => "x");
     await app.ready();
     expect(table(registry.entries())).toEqual(["GET /g public"]);
   });
@@ -90,7 +89,7 @@ describe("14a: a root onRoute hook enumerates every route, with its method, URL 
   it("all() is the one way OPTIONS (and TRACE) appear: ONE onRoute call with a method list, and the registry flags the methods", async () => {
     const app = closer.track(Fastify());
     const registry = installRouteRegistry(app, { throwOnMissingPolicy: true });
-    app.all("/everything", { config: { policy: { kind: "public" } } }, async () => "x");
+    app.all("/everything", { config: { spikePolicy: { kind: "public" } } }, async () => "x");
     await app.ready();
     const methods = registry.entries().map((entry) => entry.method);
     expect(methods).toEqual(
@@ -108,7 +107,7 @@ describe("14a: a root onRoute hook enumerates every route, with its method, URL 
     app.route({
       method: ["GET", "DELETE"],
       url: "/multi",
-      config: { policy: { kind: "public" } },
+      config: { spikePolicy: { kind: "public" } },
       handler: async () => "x",
     });
     await app.ready();
@@ -119,15 +118,17 @@ describe("14a: a root onRoute hook enumerates every route, with its method, URL 
     ]);
   });
 
-  it("NEGATIVE CONTROL: a hook installed after a route is registered never sees that route (the real buildApp's /health)", async () => {
-    const app = closer.track(buildApp({ logLevel: "silent" }));
-    const registry = installRouteRegistry(app, { throwOnMissingPolicy: true }); // too late for /health
-    app.get("/late", { config: { policy: { kind: "public" } } }, async () => "x");
+  it("NEGATIVE CONTROL: a hook installed after a route is registered never sees that route", async () => {
+    // A bare app: the real buildApp installs the real route policy first (stop 3a), which would refuse the spike policy.
+    const app = closer.track(Fastify());
+    app.get("/early", async () => "x");
+    const registry = installRouteRegistry(app, { throwOnMissingPolicy: true }); // too late for /early
+    app.get("/late", { config: { spikePolicy: { kind: "public" } } }, async () => "x");
     await app.ready();
     const seen = table(registry.entries());
     expect(seen).toContain("GET /late public");
-    expect(seen.some((line) => line.includes("/health"))).toBe(false); // the route exists, and the registry does not know it
-    expect((await app.inject({ url: "/health" })).statusCode).toBe(200);
+    expect(seen.some((line) => line.includes("/early"))).toBe(false); // the route exists, and the registry does not know it
+    expect((await app.inject({ url: "/early" })).statusCode).toBe(200);
   });
 });
 

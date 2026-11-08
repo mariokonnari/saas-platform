@@ -42,7 +42,12 @@ describe("ADR 0007: api environment", () => {
       "API_HOST",
       "API_PORT",
       "LOG_LEVEL",
+      "NODE_ENV",
       "RUNTIME_DATABASE_URL",
+      "SESSION_ABSOLUTE_SECONDS",
+      "SESSION_COOKIE_NAME",
+      "SESSION_IDLE_SECONDS",
+      "SESSION_TOUCH_SECONDS",
       "SHUTDOWN_TIMEOUT_MS",
     ]);
     expect(env.LOG_LEVEL).toBe("info");

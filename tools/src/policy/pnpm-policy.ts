@@ -106,3 +106,83 @@ export function singleVersionViolations(lockfile: string, name: string): string[
   }
   return [];
 }
+
+/** The minimum release age the repository enforces: 14 days, in minutes (decision note N204). */
+export const MINIMUM_RELEASE_AGE_MINUTES = 20160;
+
+const AGE_KEY = "minimumReleaseAge";
+const STRICT_KEY = "minimumReleaseAgeStrict";
+const EXCLUDE_KEY = "minimumReleaseAgeExclude";
+
+/**
+ * Why pnpm-workspace.yaml does not hold the minimum release age (note N204). It must set
+ * `minimumReleaseAge` to exactly 20160 minutes and `minimumReleaseAgeStrict` to exactly `true`
+ * (written out, so the strictness is visible and cannot change with a default). Any other
+ * `minimumReleaseAge*` key has not been reviewed. Every entry of `minimumReleaseAgeExclude` needs a
+ * comment block directly above it with three labelled parts: `reason:`, `added: YYYY-MM-DD` and
+ * `remove when:`. The check reads text only: it never compares a date with the clock.
+ */
+export function releaseAgeViolations(workspaceYaml: string): string[] {
+  const problems: string[] = [];
+  const lines = codeLines(workspaceYaml);
+
+  const age = topLevelValue(lines, AGE_KEY);
+  if (age === undefined) problems.push(`${AGE_KEY} is missing`);
+  else if (age !== String(MINIMUM_RELEASE_AGE_MINUTES)) {
+    problems.push(`${AGE_KEY} is "${age}", it must be ${MINIMUM_RELEASE_AGE_MINUTES}`);
+  }
+
+  const strict = topLevelValue(lines, STRICT_KEY);
+  if (strict === undefined) problems.push(`${STRICT_KEY} is missing, it must be written as true`);
+  else if (strict !== "true") problems.push(`${STRICT_KEY} is "${strict}", it must be true`);
+
+  for (const line of lines) {
+    const key = /^(minimumReleaseAge\w*):/.exec(line)?.[1];
+    if (key !== undefined && ![AGE_KEY, STRICT_KEY, EXCLUDE_KEY].includes(key)) {
+      problems.push(`${key} is present and has not been reviewed by this policy`);
+    }
+  }
+
+  const raw = workspaceYaml.replace(/\r\n/g, "\n").split("\n");
+  const start = raw.findIndex((line) => new RegExp(`^${EXCLUDE_KEY}:`).test(line));
+  if (start === -1) return problems;
+  const header = raw[start]!.slice(EXCLUDE_KEY.length + 1).trim();
+  if (header === "[]") return problems;
+  if (header !== "") {
+    problems.push(`${EXCLUDE_KEY} is not written as a block list: "${header}"`);
+    return problems;
+  }
+  let comment: string[] = [];
+  for (const line of raw.slice(start + 1)) {
+    if (line.trim() === "") {
+      comment = [];
+      continue;
+    }
+    if (!/^\s/.test(line) && !line.startsWith("#")) break; // the next top-level key
+    if (line.trim().startsWith("#")) {
+      comment.push(line.trim().replace(/^#\s*/, ""));
+      continue;
+    }
+    const entry = /^\s+-\s+(\S.*?)\s*$/.exec(line);
+    if (entry === null) {
+      problems.push(`${EXCLUDE_KEY} has a line this policy cannot read: "${line.trim()}"`);
+      comment = [];
+      continue;
+    }
+    const text = comment.join("\n");
+    const missing = [
+      ["reason:", /^reason:\s*\S/im],
+      ["added: YYYY-MM-DD", /^added:\s*\d{4}-\d{2}-\d{2}\b/im],
+      ["remove when:", /^remove when:\s*\S/im],
+    ]
+      .filter(([, pattern]) => !(pattern as RegExp).test(text))
+      .map(([label]) => label);
+    if (missing.length > 0) {
+      problems.push(
+        `${EXCLUDE_KEY} entry ${entry[1]} has no adjacent comment with: ${missing.join(", ")}`,
+      );
+    }
+    comment = [];
+  }
+  return problems;
+}

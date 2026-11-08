@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
@@ -176,5 +177,74 @@ describe("ADR 0007: log redaction, through the real logger", () => {
 
     expect(capture.raw()).not.toContain("loop-LEAK");
     expect(capture.lines().find((l) => l["msg"] === "circular")).toBeDefined();
+  });
+});
+
+// Auth stop 3a, item 4 (note N206): `csrf`, `session` and `sid` are redaction keys. The values are made at run time, so no file
+// holds a string that looks like a credential (CLAUDE.md rule 15, note N84), and each key has its own test, so removing one
+// pattern from packages/core/src/logging/redact.ts fails exactly the test of that key.
+describe("auth stop 3a: csrf, session and sid are redacted through the real logger", () => {
+  const sentinel = (label: string) => `${label}-${randomBytes(12).toString("hex")}`;
+
+  function logAndRead(fields: Record<string, unknown>) {
+    const capture = createLogCapture();
+    app = buildApp({ logLevel: "info", logStream: capture.stream });
+    app.log.info(fields, "auth fields");
+    return { raw: capture.raw(), line: capture.lines().find((l) => l["msg"] === "auth fields")! };
+  }
+
+  it("redacts a field named csrf, at any depth and in any spelling", () => {
+    const [a, b, c, d] = ["a", "b", "c", "d"].map(sentinel) as [string, string, string, string];
+    const { raw, line } = logAndRead({
+      csrf: a,
+      nested: { deeper: [{ csrfValue: b }] },
+      headers: { "x-csrf-token": c },
+      CSRF_COOKIE: d,
+    });
+    for (const value of [a, b, c, d]) expect(raw).not.toContain(value);
+    expect(line["csrf"]).toBe(REDACTED);
+    expect(line["headers"]).toEqual({ "x-csrf-token": REDACTED });
+    expect(line["CSRF_COOKIE"]).toBe(REDACTED);
+  });
+
+  it("redacts a field named session, at any depth and in any spelling", () => {
+    const [a, b, c, d] = ["a", "b", "c", "d"].map(sentinel) as [string, string, string, string];
+    const { raw, line } = logAndRead({
+      session: a,
+      nested: { sessionId: b },
+      sessions: [{ value: c }],
+      user_session: d,
+    });
+    for (const value of [a, b, c, d]) expect(raw).not.toContain(value);
+    expect(line["session"]).toBe(REDACTED);
+    expect(line["sessions"]).toBe(REDACTED);
+    expect(line["user_session"]).toBe(REDACTED);
+  });
+
+  it("redacts a field named sid, at any depth and in any spelling", () => {
+    const [a, b, c] = ["a", "b", "c"].map(sentinel) as [string, string, string];
+    const { raw, line } = logAndRead({ sid: a, nested: { cookieSid: b }, SID: c });
+    for (const value of [a, b, c]) expect(raw).not.toContain(value);
+    expect(line["sid"]).toBe(REDACTED);
+    expect(line["SID"]).toBe(REDACTED);
+  });
+
+  it("control: a key that only contains sid or session is not redacted, so the log is not blanked", () => {
+    const visible = sentinel("visible");
+    const { line } = logAndRead({ side: visible, inside: visible, sessionless: visible });
+    expect(line["side"]).toBe(visible);
+    expect(line["inside"]).toBe(visible);
+    expect(line["sessionless"]).toBe(visible);
+  });
+
+  it("redacts them on an error's own properties too", () => {
+    const [a, b, c] = ["a", "b", "c"].map(sentinel) as [string, string, string];
+    const capture = createLogCapture();
+    app = buildApp({ logLevel: "info", logStream: capture.stream });
+    app.log.error(
+      { err: Object.assign(new Error("failed"), { csrf: a, session: b, sid: c }) },
+      "boom",
+    );
+    for (const value of [a, b, c]) expect(capture.raw()).not.toContain(value);
   });
 });

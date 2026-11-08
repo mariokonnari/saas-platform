@@ -17,7 +17,8 @@
 export const REDACTED = "[REDACTED]";
 
 /** A key that contains one of these anywhere is redacted: `userPassword`, `refresh_token`, `client_secret`, `smtpPassword`. */
-const SUBSTRINGS = /password|passwd|token|secret|credential|api[-_]?key|private[-_]?key|email/i;
+const SUBSTRINGS =
+  /password|passwd|token|secret|credential|api[-_]?key|private[-_]?key|email|csrf/i;
 
 /** A header name that is a whole key (`authorization`, `set-cookie`): `authorized` and `cookies_enabled` are not. */
 const HEADER_KEYS = /^(?:authorization|proxy-authorization|cookie|set-cookie)$/i;
@@ -25,6 +26,8 @@ const HEADER_KEYS = /^(?:authorization|proxy-authorization|cookie|set-cookie)$/i
 /**
  * Words that make a key sensitive when they are a whole WORD of it, where a word is a run of letters and digits split at
  * `_`, `-`, spaces and camelCase: `to`, `resetLink` and `mail_body` match; `total`, `context` and `textureId` do not.
+ * `session`, `sessions` and `sid` are words for the same reason (auth stop 3a, note N206): a session id, a `sid` cookie value and a CSRF
+ * value are credentials, but `sid` as a substring would redact `side`, `inside` and `residual`, so it is a whole word only.
  * They are the parts of an email (addresses, subject, bodies, links) and the SMTP settings (`SMTP_USER`, `smtpHost`):
  * a template's link carries a token, and an address is personal data (ADR 0005 rule 3).
  */
@@ -41,6 +44,9 @@ const WORDS = new Set([
   "link",
   "url",
   "smtp",
+  "session",
+  "sessions",
+  "sid",
 ]);
 
 const MAX_DEPTH = 10;

@@ -41,16 +41,16 @@ export function buildSpikeApp(options: SpikeAppOptions) {
   const handlerCalls: string[] = [];
   const note = (call: string) => handlerCalls.push(call);
 
-  app.get("/spike/health", { config: { policy: { kind: "public" } } }, async () => ({
+  app.get("/spike/health", { config: { spikePolicy: { kind: "public" } } }, async () => ({
     status: "ok",
   }));
 
-  app.post("/spike/echo", { config: { policy: { kind: "public" } } }, async (request) => ({
+  app.post("/spike/echo", { config: { spikePolicy: { kind: "public" } } }, async (request) => ({
     type: Buffer.isBuffer(request.body) ? "Buffer" : typeof request.body,
     body: Buffer.isBuffer(request.body) ? request.body.toString("utf8") : request.body,
   }));
 
-  app.get("/spike/me", { config: { policy: { kind: "authenticated" } } }, async (request) => {
+  app.get("/spike/me", { config: { spikePolicy: { kind: "authenticated" } } }, async (request) => {
     note("GET /spike/me");
     return { organization: request.organization };
   });
@@ -65,7 +65,7 @@ export function buildSpikeApp(options: SpikeAppOptions) {
       // GET and DELETE on the SAME path: the situation of Fastify issue #1333.
       group.get(
         "/projects/:projectId",
-        { config: { policy: { kind: "organization", permission: "project:read" } } },
+        { config: { spikePolicy: { kind: "organization", permission: "project:read" } } },
         async (request) => {
           note("GET project");
           const { projectId } = request.params as { projectId: string };
@@ -78,7 +78,7 @@ export function buildSpikeApp(options: SpikeAppOptions) {
       );
       group.delete(
         "/projects/:projectId",
-        { config: { policy: { kind: "organization", permission: "project:delete" } } },
+        { config: { spikePolicy: { kind: "organization", permission: "project:delete" } } },
         async (request) => {
           note("DELETE project");
           const { projectId } = request.params as { projectId: string };
@@ -87,7 +87,7 @@ export function buildSpikeApp(options: SpikeAppOptions) {
       );
       group.patch(
         "/projects/:projectId",
-        { config: { policy: { kind: "organization", permission: "project:update" } } },
+        { config: { spikePolicy: { kind: "organization", permission: "project:update" } } },
         async (request) => {
           note("PATCH project");
           return { organizationId: request.organization?.id };
@@ -96,7 +96,7 @@ export function buildSpikeApp(options: SpikeAppOptions) {
       group.post(
         "/projects",
         {
-          config: { policy: { kind: "organization", permission: "project:create" } },
+          config: { spikePolicy: { kind: "organization", permission: "project:create" } },
           schema: {
             body: {
               type: "object",

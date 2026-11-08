@@ -397,7 +397,7 @@ flowchart TD
     B -->|no| R1["Refused BEFORE any derivation and before looking at the account<br/>ok false, the same for every account"]
     B -->|yes| N["Normalize to NFKC, encode as UTF-8"]
     N --> C{"Is stored a usable argon2id v19 hash<br/>inside the bounds?"}
-    C -->|"no: no account, no password yet,<br/>malformed, another algorithm, hostile cost"| D["ONE derivation against the DUMMY hash<br/>current parameters, through the gate"]
+    C -->|"no: no account, no password yet,<br/>malformed, another algorithm, hostile cost"| D["ONE derivation against the DUMMY hash (made by the warm-up before the API listens)<br/>current parameters, through the gate"]
     D --> E["Constant-time comparison with the dummy tag<br/>the result is ignored"]
     E --> F["ok false, needsRehash false"]
     C -->|yes| G["ONE derivation with the stored salt and cost<br/>through the gate"]
@@ -422,3 +422,109 @@ flowchart TD
 - **Where it is tracked:** a landing row of the brief (security hardening step).
 - **The original text above is unchanged.**
 - **Caused by:** stop 2 of the auth step and the owner's approval of 2026-11-08 (note N203 in the brief).
+
+### 2026-11-08: stop 3a built the API guards and the dependency policy; what the build settled
+
+Stop 3 is split in two. **3a (this amendment)** is the guards that need no session: the dependency policy, the route policy, the headers, the logging rules, the caller rule, the password warm-up and the session settings of the environment. **3b** is the cookies, the sessions and CSRF. Nothing decided above was reversed; four sentences of this ADR are made precise.
+
+- **The 14-day rule is policy now, strict (decided by the owner, 2026-11-08, from three measured options).** `pnpm-workspace.yaml` sets `minimumReleaseAge: 20160` (minutes) and writes `minimumReleaseAgeStrict: true` out, so the strictness cannot change with a default. Measured with the pinned pnpm 12.14.0 (note N204): it applies to **transitive** dependencies (`@fastify/cookie` 11.1.3 resolves `cookie` ^2.0.0 to 2.0.1, 130 days old, where the default one-day gate would take 2.0.2, 3 days old); a range with no old enough version, or an exact young pin, fails with `ERR_PNPM_NO_MATURE_MATCHING_VERSION`; and `pnpm install --frozen-lockfile`, which is what CI runs, **fails on a lockfile entry younger than the limit** (`ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION`), also with the strictness set to false. All 436 package versions in the lockfile pass (the youngest is 14.4 days old). `tools/test/pnpm-policy.test.ts` pins the value and the strictness, with mutations.
+- **The exclusion list.** `minimumReleaseAgeExclude` is **empty** and stays empty unless an entry has a comment block directly above it with `reason:`, `added: YYYY-MM-DD` and `remove when:`; the policy test fails otherwise. No test compares a date with the clock. **The emergency path for an urgent security fix** is such an entry, added in a pull request with its reason, and the list is **reviewed at every milestone** (a landing row of the brief). **Strongest argument against enforcing:** the exclusion list becomes the way around the rule. Answer: an entry is visible in a diff, needs its three-part comment, and is read at every milestone; and the install still fails closed for everything else.
+- **Route policy.** Every route declares `config.policy`, `"public"` or `"session"`; an `onRoute` hook installed before any route refuses a route without one, or with any other value; `"webhook"` is **reserved** and refused until the Stripe step. The mechanism of the spike (note N67) was checked again and holds with async plugins: at the root the throw comes out of the registering call, inside an `async` plugin `app.ready()` rejects naming the method and the full URL (so `main.ts` never listens), and in both cases the route is not served. A test enumerates the real app's routes (today `GET /health` and its generated `HEAD`). The rules for a CSRF exemption are built in 3b.
+- **Headers.** `X-Content-Type-Options: nosniff` on every API response (errors and the generic 404 too); `Cache-Control: no-store` on `/auth` and below, forced so a handler cannot loosen it. **`Referrer-Policy: no-referrer` is not set by the API**: it does its work on the HTML page that holds a link, which whatever serves the SPA sends. It lands in the web stop (a `<meta name="referrer">` in the page) and in the hosting step (the response header); both are landing rows.
+- **Logging.** `csrf`, `session`/`sessions` and `sid` are redaction keys. `csrf` is a substring; `session`, `sessions` and `sid` are whole words, because `sid` as a substring would redact `side` and `inside`. A lint rule bans `.child(` on anything named `log` (and `childLoggerFactory`, `setChildLoggerFactory`) in `apps/api`.
+- **Who may call the sensitive data functions.** `sessions.create`, `credentials.set`, `authTokens.issue`, `authTokens.consume` and `users.markEmailVerified` may be used only in `apps/api/src/auth` (a lint rule for `apps/api/src` and `apps/worker`, and a scan in `tools` that lists the callers in the real tree; none exist yet). **It sees** a dot, an optional-chain dot or a bracket string on either side. **It cannot see** a destructured alias, a function held in a variable, a name built at run time, or a call through `Reflect`.
+- **Passwords at start (supersedes a sentence of the stop 2 amendment above: "a dummy hash made when the hasher is made").** Importing `@saas/core` derives nothing. `warmUpPasswords()` makes the dummy hash, the API awaits it before it listens, and **if it cannot be made the API refuses to start** (exit 1: a healthy-looking process that cannot log anyone in is worse than a crash). One transient failure is retried once, as every use is. The worker never calls it and a scan of its `main.ts` holds that. Without a warm-up the first unknown-account login would cost two derivations; the API warms up so it does not.
+- **Session settings in the environment.** `SESSION_COOKIE_NAME`, `SESSION_IDLE_SECONDS`, `SESSION_ABSOLUTE_SECONDS`, `SESSION_TOUCH_SECONDS` and `TRUSTED_PROXY_HOPS` are Zod fragments in `packages/shared`, with this ADR's values as defaults. They fail at start, name the variable and the rule and never print a value. **Production refuses** a cookie name without `__Host-`, an idle lifetime over 7 days, an absolute one over 30 days and a touch interval under 60 seconds: a longer lifetime in production is an ADR change, not a variable.
+- **A finding about D4's "Client IP".** `TRUSTED_PROXY_HOPS` cannot be passed to Fastify as a number: in Fastify 5.12.7 a numeric `trustProxy` is "hop-count-only trust", which the framework treats as trusting **nothing** (it fails closed). The API passes a function (`hop < hops`, hop 0 being the socket), tested with the socket address and the header chosen by the test; `trustProxy` is never `true`. A test pins that the number is not honoured, so a later Fastify that changes this is noticed.
+- **Not built in 3a, by the owner's instruction:** moving the password length bounds into `packages/shared` (it needs `packages/core` to depend on `packages/shared`, a lockfile change). It waits for the owner (note N208).
+- **Strongest argument against the whole of 3a:** it builds guards before the thing they guard (no session exists), so some are proved only through a test seam (`buildApp({ plugins })`), not through real auth routes. Answer: each guard is a property of the app, not of a route, and 3b and stop 5 re-run the same tests against the real routes (landing rows).
+- **Περίληψη:** η πολιτική 14 ημερών έγινε αυστηρός κανόνας του pnpm (και το CI αποτυγχάνει αν το lockfile έχει νεότερο πακέτο)· κάθε route δηλώνει policy `public` ή `session` και αλλιώς δεν ξεκινά η εφαρμογή· `nosniff` παντού και `no-store` στο `/auth`· τα `csrf`, `session`, `sid` κρύβονται στα logs και το `.child(` απαγορεύεται· μόνο το module auth καλεί τις πέντε ευαίσθητες συναρτήσεις· το API ζεσταίνει το dummy hash πριν ακούσει και δεν ξεκινά αν αποτύχει.
+- **Diagrams (source files in `docs/diagrams/`):**
+
+Route policy and headers (source: [docs/diagrams/0013-route-policy-headers.mmd](../diagrams/0013-route-policy-headers.mmd)):
+
+```mermaid
+flowchart TD
+    %% ADR 0013, stop 3a: how a route is admitted and what every response carries, as built (apps/api, 2026-11-08).
+    %% Registration time (buildApp installs the hook BEFORE any route) and request time (the onSend hook).
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    subgraph REG["At registration: buildApp installs the onRoute hook first, then registers routes"]
+        A["A route is registered<br/>app.get, a plugin route, or all()"] --> B{"config.policy is exactly<br/>public or session?"}
+        B -->|yes| C["Recorded in the route table<br/>one entry per method, HEAD included"]
+        B -->|"missing, unknown, null, a number,<br/>or webhook (reserved until Stripe)"| D["The hook throws, naming the method and the full URL<br/>never the value"]
+        D --> E1["At the root: buildApp throws"]
+        D --> E2["In an async plugin: app.ready() rejects, so main.ts never listens"]
+        D --> E3["Either way the route is not served"]
+    end
+    subgraph REQ["At request time"]
+        R["A request"] --> H["A handler, an error, or the generic 404"]
+        H --> S["onSend hook"]
+        S --> S1["Always: X-Content-Type-Options nosniff"]
+        S --> S2{"Path is /auth or below?"}
+        S2 -->|yes| S3["Cache-Control no-store, forced:<br/>a handler cannot loosen it"]
+        S2 -->|no| S4["Cache-Control left to the handler"]
+    end
+    C --> R
+    REF["Referrer-Policy no-referrer is NOT set by the API:<br/>it belongs on the HTML page, so the host of the SPA sets it"] -.-> S
+    classDef refuse stroke-width:3px
+    class D refuse
+```
+
+API start (source: [docs/diagrams/0013-api-startup.mmd](../diagrams/0013-api-startup.mmd)):
+
+```mermaid
+sequenceDiagram
+    %% ADR 0013, stop 3a: how the API starts, and what the worker does not do (2026-11-08).
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    participant P as Process (apps/api main.ts)
+    participant E as loadEnv (Zod fragments of @saas/shared)
+    participant A as buildApp
+    participant H as Password hasher (packages/core)
+    participant W as Worker (apps/worker main.ts)
+    P->>E: read the environment
+    alt a setting is invalid, or production refuses it
+        E-->>P: EnvError naming variables and rules, never values
+        P->>P: exit 78 (configuration)
+    else valid
+        E-->>P: ApiEnv (database, log level, session and cookie settings, proxy hops)
+    end
+    P->>A: buildApp(logLevel, trustProxyHops)
+    Note over A: onRoute policy hook and onSend headers hook are installed BEFORE any route, trustProxy is a function, never true
+    P->>H: await warmUpOrExit(warmUpPasswords)
+    Note over H: importing @saas/core derived nothing, this is the first and only start-up derivation (one argon2id, about 45 ms and 19 MiB)
+    alt the dummy hash cannot be made
+        H-->>P: PasswordHashError (fixed message, no cause)
+        P->>P: log fatal, exit 1, the API refuses to start
+    else made
+        H-->>P: ready
+        P->>P: app.listen
+    end
+    Note over W: the worker never calls warmUpPasswords and never pays for the dummy hash (a scan of its main.ts holds that)
+```
+
+The minimum release age (source: [docs/diagrams/0013-release-age.mmd](../diagrams/0013-release-age.mmd)):
+
+```mermaid
+flowchart TD
+    %% ADR 0013, stop 3a: the 14-day minimum release age as pnpm 12.14.0 enforces it, as measured (2026-11-08).
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    subgraph ADD["pnpm add or a plain install (resolution)"]
+        A["A range to resolve, direct or transitive<br/>for example cookie ^2.0.0 under @fastify/cookie"] --> B["The versions that satisfy the range"]
+        B --> C{"Any version at least 14 days old?"}
+        C -->|yes| D["The newest of those is chosen<br/>cookie 2.0.1, not the 3-day-old 2.0.2"]
+        C -->|"no, or an exact young pin"| F{"minimumReleaseAgeExclude lists it?"}
+        F -->|yes| G["Allowed. The policy test requires the comment above the entry:<br/>reason, added date, remove-when"]
+        F -->|no| H["strict: ERR_PNPM_NO_MATURE_MATCHING_VERSION<br/>nothing is added, the lockfile is unchanged"]
+    end
+    subgraph FROZEN["pnpm install --frozen-lockfile (CI)"]
+        L["Every entry already in pnpm-lock.yaml"] --> M{"Any entry younger than 14 days?"}
+        M -->|no| N["Install proceeds"]
+        M -->|yes| O["Fails: the lockfile contains entries the policy rejects<br/>measured the same with minimumReleaseAgeStrict false"]
+    end
+    T["tools/test/pnpm-policy.test.ts pins the value 20160, strict true,<br/>and the comment block on every exclusion"] -.-> ADD
+    classDef refuse stroke-width:3px
+    class H,O refuse
+```
+
+- **The original text above is unchanged, except** that the embedded copy of the password-check diagram now says where the dummy hash comes from (CLAUDE.md rule 10: a stale diagram is a bug).
+- **Caused by:** stop 3a of the auth step (notes N204 to N210 in the brief).
