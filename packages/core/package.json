@@ -14,6 +14,7 @@
     }
   },
   "dependencies": {
+    "@saas/shared": "workspace:*",
     "nodemailer": "10.1.7",
     "pino": "10.4.0"
   },

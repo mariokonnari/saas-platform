@@ -155,10 +155,15 @@ describe("the module never logs", () => {
   );
 
   it.each(files)(
-    "%s imports nothing from the data layer, the apps or the shared package",
+    "%s imports nothing from the data layer or the apps, and from the shared package only the two length bounds, in policy.ts (note N212)",
     (file) => {
       const code = strip(readFileSync(path.join(dir, file), "utf8"));
-      expect(code).not.toMatch(/from\s+["']@saas\/(db|shared|api|worker|ops|web)/);
+      expect(code).not.toMatch(/from\s+["']@saas\/(db|api|worker|ops|web)/);
+      const THE_ONE_IMPORT =
+        'import { PASSWORD_MAX_CODE_POINTS, PASSWORD_MIN_CODE_POINTS } from "@saas/shared";';
+      if (file === "policy.ts") expect(code).toContain(THE_ONE_IMPORT);
+      const rest = file === "policy.ts" ? code.replace(THE_ONE_IMPORT, "") : code;
+      expect(rest).not.toMatch(/from\s+["']@saas\/shared/);
     },
   );
 

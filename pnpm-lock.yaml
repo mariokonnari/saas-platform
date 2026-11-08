@@ -320,6 +320,9 @@ importers:
 
   packages/core:
     dependencies:
+      '@saas/shared':
+        specifier: workspace:*
+        version: link:../shared
       nodemailer:
         specifier: 10.1.7
         version: 10.1.7

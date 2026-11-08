@@ -6,5 +6,10 @@
     "types": ["node"],
     "tsBuildInfoFile": "dist/.tsbuildinfo"
   },
-  "include": ["src", "test", "mailpit"]
+  "include": ["src", "test", "mailpit"],
+  "references": [
+    {
+      "path": "../shared"
+    }
+  ]
 }

@@ -9,6 +9,14 @@ import { z } from "zod";
 // variable. Every message names a variable and a rule and never a value (the value could be a cookie name chosen by a deployer,
 // and the habit is the same as for a URL with a password).
 
+/**
+ * The password length bounds, in code points after NFKC (ADR 0013; the policy is length, not composition). The ONE definition:
+ * packages/core enforces them and the web form will show them. The hashing parameters and the size cap stay in packages/core, so a
+ * browser bundle cannot import the Argon2 cost from here.
+ */
+export const PASSWORD_MIN_CODE_POINTS = 12;
+export const PASSWORD_MAX_CODE_POINTS = 128;
+
 export const SESSION_COOKIE_NAME_DEFAULT = "__Host-sid";
 export const SESSION_IDLE_SECONDS_DEFAULT = 7 * 24 * 60 * 60;
 export const SESSION_ABSOLUTE_SECONDS_DEFAULT = 30 * 24 * 60 * 60;

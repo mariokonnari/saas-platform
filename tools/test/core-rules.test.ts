@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   coreManifestProblems,
+  coreSourceFiles,
+  passwordBoundsProblems,
   coreScanFiles,
   importSpecifiers,
   reachesDbOrApp,
@@ -115,8 +117,13 @@ describe("isolation: packages/core imports nothing from packages/db or an app", 
       typeof coreManifestProblems
     >[0];
     expect(coreManifestProblems(manifest)).toEqual([]);
-    // pino (logging, N145) and nodemailer (the SMTP transport, decision D5 / N147, pinned to 10.1.7 after the probe of N179).
-    expect(Object.keys(manifest.dependencies ?? {})).toEqual(["nodemailer", "pino"]);
+    // pino (logging, N145), nodemailer (the SMTP transport, decision D5 / N147, pinned to 10.1.7 after the probe of N179) and the
+    // shared workspace (the password length bounds, the owner's option A, note N212).
+    expect(Object.keys(manifest.dependencies ?? {})).toEqual([
+      "@saas/shared",
+      "nodemailer",
+      "pino",
+    ]);
     expect(manifest.dependencies?.["nodemailer"]).toBe("10.1.7");
     expect(
       coreManifestProblems({ dependencies: { pino: "10.4.0", "@saas/db": "workspace:*" } }),
@@ -211,5 +218,63 @@ describe("the real tree", () => {
     expect(scanConsole(app, `${read(app)}\nconsole.log("debug");\n`)).toHaveLength(1);
     const worker = "apps/worker/src/handlers.ts";
     expect(scanConsole(worker, `${read(worker)}\nconsole.error("debug");\n`)).toHaveLength(1);
+  });
+});
+
+describe("the password length bounds are defined once, in packages/shared (note N212)", () => {
+  const POLICY = "packages/core/src/password/policy.ts";
+  const OK =
+    'import { PASSWORD_MAX_CODE_POINTS, PASSWORD_MIN_CODE_POINTS } from "@saas/shared";\nif (n < PASSWORD_MIN_CODE_POINTS) x();';
+
+  it("accepts a policy that imports them", () => {
+    expect(passwordBoundsProblems([{ file: POLICY, source: OK }])).toEqual([]);
+  });
+
+  it.each([
+    [
+      "a constant of its own in constants.ts",
+      "packages/core/src/password/constants.ts",
+      "export const PASSWORD_MIN_CODE_POINTS = 12;",
+    ],
+    [
+      "the maximum as a let",
+      "packages/core/src/password/other.ts",
+      "let PASSWORD_MAX_CODE_POINTS = 128;",
+    ],
+    ["the minimum as a literal in the policy", POLICY, `${OK}\nif (n < 12) y();`],
+    ["the maximum as a literal in the policy", POLICY, `${OK}\nif (n > 128) y();`],
+    [
+      "a policy that imports them from somewhere else",
+      POLICY,
+      'import { PASSWORD_MIN_CODE_POINTS } from "./constants.js";',
+    ],
+  ])("flags %s", (_name, file, source) => {
+    expect(passwordBoundsProblems([{ file, source }]).length).toBeGreaterThan(0);
+  });
+
+  it("ignores a comment that names the numbers, and a longer number", () => {
+    expect(
+      passwordBoundsProblems([
+        { file: POLICY, source: `${OK}\n// between 12 and 128\nconst a = 1024;` },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("the real packages/core defines no bound of its own, and reads real files", () => {
+    const files = coreSourceFiles(repoRoot);
+    expect(files.map((f) => f.file)).toContain(POLICY);
+    expect(passwordBoundsProblems(files)).toEqual([]);
+  });
+
+  it("the real manifests: core depends on shared as a workspace package, and shared does not depend on core (no cycle)", () => {
+    const manifest = (name: string) =>
+      JSON.parse(read(`packages/${name}/package.json`)) as Record<
+        string,
+        Record<string, string> | undefined
+      >;
+    expect(manifest("core")["dependencies"]?.["@saas/shared"]).toBe("workspace:*");
+    for (const field of ["dependencies", "devDependencies", "peerDependencies"]) {
+      expect(manifest("shared")[field]?.["@saas/core"]).toBeUndefined();
+    }
   });
 });

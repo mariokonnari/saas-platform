@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  PASSWORD_MAX_CODE_POINTS,
+  PASSWORD_MIN_CODE_POINTS,
   SESSION_PRODUCTION,
   sessionAbsoluteSecondsSchema,
   sessionCookieNameSchema,
@@ -17,6 +19,12 @@ const ok: SessionSettings = {
   absoluteSeconds: 2_592_000,
   touchSeconds: 300,
 };
+
+describe("the password length bounds", () => {
+  it("are the ADR's 12 and 128: written out here, so changing the one definition is a visible change of a test", () => {
+    expect([PASSWORD_MIN_CODE_POINTS, PASSWORD_MAX_CODE_POINTS]).toEqual([12, 128]);
+  });
+});
 
 describe("sessionCookieNameSchema", () => {
   it.each(["__Host-sid", "sid", "a", "x".repeat(64), "A.b_c-d~e!#$%&'*+^`|"])(

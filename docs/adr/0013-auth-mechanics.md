@@ -528,3 +528,13 @@ flowchart TD
 
 - **The original text above is unchanged, except** that the embedded copy of the password-check diagram now says where the dummy hash comes from (CLAUDE.md rule 10: a stale diagram is a bug).
 - **Caused by:** stop 3a of the auth step (notes N204 to N210 in the brief).
+
+### 2026-11-08: the password length bounds move to packages/shared (option A)
+
+- **What changed:** the two length bounds (12 and 128 code points) are defined once, in `packages/shared`, and `packages/core` imports them. This replaces, for those two numbers, the stop 2 amendment's "they live in packages/core". `packages/core` now depends on the `packages/shared` workspace: one `link:` in the lockfile, no new package, and the release-age policy does not apply to a workspace package.
+- **What did not change, and differs from this ADR's wording:** the ADR puts the hashing parameters and the password policy in one module of `packages/shared`. The hashing parameters, the size cap and the gate stay in `packages/core`, on the owner's instruction, so a browser bundle cannot import the Argon2 cost.
+- **No cycle:** `boundary:core-users` forbids `packages/shared` from importing `packages/core`.
+- **Strongest argument against:** core now loads `packages/shared` and `zod` for two numbers. Answer: the alternative is two definitions held together by a test, and the web form must agree with the server.
+- **Περίληψη:** τα όρια μήκους του κωδικού (12 και 128) ορίζονται μία φορά στο `packages/shared` και το `packages/core` τα διαβάζει από εκεί· οι παράμετροι του hash μένουν στο core.
+- **The original text above is unchanged.**
+- **Caused by:** the owner's choice of option A (notes N208 and N212 in the brief).

@@ -1,9 +1,6 @@
+import { PASSWORD_MAX_CODE_POINTS, PASSWORD_MIN_CODE_POINTS } from "@saas/shared";
 import { COMMON_PASSWORDS } from "./common-passwords.js";
-import {
-  PASSWORD_MAX_CODE_POINTS,
-  PASSWORD_MAX_INPUT_UNITS,
-  PASSWORD_MIN_CODE_POINTS,
-} from "./constants.js";
+import { PASSWORD_MAX_INPUT_UNITS } from "./constants.js";
 import type { PasswordPolicyReason } from "./errors.js";
 
 // The password policy (auth step, stop 2; ADR 0013): a length rule and a short list of refusals, and NO composition rules

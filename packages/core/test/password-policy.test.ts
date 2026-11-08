@@ -1,11 +1,8 @@
+import { PASSWORD_MAX_CODE_POINTS, PASSWORD_MIN_CODE_POINTS } from "@saas/shared";
 import { randomBytes } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { COMMON_PASSWORDS } from "../src/password/common-passwords.js";
-import {
-  PASSWORD_MAX_CODE_POINTS,
-  PASSWORD_MAX_INPUT_UNITS,
-  PASSWORD_MIN_CODE_POINTS,
-} from "../src/password/constants.js";
+import { PASSWORD_MAX_INPUT_UNITS } from "../src/password/constants.js";
 import { validatePassword } from "../src/password/index.js";
 import { evaluatePolicy } from "../src/password/policy.js";
 

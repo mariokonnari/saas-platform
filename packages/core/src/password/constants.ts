@@ -1,8 +1,7 @@
 // The named constants of password hashing and policy (auth step, stop 2; ADR 0013 D7 and the passwords section; ADR 0003 "the
-// hashing parameters are configuration constants, not hard-coded"). They live HERE, in packages/core, and not in packages/shared
-// where the ADR's wording puts the auth constants: packages/core declares no dependency on packages/shared, and adding one would
-// change the lockfile, which this step may not do. The numbers move (or are re-exported) when stop 3 creates the shared auth-policy
-// module and its dependency is a visible change (note N200).
+// hashing parameters are configuration constants, not hard-coded"). The hashing parameters, the stored-hash bounds, the size cap
+// and the gate live HERE, in packages/core, so that a browser bundle cannot import the Argon2 cost. The password LENGTH bounds are
+// the exception: the web form shows them too, so they are defined in packages/shared and this package depends on it (note N212).
 
 /** The hash this module WRITES (OWASP's documented minimum for argon2id: 19 MiB, 2 passes, 1 lane). Raising them is a change here and `needsRehash` upgrades hashes at login. */
 export const ARGON2_MEMORY_KIB = 19_456;
@@ -31,8 +30,7 @@ export const MAX_STORED_TAG_BYTES = 64;
 export const MAX_STORED_HASH_LENGTH = 255;
 
 // The policy (ADR 0013): length, not composition rules (NIST SP 800-63B).
-export const PASSWORD_MIN_CODE_POINTS = 12;
-export const PASSWORD_MAX_CODE_POINTS = 128;
+// The length bounds (12 and 128 code points) are defined once, in packages/shared (`auth-policy.ts`), and read by policy.ts.
 /**
  * The longest raw input looked at, in UTF-16 code units, checked BEFORE normalizing or hashing so that an enormous body costs
  * nothing. It is well above anything the policy accepts (128 code points; NFKC can shrink a sequence a few times over, never
