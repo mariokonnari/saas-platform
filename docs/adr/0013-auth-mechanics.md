@@ -374,3 +374,51 @@ sequenceDiagram
 
 - **The original text above is unchanged.**
 - **Caused by:** stop 1b of the auth step (notes N195 to N199 in the brief).
+
+### 2026-11-07: stop 2 built password hashing and policy in packages/core; what the build settled
+
+- **Nothing decided above was reversed.** The module is `packages/core/src/password/` (server-side infrastructure: no database, nothing from `packages/db` or the apps, no dependency): `constants.ts`, `phc.ts` (the strict string codec), `hasher.ts` (the factory and the default hasher), `gate.ts`, `policy.ts`, `common-passwords.ts`, `errors.ts`. The public functions are `hashPassword`, `verifyPassword`, `checkPassword` (the login function), `needsRehash` and `validatePassword`; `createPasswordHasher` is the seam for tests.
+- **D7 on the stability question:** the documentation of the pinned Node (v24.22.0) lists `crypto.argon2` and `crypto.argon2Sync` as "Added in: v24.7.0" with **no stability line of their own**; the only stability index on the page is the one of the whole crypto module, "Stability: 2 - Stable". The page says nothing about warnings, and **running it here emitted none** (a `process` "warning" listener and `--trace-warnings`, both silent). So it is not experimental as documented and does not warn, and the stop condition of D7 did not fire. That the functions inherit the module's "Stable" is an inference from the absence of a separate line, stated as one.
+- **Parameters and format:** argon2id version 19, 19456 KiB, 2 passes, 1 lane, a 16-byte salt and a 32-byte tag, as named constants; the PHC string is written and read by hand with a **strict parser** that returns "not a hash" for anything but exactly that shape inside bounds (memory at most 65536 KiB, passes at most 6, lanes at most 4, salt 8 to 64 bytes, tag 16 to 64, at most 255 characters, canonical unpadded base64, parameters in the order m, t, p), before any memory is requested. A hostile stored hash therefore costs one normal derivation, not gigabytes. Node's API has no version option (it always computes version 19), so version 19 is the only one read.
+- **One derivation on every path:** `checkPassword` derives exactly once whether the account exists, does not exist, has no password yet or has a malformed or hostile hash; the unknown-account path derives against a **dummy hash made when the hasher is made** (the default hasher: when the package is first imported) with the current parameters, and compares in constant time too. This is proved by counting derivations and reading the parameters each was given, never by time (diagram below). A measurement is a local experiment, not part of the suite (note N202).
+- **Where the constants live, and a difference from the ADR's wording:** the ADR says the hashing parameters and the password policy are constants in one module of `packages/shared`. They are in `packages/core` for now, because core declares no dependency on shared and adding one changes the lockfile, which this step may not do. They move or are re-exported when stop 3 creates the shared auth-policy module (landing row).
+- **The gate is 2, not 4, and why:** each async hash occupies one thread of libuv's pool, which fs, DNS and other asynchronous crypto share (not stated by the documentation; measured). With 4 hashes on the default pool of 4, an unrelated `fs.stat` waited one whole hash; with 3 it did not wait. So the concurrency constant is **2**, up to 32 waiters, a 2000 ms wait; a full gate fails with `PasswordBusyError` (reason `queue_full` or `wait_timeout`), which the API will turn into 503 with Retry-After, and never into "wrong password". The one-time dummy derivation is not gated.
+- **The policy:** 12 to 128 code points after NFKC, no composition rules, no NUL, other control characters (category Cc) or unpaired surrogates, not the email or its local part, not in a small hand-written denylist; the size (1024 UTF-16 units) is checked first, before normalizing or hashing; reasons are codes and the password is never echoed. `hashPassword` itself refuses a password that fails the policy (`PasswordPolicyError` with the codes), so a caller that forgot to validate cannot store a weak one; a flow still calls `validatePassword` first (landing row of stop 1b).
+- **A pepper is not added** (ADR 0013 says nothing about a server-side secret): recommendation and landing row in the brief (note N200).
+
+Diagram: what `checkPassword` does on every path (source: [docs/diagrams/0013-password-check-flow.mmd](../diagrams/0013-password-check-flow.mmd)).
+
+```mermaid
+flowchart TD
+    %% ADR 0013, stop 2: what checkPassword(password, stored) does on every path, as built (packages/core, 2026-11-07).
+    %% The point of the shape: EXACTLY ONE argon2 derivation on every path that gets as far as hashing, so an unknown account costs the same work as a wrong password.
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    A["checkPassword(password, stored)"] --> B{"Is the password a string<br/>within the size cap (1024 units)?"}
+    B -->|no| R1["Refused BEFORE any derivation and before looking at the account<br/>ok false, the same for every account"]
+    B -->|yes| N["Normalize to NFKC, encode as UTF-8"]
+    N --> C{"Is stored a usable argon2id v19 hash<br/>inside the bounds?"}
+    C -->|"no: no account, no password yet,<br/>malformed, another algorithm, hostile cost"| D["ONE derivation against the DUMMY hash<br/>current parameters, through the gate"]
+    D --> E["Constant-time comparison with the dummy tag<br/>the result is ignored"]
+    E --> F["ok false, needsRehash false"]
+    C -->|yes| G["ONE derivation with the stored salt and cost<br/>through the gate"]
+    G --> H{"Constant-time comparison<br/>with the stored tag: equal?"}
+    H -->|yes| J["ok true<br/>needsRehash if the stored cost is weaker than the constants"]
+    H -->|no| K["ok false, needsRehash false"]
+    D -.->|"gate full or waited too long"| X["PasswordBusyError<br/>the API answers 503 with Retry-After"]
+    G -.->|"gate full or waited too long"| X
+    classDef refuse stroke-width:3px
+    class R1,X refuse
+```
+
+- **The original text above is unchanged.**
+- **Caused by:** stop 2 of the auth step (notes N200 to N202 in the brief).
+
+### 2026-11-08: ADR 0013 was silent on a pepper; the decision is not now, at the hardening step, with a versioned key id
+
+- **The silence:** this ADR (2026-11-06) and ADR 0003 say nothing about a server-side secret mixed into password hashes (a "pepper"); a search of both for the word and for "server-side secret" finds nothing. The question was raised while building stop 2, because the platform function takes one: the Node documentation lists an optional `secret` parameter that it calls "pepper in password hashing applications".
+- **What a pepper buys and costs:** it makes a stolen database dump, without the application's secrets, useless for an offline attack. It costs a secret that must be generated, kept outside the database and backed up (losing it invalidates every password), a way to rotate it (a key id in the stored string, which the strict parser refuses today, and a rehash at login), and its presence in every environment (development, CI, tests, the worker).
+- **Decision (the owner, 2026-11-08): not now. Add it at the security hardening step, with a versioned key id.** The design the later step starts from: the stored string carries the key id in the PHC `data` position; `needsRehash` is true for a hash with no key id or an old one, so every hash upgrades at its next login; the parser accepts exactly that one extra field and nothing else; the secret is an environment variable validated at start (the same discipline as the database URLs); tests show that a dump without the secret verifies nothing, that a rotation upgrades at login, and that a missing secret stops the process at start.
+- **Strongest argument against waiting:** a database dump is the most common real breach, and a pepper makes it useless against a good password list; every hash written before the pepper needs a rehash at login (which the key-id design already handles). **Strongest argument against adding it at all:** one more secret whose loss is a total lockout, in a project that has no secrets store yet.
+- **Where it is tracked:** a landing row of the brief (security hardening step).
+- **The original text above is unchanged.**
+- **Caused by:** stop 2 of the auth step and the owner's approval of 2026-11-08 (note N203 in the brief).
