@@ -64,26 +64,21 @@ describe("the real entry points", () => {
 // configuration, and TRUSTED_PROXY_HOPS really reaches Fastify. `main.ts` has no test of its own, so its one call is read.
 describe("apiBuildAppProblems: what main.ts passes to buildApp", () => {
   const call = (options: string) => `const app = buildApp(${options});`;
-  const GOOD = "{ logLevel: env.LOG_LEVEL, trustProxyHops: env.TRUSTED_PROXY_HOPS }";
+  const GOOD =
+    "{ logLevel: env.LOG_LEVEL, trustProxyHops: env.TRUSTED_PROXY_HOPS, database, session: sessionSettingsFrom(env), appOrigin: appOriginFrom(env) }";
 
-  it("accepts exactly the two settings from the environment, on one line or several", () => {
+  it("accepts exactly the five settings, on one line or several", () => {
     expect(apiBuildAppProblems(call(GOOD))).toEqual([]);
     expect(apiBuildAppProblems(call(GOOD.replaceAll(" ", "\n  ")))).toEqual([]);
   });
 
   it.each([
-    [
-      "the test seam passed",
-      "{ logLevel: env.LOG_LEVEL, trustProxyHops: env.TRUSTED_PROXY_HOPS, plugins: [] }",
-    ],
+    ["the test seam passed", `${GOOD.slice(0, -2)}, plugins: [] }`],
     ["the proxy count dropped", "{ logLevel: env.LOG_LEVEL }"],
     ["the proxy count hard-coded", "{ logLevel: env.LOG_LEVEL, trustProxyHops: 1 }"],
     ["a spread, which could carry plugins", "{ ...options }"],
     ["a variable, which could carry plugins", "options"],
-    [
-      "a log stream, which is a test seam too",
-      "{ logLevel: env.LOG_LEVEL, trustProxyHops: env.TRUSTED_PROXY_HOPS, logStream: s }",
-    ],
+    ["a log stream, which is a test seam too", `${GOOD.slice(0, -2)}, logStream: s }`],
   ])("flags %s", (_name, options) => {
     expect(apiBuildAppProblems(call(options))).toHaveLength(1);
   });
@@ -95,7 +90,7 @@ describe("apiBuildAppProblems: what main.ts passes to buildApp", () => {
 });
 
 describe("the seam in the real tree", () => {
-  it("apps/api/src/main.ts passes exactly the two settings: no plugins, and the real proxy count", () => {
+  it("apps/api/src/main.ts passes exactly the five settings: no plugins, and the real proxy count", () => {
     expect(apiBuildAppProblems(read("apps/api/src/main.ts"))).toEqual([]);
   });
 

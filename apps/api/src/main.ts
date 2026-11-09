@@ -7,7 +7,13 @@ import {
 } from "@saas/core";
 import { createDatabase } from "@saas/db";
 import { buildApp } from "./app.js";
-import { EnvError, loadProcessEnv, type ApiEnv } from "./env.js";
+import {
+  appOriginFrom,
+  EnvError,
+  loadProcessEnv,
+  sessionSettingsFrom,
+  type ApiEnv,
+} from "./env.js";
 import { warmUpOrExit } from "./startup.js";
 
 // The process entry point: wiring only, so it has no test of its own. Everything it calls is tested.
@@ -27,13 +33,21 @@ function loadEnvOrExit(): ApiEnv {
 }
 
 const env = loadEnvOrExit();
-const app = buildApp({ logLevel: env.LOG_LEVEL, trustProxyHops: env.TRUSTED_PROXY_HOPS });
 
 // The pool opens no connection until the first query, so the API starts without a database. Its idle-connection errors
-// (a restarted server) go to the logger as a class and a code, never as a connection string.
+// (a restarted server) go to the logger as a class and a code, never as a connection string. The handler reads `app` when an error
+// happens, which is after `app` exists: the app needs the database and the database's errors need the app's logger.
 const database = createDatabase({
   connectionString: env.RUNTIME_DATABASE_URL,
-  onError: databaseErrorHandler(app.log),
+  onError: (error) => databaseErrorHandler(app.log)(error),
+});
+
+const app = buildApp({
+  logLevel: env.LOG_LEVEL,
+  trustProxyHops: env.TRUSTED_PROXY_HOPS,
+  database,
+  session: sessionSettingsFrom(env),
+  appOrigin: appOriginFrom(env),
 });
 
 const shutdown = createShutdown({

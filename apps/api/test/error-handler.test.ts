@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp, SAME_ORIGIN } from "./support/test-app.js";
 import { createLogCapture } from "./log-capture.js";
 
 let app: FastifyInstance;
@@ -18,7 +18,7 @@ function boom(): never {
 
 function build() {
   const capture = createLogCapture();
-  app = buildApp({ logLevel: "info", logStream: capture.stream });
+  app = buildTestApp({ logLevel: "info", logStream: capture.stream });
   return capture;
 }
 
@@ -100,7 +100,7 @@ describe("ADR 0007: the global error handler", () => {
     const response = await app.inject({
       method: "POST",
       url: "/echo",
-      headers: { "content-type": "application/json" },
+      headers: { ...SAME_ORIGIN, "content-type": "application/json" },
       payload: '{"broken": ',
     });
 

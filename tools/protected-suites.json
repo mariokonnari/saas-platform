@@ -53,6 +53,18 @@
       "workspace": "packages/db",
       "files": ["test/worker-startup.test.ts", "test/pgboss-public-execute.test.ts"],
       "minTests": 8
+    },
+    {
+      "name": "the CSRF matrix through the real API on a real database (ADR 0013 D3, note N216)",
+      "workspace": "packages/db",
+      "files": ["test/api-csrf.test.ts"],
+      "minTests": 26
+    },
+    {
+      "name": "the session cookie and lookup through the real API on a real database (ADR 0003, ADR 0013, note N216)",
+      "workspace": "packages/db",
+      "files": ["test/api-session.test.ts"],
+      "minTests": 26
     }
   ]
 }

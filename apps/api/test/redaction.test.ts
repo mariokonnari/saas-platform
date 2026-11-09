@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./support/test-app.js";
 import { createLoggerOptions } from "../src/logger.js";
 import { createLogCapture } from "./log-capture.js";
 
@@ -16,7 +16,7 @@ const REDACTED = "[REDACTED]";
 describe("ADR 0007: log redaction, through the real logger", () => {
   it("redacts authorization, cookie and set-cookie headers and keys named password, token or secret, at any depth", () => {
     const capture = createLogCapture();
-    app = buildApp({ logLevel: "info", logStream: capture.stream });
+    app = buildTestApp({ logLevel: "info", logStream: capture.stream });
 
     app.log.info(
       {
@@ -116,7 +116,7 @@ describe("ADR 0007: log redaction, through the real logger", () => {
   it("keeps a secret in a query string out of the request log lines", async () => {
     // Key-based redaction cannot see inside a URL, so the request serializer drops the query.
     const capture = createLogCapture();
-    app = buildApp({ logLevel: "info", logStream: capture.stream });
+    app = buildTestApp({ logLevel: "info", logStream: capture.stream });
 
     await app.inject({ method: "GET", url: "/health?token=abc123-QUERYLEAK&email=a%40b.example" });
     await app.inject({ method: "GET", url: "/no-such-route?reset=xyz789-QUERYLEAK" });
@@ -133,7 +133,7 @@ describe("ADR 0007: log redaction, through the real logger", () => {
 
   it("redacts a secret property on an error, and still logs its message and stack", () => {
     const capture = createLogCapture();
-    app = buildApp({ logLevel: "info", logStream: capture.stream });
+    app = buildTestApp({ logLevel: "info", logStream: capture.stream });
     const error = Object.assign(new Error("upstream call failed"), {
       config: { headers: { Authorization: "Bearer err-LEAK" }, password: "err-pw-LEAK" },
       apiToken: "err-token-LEAK",
@@ -155,7 +155,7 @@ describe("ADR 0007: log redaction, through the real logger", () => {
   it("logs an error's real class name as its type, not 'Object'", () => {
     class UpstreamError extends Error {}
     const capture = createLogCapture();
-    app = buildApp({ logLevel: "info", logStream: capture.stream });
+    app = buildTestApp({ logLevel: "info", logStream: capture.stream });
 
     app.log.error({ err: new TypeError("bad input") }, "a type error");
     app.log.error({ err: new UpstreamError("gateway said no") }, "a custom error");
@@ -169,7 +169,7 @@ describe("ADR 0007: log redaction, through the real logger", () => {
 
   it("does not crash on a circular object", () => {
     const capture = createLogCapture();
-    app = buildApp({ logLevel: "info", logStream: capture.stream });
+    app = buildTestApp({ logLevel: "info", logStream: capture.stream });
     const loop: Record<string, unknown> = { name: "loop", password: "loop-LEAK" };
     loop["self"] = loop;
 
@@ -188,7 +188,7 @@ describe("auth stop 3a: csrf, session and sid are redacted through the real logg
 
   function logAndRead(fields: Record<string, unknown>) {
     const capture = createLogCapture();
-    app = buildApp({ logLevel: "info", logStream: capture.stream });
+    app = buildTestApp({ logLevel: "info", logStream: capture.stream });
     app.log.info(fields, "auth fields");
     return { raw: capture.raw(), line: capture.lines().find((l) => l["msg"] === "auth fields")! };
   }
@@ -240,7 +240,7 @@ describe("auth stop 3a: csrf, session and sid are redacted through the real logg
   it("redacts them on an error's own properties too", () => {
     const [a, b, c] = ["a", "b", "c"].map(sentinel) as [string, string, string];
     const capture = createLogCapture();
-    app = buildApp({ logLevel: "info", logStream: capture.stream });
+    app = buildTestApp({ logLevel: "info", logStream: capture.stream });
     app.log.error(
       { err: Object.assign(new Error("failed"), { csrf: a, session: b, sid: c }) },
       "boom",

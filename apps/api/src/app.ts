@@ -1,13 +1,22 @@
-import { healthResponseSchema } from "@saas/shared";
+import fastifyCookie from "@fastify/cookie";
+import type { Database } from "@saas/db";
+import { healthResponseSchema, type SessionSettings } from "@saas/shared";
 import Fastify, { type FastifyInstance, type FastifyPluginAsync } from "fastify";
 import type { ApiEnv } from "./env.js";
 import { errorHandler, notFoundHandler } from "./errors.js";
+import { installRequestGuards } from "./auth/guards.js";
+import { authRoutes } from "./auth/routes.js";
 import { createLoggerOptions } from "./logger.js";
 import { installRoutePolicy } from "./route-policy.js";
 import { installSecurityHeaders } from "./security-headers.js";
 
 export interface BuildAppOptions {
   logLevel: ApiEnv["LOG_LEVEL"];
+  /** The runtime role's database. Only `policy: "session"` routes reach it through the guards; a test of a public route passes one that refuses any use. */
+  database: Database;
+  session: SessionSettings;
+  /** The one origin the browser may send (ADR 0013 D3), from APP_BASE_URL. */
+  appOrigin: string;
   /**
    * Where log lines go. Defaults to standard output. A test passes a stream to capture them. This is
    * an injected seam, not a test branch in the code (ADR 0008 rule 17).
@@ -43,8 +52,8 @@ export function trustProxyFor(
 /**
  * Builds the API without listening on a port, so tests can call it in-process with `app.inject`.
  *
- * The route policy is installed before any route (note N67), so a route without a declared policy cannot be added. There is no
- * body validation and no CORS plugin yet.
+ * The route policy and the request guards are installed before any route (note N67), so a route without a declared policy cannot be
+ * added and the guards also cover the generic 404. There is no CORS plugin: the browser sees one origin.
  */
 export function buildApp(options: BuildAppOptions): FastifyInstance {
   const app = Fastify({
@@ -57,6 +66,12 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   installRoutePolicy(app);
   installSecurityHeaders(app);
+  void app.register(fastifyCookie);
+  installRequestGuards(app, {
+    database: options.database,
+    session: options.session,
+    appOrigin: options.appOrigin,
+  });
   app.setErrorHandler(errorHandler);
   app.setNotFoundHandler(notFoundHandler);
 
@@ -65,6 +80,8 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     void reply.header("cache-control", "no-store");
     return healthResponseSchema.parse({ status: "ok" });
   });
+
+  void app.register(authRoutes({ database: options.database, session: options.session }));
 
   for (const plugin of options.plugins ?? []) void app.register(plugin);
 

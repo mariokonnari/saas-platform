@@ -1,3 +1,4 @@
+import { buildLink, LinkError } from "@saas/core";
 import {
   DEFAULT_API_HOST,
   DEFAULT_API_PORT,
@@ -17,6 +18,7 @@ import {
   sessionTouchSecondsSchema,
   shutdownTimeoutMsSchema,
   trustedProxyHopsSchema,
+  type SessionSettings,
 } from "@saas/shared";
 import { z } from "zod";
 
@@ -47,8 +49,17 @@ const apiEnvSchema = z
     ),
     SESSION_TOUCH_SECONDS: sessionTouchSecondsSchema.default(SESSION_TOUCH_SECONDS_DEFAULT),
     TRUSTED_PROXY_HOPS: trustedProxyHopsSchema.optional(),
+    // The one origin a browser may send on a state-changing request (ADR 0013 D3). The same variable the worker's email links start with.
+    APP_BASE_URL: z.string().min(1),
   })
   .superRefine((env, ctx) => {
+    try {
+      buildLink(env.APP_BASE_URL, "/", {}, { production: env.NODE_ENV === "production" });
+    } catch (error) {
+      if (!(error instanceof LinkError)) throw error;
+      // The link error says what is wrong with the base URL (scheme, credentials, query), never the URL itself.
+      ctx.addIssue({ code: "custom", path: ["APP_BASE_URL"], message: error.message });
+    }
     const problems = sessionSettingsProblems(
       {
         cookieName: env.SESSION_COOKIE_NAME,
@@ -64,6 +75,19 @@ const apiEnvSchema = z
   });
 
 export type ApiEnv = z.infer<typeof apiEnvSchema>;
+
+/** The settings of the session cookie and lookup, from the validated environment. */
+export function sessionSettingsFrom(env: ApiEnv): SessionSettings {
+  return {
+    cookieName: env.SESSION_COOKIE_NAME,
+    idleSeconds: env.SESSION_IDLE_SECONDS,
+    absoluteSeconds: env.SESSION_ABSOLUTE_SECONDS,
+    touchSeconds: env.SESSION_TOUCH_SECONDS,
+  };
+}
+
+/** The origin a browser sends for this app: the scheme, host and port of APP_BASE_URL, with no path. */
+export const appOriginFrom = (env: ApiEnv): string => new URL(env.APP_BASE_URL).origin;
 
 export class EnvError extends Error {
   override name = "EnvError";

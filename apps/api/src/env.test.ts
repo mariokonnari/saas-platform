@@ -11,6 +11,7 @@ import { EnvError, loadEnv } from "./env.js";
 
 const example = parseEnv(readFileSync(new URL("../../../.env.example", import.meta.url), "utf8"));
 const runtimeUrl = "postgres://runtime:pw@127.0.0.1:5432/db";
+const appBaseUrl = "http://127.0.0.1:5180";
 
 function messageOf(run: () => unknown): string {
   try {
@@ -30,6 +31,7 @@ describe("ADR 0007: api environment", () => {
   it("least privilege: exposes only its own variables, even when others are present", () => {
     const env = loadEnv({
       RUNTIME_DATABASE_URL: runtimeUrl,
+      APP_BASE_URL: appBaseUrl,
       MIGRATION_DATABASE_URL: "postgres://migration:pw@127.0.0.1:5432/db",
       ERASURE_DATABASE_URL: "postgres://erasure:pw@127.0.0.1:5432/db",
       ADMIN_DATABASE_URL: "postgres://admin:pw-admin@127.0.0.1:5432/db",
@@ -41,6 +43,7 @@ describe("ADR 0007: api environment", () => {
     expect(Object.keys(env).sort()).toEqual([
       "API_HOST",
       "API_PORT",
+      "APP_BASE_URL",
       "LOG_LEVEL",
       "NODE_ENV",
       "RUNTIME_DATABASE_URL",
@@ -54,7 +57,7 @@ describe("ADR 0007: api environment", () => {
   });
 
   it("ADR 0003: defaults to loopback and a non-conflicting port, shared with the web dev proxy", () => {
-    const env = loadEnv({ RUNTIME_DATABASE_URL: runtimeUrl });
+    const env = loadEnv({ RUNTIME_DATABASE_URL: runtimeUrl, APP_BASE_URL: appBaseUrl });
     expect(env.API_HOST).toBe(DEFAULT_API_HOST);
     expect(env.API_PORT).toBe(DEFAULT_API_PORT);
     expect(env.SHUTDOWN_TIMEOUT_MS).toBe(DEFAULT_SHUTDOWN_TIMEOUT_MS);
@@ -65,14 +68,17 @@ describe("ADR 0007: api environment", () => {
   });
 
   it("reads the port from the environment as a number", () => {
-    expect(loadEnv({ RUNTIME_DATABASE_URL: runtimeUrl, API_PORT: "4200" }).API_PORT).toBe(4200);
+    expect(
+      loadEnv({ RUNTIME_DATABASE_URL: runtimeUrl, APP_BASE_URL: appBaseUrl, API_PORT: "4200" })
+        .API_PORT,
+    ).toBe(4200);
   });
 
   it.each(["80", "70000", "abc", "3100.5", ""])(
     "rejects the port %j without printing it",
     (port) => {
       const message = messageOf(() =>
-        loadEnv({ RUNTIME_DATABASE_URL: runtimeUrl, API_PORT: port }),
+        loadEnv({ RUNTIME_DATABASE_URL: runtimeUrl, APP_BASE_URL: appBaseUrl, API_PORT: port }),
       );
       expect(message).toContain("API_PORT");
       if (port !== "") expect(message).not.toContain(port);
@@ -100,7 +106,11 @@ describe("ADR 0007: api environment", () => {
 
   it("rejects an invalid LOG_LEVEL without printing the value", () => {
     const message = messageOf(() =>
-      loadEnv({ RUNTIME_DATABASE_URL: runtimeUrl, LOG_LEVEL: "verbose-secret" }),
+      loadEnv({
+        RUNTIME_DATABASE_URL: runtimeUrl,
+        APP_BASE_URL: appBaseUrl,
+        LOG_LEVEL: "verbose-secret",
+      }),
     );
     expect(message).toContain("LOG_LEVEL");
     expect(message).not.toContain("verbose-secret");

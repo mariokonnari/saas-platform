@@ -375,7 +375,7 @@ If you change `POSTGRES_PORT`, also change the port inside the four `*_DATABASE_
 
 | App or command | Variables it reads |
 |---|---|
-| `apps/api` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL`, `API_HOST`, `API_PORT`, `SHUTDOWN_TIMEOUT_MS`, `NODE_ENV`, and (stop 3a, all optional, defaults from ADR 0013) `SESSION_COOKIE_NAME`, `SESSION_IDLE_SECONDS`, `SESSION_ABSOLUTE_SECONDS`, `SESSION_TOUCH_SECONDS`, `TRUSTED_PROXY_HOPS`. Production refuses a cookie name without `__Host-`, longer lifetimes than the ADR and a touch interval under 60 s; no message prints a value |
+| `apps/api` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL`, `API_HOST`, `API_PORT`, `SHUTDOWN_TIMEOUT_MS`, `NODE_ENV`, and (stop 3a, all optional, defaults from ADR 0013) `SESSION_COOKIE_NAME`, `SESSION_IDLE_SECONDS`, `SESSION_ABSOLUTE_SECONDS`, `SESSION_TOUCH_SECONDS`, `TRUSTED_PROXY_HOPS`, and the required `APP_BASE_URL` (the one origin a browser may send on a state-changing request, https in production). Production refuses a cookie name without `__Host-`, longer lifetimes than the ADR and a touch interval under 60 s; no message prints a value |
 | `apps/worker` demo:email (development only) | `RUNTIME_DATABASE_URL`, `NODE_ENV`. No mail setting. |
 | `apps/worker` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL`, `SHUTDOWN_TIMEOUT_MS`, `NODE_ENV`, `MAIL_TRANSPORT`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER` and `SMTP_PASSWORD` (together or not at all), `MAIL_FROM`, `APP_BASE_URL` (sub-step 6; production refuses the in-memory transport, plain-text SMTP and an http base URL) |
 | `apps/web` (the Vite dev server, in `vite.config.ts`) | `WEB_PORT`, `API_HOST`, `API_PORT`. Never a database URL. |

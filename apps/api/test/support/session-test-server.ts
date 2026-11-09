@@ -1,0 +1,63 @@
+import { createDatabase } from "@saas/db";
+import type { FastifyInstance, FastifyPluginAsync } from "fastify";
+import { buildApp } from "../../src/app.js";
+import { issueSession, setSessionCookie } from "../../src/auth/session.js";
+import { appOriginFrom, loadProcessEnv, sessionSettingsFrom } from "../../src/env.js";
+import { routeTable } from "../../src/route-policy.js";
+
+// The real app with a few test-only routes, run as a child process by packages/db/test (the owner's decision, note N214). The database
+// harness and `pg` cannot be imported from apps/api, so the tests live where the harness is and talk to this program over real HTTP,
+// one process per test FILE. It is the same `buildApp` as production, reached through the seam `buildApp({ plugins })`, which
+// `tools/test/api-wiring.test.ts` proves production cannot use.
+
+const env = loadProcessEnv();
+const session = sessionSettingsFrom(env);
+const database = createDatabase({
+  connectionString: env.RUNTIME_DATABASE_URL,
+  max: Number(process.env["TEST_SERVER_POOL_MAX"]),
+  onError: () => undefined,
+});
+
+const testRoutes: FastifyPluginAsync = async (scope) => {
+  // The one route that makes a real session through the real code, so the test can read the real Set-Cookie.
+  scope.post<{ Body: { userId: string } }>(
+    "/test/session",
+    { config: { policy: "public" } },
+    async (request, reply) => {
+      const issued = await issueSession(database, request.body.userId, session);
+      setSessionCookie(reply, issued.rawId, session);
+      return { csrfToken: issued.csrfToken };
+    },
+  );
+  scope.route({
+    method: ["POST", "PUT", "PATCH", "DELETE"],
+    url: "/test/guarded",
+    config: { policy: "session" },
+    handler: async (request) => ({ userId: request.identity?.userId }),
+  });
+  scope.post("/test/public", { config: { policy: "public" } }, async () => ({ reached: true }));
+  scope.get("/test/routes", { config: { policy: "public" } }, async () => routeTable(root));
+  // Whatever the real logger does with these names, the test reads it from this process's standard output.
+  scope.post<{ Body: Record<string, string> }>(
+    "/test/log",
+    { config: { policy: "public" } },
+    async (request) => {
+      request.log.info({ ...request.body }, "test log fields");
+      return { logged: true };
+    },
+  );
+};
+
+const root: FastifyInstance = buildApp({
+  logLevel: env.LOG_LEVEL,
+  trustProxyHops: env.TRUSTED_PROXY_HOPS,
+  database,
+  session,
+  appOrigin: appOriginFrom(env),
+  plugins: [testRoutes],
+});
+
+await root.listen({ host: "127.0.0.1", port: 0 });
+const address = root.server.address();
+if (address === null || typeof address === "string") throw new Error("no port");
+process.stdout.write(`${JSON.stringify({ testServerPort: address.port })}\n`);

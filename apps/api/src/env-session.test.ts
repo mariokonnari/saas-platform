@@ -6,14 +6,14 @@ import {
   SESSION_TOUCH_SECONDS_DEFAULT,
 } from "@saas/shared";
 import { describe, expect, it } from "vitest";
-import { EnvError, loadEnv } from "./env.js";
+import { appOriginFrom, EnvError, loadEnv, sessionSettingsFrom } from "./env.js";
 
 // Auth stop 3a, item 8: the session and cookie settings of the API environment. They fail at startup, name the variable and the
 // rule, and NEVER print a value. The values that must not appear are made at run time (CLAUDE.md rule 15, note N84).
 
 const runtimeUrl = "postgres://runtime:pw@127.0.0.1:5432/db";
-const base = { RUNTIME_DATABASE_URL: runtimeUrl };
-const production = { ...base, NODE_ENV: "production" };
+const base = { RUNTIME_DATABASE_URL: runtimeUrl, APP_BASE_URL: "http://127.0.0.1:5180" };
+const production = { ...base, NODE_ENV: "production", APP_BASE_URL: "https://app.example.test" };
 const sentinel = () => randomBytes(12).toString("hex");
 
 function messageOf(source: Record<string, string>): string {
@@ -207,5 +207,43 @@ describe("production refinements", () => {
         SESSION_TOUCH_SECONDS: "60",
       }),
     ).not.toThrow();
+  });
+});
+
+describe("APP_BASE_URL and the settings the guards read (auth stop 3b)", () => {
+  it("is required, and the message names it", () => {
+    expect(messageOf({ RUNTIME_DATABASE_URL: runtimeUrl })).toContain("APP_BASE_URL");
+  });
+
+  it("production refuses http, naming the variable and never the value", () => {
+    const value = `http://${sentinel()}.example.test`;
+    const message = messageOf({ ...production, APP_BASE_URL: value });
+    expect(message).toContain("APP_BASE_URL");
+    expect(message).not.toContain(value);
+  });
+
+  it("control: http is accepted outside production", () => {
+    expect(() => loadEnv({ ...base, APP_BASE_URL: "http://127.0.0.1:5180" })).not.toThrow();
+  });
+
+  it("the origin is the scheme, host and port, with no path or trailing slash", () => {
+    const env = loadEnv({ ...base, APP_BASE_URL: "https://app.example.test:8443/some/path/" });
+    expect(appOriginFrom(env)).toBe("https://app.example.test:8443");
+  });
+
+  it("a malformed value is refused and not printed", () => {
+    const value = `not a url ${sentinel()}`;
+    const message = messageOf({ ...base, APP_BASE_URL: value });
+    expect(message).toContain("APP_BASE_URL");
+    expect(message).not.toContain(value);
+  });
+
+  it("sessionSettingsFrom carries the four settings", () => {
+    expect(sessionSettingsFrom(loadEnv(base))).toEqual({
+      cookieName: "__Host-sid",
+      idleSeconds: 604_800,
+      absoluteSeconds: 2_592_000,
+      touchSeconds: 300,
+    });
   });
 });

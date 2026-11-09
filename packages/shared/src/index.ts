@@ -11,6 +11,13 @@ export {
 } from "./env.js";
 export { healthResponseSchema, type HealthResponse } from "./health.js";
 export {
+  CSRF_HEADER,
+  CSRF_REJECTED_CODE,
+  authMeQuerySchema,
+  authMeResponseSchema,
+  type AuthMeResponse,
+} from "./auth-api.js";
+export {
   AUTH_TOKEN_PURPOSES,
   authTokenPurposeSchema,
   type AuthTokenPurpose,

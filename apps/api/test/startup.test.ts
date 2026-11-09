@@ -1,6 +1,6 @@
 import { EXIT_FAILURE, PasswordHashError } from "@saas/core";
 import { describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp } from "./support/test-app.js";
 import { warmUpOrExit } from "../src/startup.js";
 import { createLogCapture } from "./log-capture.js";
 
@@ -22,7 +22,7 @@ describe("warmUpOrExit", () => {
 
   it("a failing warm-up logs a fatal line and exits with the runtime failure code (1), not the config code", async () => {
     const capture = createLogCapture();
-    const app = buildApp({ logLevel: "info", logStream: capture.stream });
+    const app = buildTestApp({ logLevel: "info", logStream: capture.stream });
     const exits: number[] = [];
     try {
       const ok = await warmUpOrExit({
@@ -47,7 +47,7 @@ describe("warmUpOrExit", () => {
 
   it("the logged error is the fixed one: a fixed message and no cause", async () => {
     const capture = createLogCapture();
-    const app = buildApp({ logLevel: "info", logStream: capture.stream });
+    const app = buildTestApp({ logLevel: "info", logStream: capture.stream });
     try {
       await warmUpOrExit({
         warmUp: async () => {

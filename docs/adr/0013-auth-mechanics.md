@@ -290,10 +290,12 @@ flowchart TD
     F -->|yes, same-origin| O{"Origin header present?"}
     F -->|no| O2{"Origin header present?"}
     O -->|"yes, not equal to the app origin"| REJ
-    O -->|no or equal| S{"Route needs a session?"}
+    O -->|no or equal| CT{"Content-Type is JSON,<br/>or absent with no body?"}
+    CT -->|no| REJ
+    CT -->|yes| S{"Route needs a session?"}
     O2 -->|"no"| REJ
     O2 -->|"yes, not equal to the app origin"| REJ
-    O2 -->|"yes, equal"| S
+    O2 -->|"yes, equal"| CT
     S -->|"no (login, sign-up, forgot, verify, reset)"| OK2["Allowed"]
     S -->|yes| T{"X-CSRF-Token equals the session's token?<br/>constant-time comparison"}
     T -->|no or missing| REJ
@@ -538,3 +540,58 @@ flowchart TD
 - **Περίληψη:** τα όρια μήκους του κωδικού (12 και 128) ορίζονται μία φορά στο `packages/shared` και το `packages/core` τα διαβάζει από εκεί· οι παράμετροι του hash μένουν στο core.
 - **The original text above is unchanged.**
 - **Caused by:** the owner's choice of option A (notes N208 and N212 in the brief).
+
+### 2026-11-09: stop 3b built the session cookie, the session lookup, CSRF and GET /auth/me; what the build settled
+
+- **D3 stands as written.** The instruction for this stop said "accept Sec-Fetch-Site same-origin, or an Origin equal to the app origin" and "every non-GET". The owner chose D3 for both: every header present must pass, and GET, HEAD and OPTIONS are not checked. Those two sentences were imprecise; D3 was not changed.
+- **Two additions to D3, decided by the owner:** (1) a registration hook refuses any route written for HEAD or OPTIONS, including `all()`; only the HEAD Fastify adds for a GET may exist, so no handler runs unchecked on those methods. (2) A `Content-Type`, when present, must be JSON, and a request with body bytes must have one. A request with no body bytes may omit it, and still goes through both layers, which is what `POST /auth/logout` will need.
+- **The cookie.** `Max-Age` is the absolute lifetime, set once (no ADR gave one; decided by the owner). The database alone decides whether a session is alive, so the browser's copy does not follow the idle slide; a cookie that outlives its idle window is refused and cleared by the first 401. **Still not proven:** that Chromium keeps a `Secure` cookie from `http://127.0.0.1`. That is stop 8.
+- **The app origin** is the origin of `APP_BASE_URL`, the variable the worker's links already use, now required by the API and https in production.
+- **The order of the guards**, one `preParsing` hook before a body byte is read: layer 1, then the session (only on `policy: "session"`), then layer 2. So a foreign Origin is a 403 with no database read, and a public route never reads the session table. Layer 1 also covers the generic 404, so a non-safe request to no route is refused the same way.
+- **One failure, one answer.** Every CSRF failure is `403 {"error":{"code":"csrf_rejected",...}}`; every session failure is one 401 that clears the cookie. Neither says which check failed; the log has a fixed reason code.
+- **A correction of a sentence in the stop 1b amendment:** it says the cookie is "hashed in packages/core, stop 2". No such function existed. `sha256` is added to `packages/core` in this stop.
+- **"No GET mutates" has one designed exception.** The guard's `findValid` slides `last_seen_at` and `idle_expires_at` when due (ADR 0003 rule 5). A test holds that no GET handler changes anything else.
+- **Strongest argument against this design:** the session guard is one hook keyed on a string in the route's config, so a route that declares the wrong policy is unprotected. Answer: every route must declare one, a test lists them all with their CSRF status, and the authorization foundation extends the registry.
+- **Περίληψη:** το cookie έχει Max-Age τη μέγιστη διάρκεια και μόνο το hash του id φτάνει στη βάση· το CSRF ακολουθεί το D3, σε δύο επίπεδα, με μία μορφή σφάλματος· κανένα route δεν γράφεται για HEAD ή OPTIONS· οι δημόσιες διαδρομές δεν διαβάζουν ποτέ τον πίνακα sessions.
+- **Diagram:** one request through the guards (source: [docs/diagrams/0013-request-guards.mmd](../diagrams/0013-request-guards.mmd)). The CSRF diagram above now shows the content-type check.
+
+```mermaid
+sequenceDiagram
+    %% ADR 0013, stop 3b: one request through the guards, as built (apps/api, 2026-11-09). All of it runs in one preParsing hook, before a body byte is read.
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    autonumber
+    participant B as Browser
+    participant G as Guards (preParsing hook)
+    participant DB as PostgreSQL (runtime role)
+    participant H as Handler
+
+    B->>G: request, with the cookie and the headers
+    alt the method is POST, PUT, PATCH, DELETE or any other non-safe one (not GET, HEAD or OPTIONS)
+        Note over G: layer 1. Sec-Fetch-Site, if present, must be same-origin. Origin, if present, must equal the app origin. Both absent is refused. A Content-Type must be JSON, and a body needs one
+        alt layer 1 refuses
+            G-->>B: 403 csrf_rejected, with no database read
+        end
+    end
+    alt the route's policy is session
+        Note over G: read the cookie. A malformed one is not looked up. Otherwise hash it with SHA-256
+        G->>DB: findValid(digest, touch interval, idle lifetime)
+        Note over DB: the database's now() decides expiry, on both clocks, and slides the idle expiry only when due
+        alt no cookie, malformed, unknown, deleted or expired
+            DB-->>G: nothing
+            G-->>B: the one 401, which clears the cookie
+        else alive
+            DB-->>G: user id and CSRF token
+            alt a non-safe method and X-CSRF-Token differs (compared in constant time)
+                G-->>B: 403 csrf_rejected
+            end
+            Note over G: the request carries the identity
+        end
+    else the route's policy is public
+        Note over G,DB: the session table is never read
+    end
+    G->>H: the handler runs
+    H-->>B: the answer, with nosniff, and no-store under /auth
+```
+
+- **The original text above is unchanged, except** the embedded CSRF diagram (CLAUDE.md rule 10).
+- **Caused by:** stop 3b of the auth step (notes N214 to N216 in the brief).

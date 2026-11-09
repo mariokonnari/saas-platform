@@ -17,6 +17,8 @@ export type RoutePolicy = (typeof ROUTE_POLICIES)[number];
 declare module "fastify" {
   interface FastifyContextConfig {
     policy?: RoutePolicy;
+    /** Only a `webhook` route may say this (ADR 0013 D3), and `webhook` is refused until the Stripe step, so today no route can. */
+    csrf?: "exempt";
   }
 }
 
@@ -25,6 +27,8 @@ export interface RouteEntry {
   url: string;
   /** The declared value as it is, or undefined when the route declares none. Not narrowed: a bad value must be visible. */
   policy: unknown;
+  /** `safe`: GET and HEAD, which ADR 0013 D3 does not check. `exempt`: declared, which no route can be today. `checked`: everything else. */
+  csrf: "safe" | "exempt" | "checked";
 }
 
 const methodsOf = (options: Pick<RouteOptions, "method">): string[] =>
@@ -47,6 +51,46 @@ export function policyProblem(value: unknown): string | undefined {
   return 'declares a policy that is not "public" or "session"';
 }
 
+/**
+ * Why a route's CSRF declaration is refused, or undefined when it is allowed (ADR 0013 D3). Only `policy: "webhook"` may be exempt, and
+ * the policy check refuses "webhook" first, so today every exemption is refused. The text never contains the declared value.
+ */
+export function csrfDeclarationProblem(policy: unknown, csrf: unknown): string | undefined {
+  if (csrf === undefined) return undefined;
+  if (csrf !== "exempt") return 'declares a csrf setting other than "exempt"';
+  return policy === "webhook"
+    ? undefined
+    : 'declares csrf "exempt", which only policy "webhook" may';
+}
+
+/**
+ * Why a route's methods are refused, or undefined when they are allowed (the owner's decision, note N214). ADR 0013 D3 does not check
+ * GET, HEAD or OPTIONS, so a route written for HEAD or OPTIONS would be a handler that runs with no CSRF check. Only the HEAD that Fastify
+ * adds for a GET may exist: it is the one with a single method, on the URL of a GET already seen, sharing that GET's config object
+ * (note N67). `all()` and a method list naming either are refused too.
+ */
+export function methodProblem(
+  options: Pick<RouteOptions, "method" | "url" | "config">,
+  earlier: readonly RouteOptions[],
+): string | undefined {
+  const methods = methodsOf(options);
+  if (methods.includes("OPTIONS")) return "is registered for OPTIONS, which no route may be";
+  if (!methods.includes("HEAD")) return undefined;
+  const automatic =
+    methods.length === 1 &&
+    earlier.some(
+      (route) =>
+        methodsOf(route).includes("GET") &&
+        route.url === options.url &&
+        route.config === options.config,
+    );
+  return automatic
+    ? undefined
+    : "is registered for HEAD, which only Fastify's own HEAD for a GET may be";
+}
+
+const SAFE_ROUTE_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"]);
+
 const registries = new WeakMap<FastifyInstance, RouteOptions[]>();
 
 /**
@@ -60,8 +104,12 @@ export function installRoutePolicy(app: FastifyInstance): void {
   const recorded: RouteOptions[] = [];
   registries.set(app, recorded);
   app.addHook("onRoute", (options) => {
+    const earlier = [...recorded];
     recorded.push(options);
-    const problem = policyProblem(options.config?.policy);
+    const problem =
+      policyProblem(options.config?.policy) ??
+      csrfDeclarationProblem(options.config?.policy, options.config?.csrf) ??
+      methodProblem(options, earlier);
     if (problem !== undefined) throw new Error(`Route ${describeRoute(options)} ${problem}`);
   });
 }
@@ -75,6 +123,11 @@ export function routeTable(app: FastifyInstance): RouteEntry[] {
       method,
       url: options.url,
       policy: options.config?.policy,
+      csrf: SAFE_ROUTE_METHODS.has(method)
+        ? ("safe" as const)
+        : options.config?.csrf === "exempt"
+          ? ("exempt" as const)
+          : ("checked" as const),
     })),
   );
 }

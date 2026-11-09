@@ -10,10 +10,12 @@ flowchart TD
     F -->|yes, same-origin| O{"Origin header present?"}
     F -->|no| O2{"Origin header present?"}
     O -->|"yes, not equal to the app origin"| REJ
-    O -->|no or equal| S{"Route needs a session?"}
+    O -->|no or equal| CT{"Content-Type is JSON,<br/>or absent with no body?"}
+    CT -->|no| REJ
+    CT -->|yes| S{"Route needs a session?"}
     O2 -->|"no"| REJ
     O2 -->|"yes, not equal to the app origin"| REJ
-    O2 -->|"yes, equal"| S
+    O2 -->|"yes, equal"| CT
     S -->|"no (login, sign-up, forgot, verify, reset)"| OK2["Allowed"]
     S -->|yes| T{"X-CSRF-Token equals the session's token?<br/>constant-time comparison"}
     T -->|no or missing| REJ

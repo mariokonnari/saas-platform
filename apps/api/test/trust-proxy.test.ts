@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildApp, trustProxyFor } from "../src/app.js";
+import { trustProxyFor } from "../src/app.js";
+import { buildTestApp } from "./support/test-app.js";
 
 // Auth stop 3a, item 8 (ADR 0013 D4): the client address is the socket's unless TRUSTED_PROXY_HOPS says how many proxies stand in
 // front of the API, and `trustProxy` is never `true`. The mechanism is shown with app.inject, which lets a test choose the socket
@@ -16,7 +17,7 @@ async function clientIp(options: {
   forwardedFor?: string;
   socket?: string;
 }): Promise<string> {
-  const app = buildApp({
+  const app = buildTestApp({
     logLevel: "silent",
     trustProxyHops: options.hops,
     plugins: [

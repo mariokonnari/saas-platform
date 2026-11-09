@@ -61,10 +61,10 @@ describe("the real tree", () => {
     expect(scanAuthCallers(repoRoot).outside).toEqual([]);
   });
 
-  it("the callers inside the auth module are listed (none yet: the module is built in the next stop)", () => {
-    // Stop 3b and 5 add the flows; each caller is then a visible edit of this list.
+  it("the callers inside the auth module are listed", () => {
+    // Stop 5 adds the flows; each caller is then a visible edit of this list.
     expect(
       scanAuthCallers(repoRoot).inside.map((c) => `${path.basename(c.file)}: ${c.call}`),
-    ).toEqual([]);
+    ).toEqual(["session.ts: sessions.create"]);
   });
 });

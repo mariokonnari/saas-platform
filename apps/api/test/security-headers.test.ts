@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyPluginAsync } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp, SAME_ORIGIN } from "./support/test-app.js";
 import { isAuthPath } from "../src/security-headers.js";
 
 // Auth stop 3a, item 3 (ADR 0013 "Headers"): X-Content-Type-Options: nosniff on every API response, Cache-Control: no-store on
@@ -31,7 +31,7 @@ const routes: FastifyPluginAsync = async (scope) => {
 };
 
 const build = () => {
-  app = buildApp({ logLevel: "silent", plugins: [routes] });
+  app = buildTestApp({ logLevel: "silent", plugins: [routes] });
   return app;
 };
 
@@ -44,7 +44,11 @@ describe("X-Content-Type-Options: nosniff on every API response", () => {
     ["a 500", "GET", "/elsewhere/boom", 500],
     ["a HEAD response", "HEAD", "/health", 200],
   ])("sets it on %s", async (_name, method, url, status) => {
-    const response = await build().inject({ method: method as "GET", url });
+    const response = await build().inject({
+      method: method as "GET",
+      url,
+      headers: SAME_ORIGIN,
+    });
     expect(response.statusCode).toBe(status);
     expect(response.headers["x-content-type-options"]).toBe("nosniff");
   });
@@ -60,7 +64,11 @@ describe("Cache-Control: no-store under /auth", () => {
     ["a 404 below /auth", "GET", "/auth/no-such-route", 404],
     ["a 500 below /auth", "GET", "/auth/boom", 500],
   ])("is set on %s", async (_name, method, url, status) => {
-    const response = await build().inject({ method: method as "GET", url });
+    const response = await build().inject({
+      method: method as "GET",
+      url,
+      headers: SAME_ORIGIN,
+    });
     expect(response.statusCode).toBe(status);
     expect(response.headers["cache-control"]).toBe("no-store");
   });
@@ -106,5 +114,14 @@ describe("Referrer-Policy is not set by the API (note N205)", () => {
       const response = await app.inject({ method: "GET", url });
       expect(response.headers["referrer-policy"], url).toBeUndefined();
     }
+  });
+});
+
+describe("the headers on the real /auth/me (landing row of stop 3a, note N205)", () => {
+  it("its 401 carries no-store and nosniff", async () => {
+    const response = await build().inject({ method: "GET", url: "/auth/me" });
+    expect(response.statusCode).toBe(401);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(response.headers["x-content-type-options"]).toBe("nosniff");
   });
 });

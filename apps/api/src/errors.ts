@@ -1,3 +1,4 @@
+import { CSRF_REJECTED_CODE } from "@saas/shared";
 import type { FastifyError, FastifyReply, FastifyRequest } from "fastify";
 
 export interface ErrorBody {
@@ -25,6 +26,11 @@ const INTERNAL_ERROR = { code: "internal_error", message: "Internal server error
 export function errorBody(status: number, requestId: string): ErrorBody {
   const entry = status >= 500 ? INTERNAL_ERROR : (CLIENT_ERRORS[status] ?? OTHER_CLIENT_ERROR);
   return { error: { ...entry }, requestId };
+}
+
+/** The one body of every CSRF failure: it does not say which check refused the request (ADR 0013 D3). */
+export function csrfRejectedBody(requestId: string): ErrorBody {
+  return { error: { code: CSRF_REJECTED_CODE, message: "Request rejected" }, requestId };
 }
 
 function clientStatus(error: FastifyError): number | undefined {
