@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { sha256 } from "@saas/core";
-import { withUnscoped, type Database } from "@saas/db";
+import { withUnscoped, type Database, type UnscopedScope } from "@saas/db";
 import type { SessionSettings } from "@saas/shared";
 import type { FastifyReply } from "fastify";
 
@@ -48,24 +48,31 @@ export function clearSessionCookie(reply: FastifyReply, settings: SessionSetting
 }
 
 /**
- * Creates a session and returns what only the caller may hold: the raw id for the cookie and the CSRF token. The flows of stop 5
- * (login, change-password) call this; only its digest ever reaches the database.
+ * Creates a session in the caller's transaction and returns what only the caller may hold: the raw id for the cookie and the CSRF token.
+ * Only its digest ever reaches the database.
  */
-export async function issueSession(
-  database: Database,
+export async function createSessionIn(
+  scope: Pick<UnscopedScope, "sessions">,
   userId: string,
   settings: SessionSettings,
 ): Promise<{ rawId: string; csrfToken: string }> {
   const rawId = newSessionId();
   const csrfToken = newCsrfToken();
-  await withUnscoped(database, (scope) =>
-    scope.sessions.create({
-      idHash: sessionDigest(rawId),
-      userId,
-      csrfToken,
-      idleSeconds: settings.idleSeconds,
-      absoluteSeconds: settings.absoluteSeconds,
-    }),
-  );
+  await scope.sessions.create({
+    idHash: sessionDigest(rawId),
+    userId,
+    csrfToken,
+    idleSeconds: settings.idleSeconds,
+    absoluteSeconds: settings.absoluteSeconds,
+  });
   return { rawId, csrfToken };
+}
+
+/** The same in a transaction of its own. */
+export function issueSession(
+  database: Database,
+  userId: string,
+  settings: SessionSettings,
+): Promise<{ rawId: string; csrfToken: string }> {
+  return withUnscoped(database, (scope) => createSessionIn(scope, userId, settings));
 }

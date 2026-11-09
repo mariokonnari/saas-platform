@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   createLogger,
   createMemoryMailer,
@@ -8,6 +8,7 @@ import {
   type MemoryMailer,
 } from "@saas/core";
 import { PermanentJobError, type JobContext, type User } from "@saas/db";
+import type { EmailTemplate } from "@saas/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createHandlers,
@@ -61,7 +62,19 @@ interface Setup {
   logs: ReturnType<typeof capture>;
 }
 
-function setup(found: User | null, mailerOverride?: Mailer): Setup {
+interface IssueCall {
+  userId: string;
+  purpose: string;
+  tokenHash: Uint8Array;
+  ttlSeconds: number;
+}
+
+function setup(
+  found: User | null,
+  mailerOverride?: Mailer,
+  template: EmailTemplate = "test-email",
+): Setup & { issued: IssueCall[] } {
+  const issued: IssueCall[] = [];
   const logs = capture();
   const mailer = createMemoryMailer({ from: FROM });
   const events: string[] = [];
@@ -81,7 +94,15 @@ function setup(found: User | null, mailerOverride?: Mailer): Setup {
   const context = {
     unscoped: async (use: (scope: unknown) => Promise<unknown>) => {
       try {
-        return await use({ users: { findById: async () => found } });
+        return await use({
+          users: { findById: async () => found },
+          authTokens: {
+            issue: async (input: IssueCall) => {
+              events.push("issue");
+              issued.push(input);
+            },
+          },
+        });
       } finally {
         events.push("transaction closed");
       }
@@ -96,6 +117,7 @@ function setup(found: User | null, mailerOverride?: Mailer): Setup {
     deps,
     events,
     logs,
+    issued,
     run: (job = {}) => {
       const correlationId = randomUUID();
       const userId = job.userId ?? found?.id ?? randomUUID();
@@ -105,7 +127,7 @@ function setup(found: User | null, mailerOverride?: Mailer): Setup {
           attempt: job.attempt ?? 1,
           correlationId,
           signal: job.signal ?? new AbortController().signal,
-          payload: { v: 1, correlationId, userId, template: "test-email" },
+          payload: { v: 1, correlationId, userId, template },
         },
         context,
       );
@@ -121,6 +143,62 @@ async function thrown(run: Promise<unknown>): Promise<unknown> {
   }
   throw new Error("expected the handler to throw");
 }
+
+describe("the verify-email template of the handler (ADR 0013, ADR 0005)", () => {
+  const tokenIn = (text: string) =>
+    new URLSearchParams(new URL(/https:\/\/\S+/.exec(text)?.[0] ?? "").hash.slice(1)).get("token");
+
+  it("stores only the hash of the token, for 24 hours, and puts the raw one in the fragment", async () => {
+    const found = user();
+    const { mailer, run, issued } = setup(found, undefined, "verify-email");
+    await run();
+    const sent = mailer.sent[0]!;
+    const token = tokenIn(sent.text) as string;
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(new URL(/https:\/\/\S+/.exec(sent.text)?.[0] ?? "").search).toBe("");
+    expect(issued).toHaveLength(1);
+    expect(issued[0]).toMatchObject({
+      userId: found.id,
+      purpose: "email_verification",
+      ttlSeconds: 86_400,
+    });
+    expect(Buffer.from(issued[0]!.tokenHash)).toEqual(createHash("sha256").update(token).digest());
+  });
+
+  it("issues the token and closes the transaction BEFORE it sends", async () => {
+    const { run, events } = setup(user(), undefined, "verify-email");
+    await run();
+    expect(events).toEqual(["issue", "transaction closed", "send"]);
+  });
+
+  it("a retry makes a new token: the second link is not the first", async () => {
+    const { mailer, run, issued } = setup(user(), undefined, "verify-email");
+    await run();
+    await run();
+    expect(tokenIn(mailer.sent[1]!.text)).not.toBe(tokenIn(mailer.sent[0]!.text));
+    expect(issued).toHaveLength(2);
+  });
+
+  it("never logs the token, the link or the address", async () => {
+    const found = user();
+    const { mailer, run, logs } = setup(found, undefined, "verify-email");
+    await run();
+    const token = tokenIn(mailer.sent[0]!.text) as string;
+    expect(logs.text()).not.toContain(token);
+    expect(logs.text()).not.toContain("/verify");
+    expect(logs.text()).not.toContain(found.email);
+    expect(logs.text()).toContain("email sent"); // the control
+  });
+
+  it("account-exists issues no token and holds none", async () => {
+    const { mailer, run, issued } = setup(user(), undefined, "account-exists");
+    await run();
+    expect(issued).toEqual([]);
+    expect(mailer.sent[0]!.text).toContain("https://app.example.test/login");
+    expect(mailer.sent[0]!.text).toContain("https://app.example.test/forgot-password");
+    expect(mailer.sent[0]!.text).not.toContain("#");
+  });
+});
 
 describe("the email.send handler", () => {
   it("sends the test email to the user's address, from the configured sender", async () => {

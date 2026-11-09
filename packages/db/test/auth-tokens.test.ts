@@ -309,7 +309,7 @@ describe(
     // `issue` locks the user's row with SELECT ... FOR NO KEY UPDATE, and PostgreSQL requires UPDATE on at least one column of the
     // table for that. The runtime role has exactly one such column (migration 0004). If a later migration narrows it, `issue`
     // does not misbehave quietly: it fails as a whole with SQLSTATE 42501, inside the caller's transaction, so nothing is written.
-    it("with the grant narrowed (as the owner, in a clone of its own) issue fails with 42501 and changes nothing; consume is unaffected; with the grant back it works", async () => {
+    it("with the grant narrowed (as the owner, in a clone of its own) issue and consume fail with 42501 and change nothing; an unknown token is still nothing; with the grant back both work", async () => {
       const own = await clones.create();
       const ownOwner = await own.connect("migration");
       const ownApp = openDatabase(clones, own, 3);
@@ -340,13 +340,24 @@ describe(
           [user.id],
         );
         expect(rows.rows.map((r) => hex(r.token_hash))).toEqual([hex(first)]);
-        // consume does not lock users, so it still works while the grant is narrowed.
-        expect(
-          await withUnscoped(ownApp.database, (scope) => scope.authTokens.consume(VERIFY, first)),
-        ).toEqual({ userId: user.id });
+        // consume locks the users row too (the lock order, note N224), so it needs the same grant and fails the same way.
+        const consumeOwn = (tokenHash: Uint8Array) =>
+          withUnscoped(ownApp.database, (scope) => scope.authTokens.consume(VERIFY, tokenHash));
+        const refusedConsume = await authError(() => consumeOwn(first));
+        expect(refusedConsume.code).toBe("42501");
+        expect(refusedConsume.operation).toBe("authTokens.consume");
+        expect(refusedConsume.message).toBe("authTokens.consume failed (42501)");
+        const stillLive = await ownOwner.query(
+          "SELECT 1 FROM auth_tokens WHERE token_hash = $1 AND consumed_at IS NULL",
+          [first],
+        );
+        expect(stillLive.rows).toHaveLength(1);
+        // An unknown token stops before the lock, so it is still "nothing" and not an error.
+        expect(await consumeOwn(digest())).toBeNull();
 
         await ownOwner.query(`GRANT UPDATE (email_verified_at) ON users TO ${ROLE_NAMES.runtime}`);
-        await issueOwn(digest()); // and with the grant back, it works again
+        expect(await consumeOwn(first)).toEqual({ userId: user.id }); // the control: with the grant back, consume works
+        await issueOwn(digest()); // and so does issue
       } finally {
         await ownApp.close();
         await ownOwner.end();

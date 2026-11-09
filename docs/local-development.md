@@ -277,6 +277,85 @@ To see the rows: `docker compose exec postgres psql -U saas_dev -d saas_dev -c "
 
 **Where to look:** terminal 1 (the worker's JSON lines), `docker compose ps`, `docker compose logs mailpit`, `docker compose logs postgres`, and the `pgboss.job` rows (command above).
 
+## Try the auth flow without the web app
+
+The screens arrive later, so this drives sign-up, verification, login and logout by hand from **Windows PowerShell 5.1**. It was run exactly as written on 2026-11-09.
+
+**Before you start.** Your `.env` must have `APP_BASE_URL`, `RATE_LIMIT_KEY_SECRET`, `MAIL_FROM` and the mail settings of `.env.example`, and the role URLs of `.env.example`. Then, in three terminals:
+
+```powershell
+docker compose up -d --wait        # PostgreSQL and Mailpit
+pnpm build                         # the apps' dev scripts run the compiled code
+pnpm --filter "@saas/ops" migrate  # once: the tables and the job queues
+pnpm --filter "@saas/api" dev      # the API on http://127.0.0.1:3100
+pnpm --filter "@saas/worker" dev   # the worker, which sends the email
+```
+
+In a fourth terminal, set the values the other steps use. The `Origin` header is what the CSRF check needs: it must equal the origin of `APP_BASE_URL`.
+
+```powershell
+$api = 'http://127.0.0.1:3100'
+$origin = @{ Origin = 'http://127.0.0.1:5180' }
+$json = 'application/json'
+$email = 'try-' + (Get-Random) + '@example.test'
+$password = 'correct horse battery ' + (Get-Random)
+```
+
+**1. Sign up.** Should print `status: check_email`. It is the same answer whether or not the address has an account.
+
+```powershell
+Invoke-RestMethod -Method Post -Uri "$api/auth/sign-up" -Headers $origin -ContentType $json -Body (@{ name = 'Try Me'; email = $email } | ConvertTo-Json)
+```
+
+**2. Copy the token from the email.** Open http://127.0.0.1:8025 and open "Confirm your email address". The link looks like `http://127.0.0.1:5180/verify#token=...`. The page does not exist yet, so do not follow it: copy the text after `#token=`.
+
+```powershell
+$token = 'paste the token here'
+```
+
+**3. Set the password.** Should print `status: verified`. No session is created, so log in next. Sending the same token again is a `400` with `invalid_or_expired_token`. A password under 12 characters is a `400` with `password_too_short`, and the token still works.
+
+```powershell
+Invoke-RestMethod -Method Post -Uri "$api/auth/verify" -Headers $origin -ContentType $json -Body (@{ token = $token; password = $password } | ConvertTo-Json)
+```
+
+**4. Log in and keep the cookie.** Should print `200`. A wrong password or an unknown address is a `401` with `invalid_credentials`.
+
+`-SessionVariable` does **not** work here. The cookie is `Secure` and this API is plain `http`, so a web session stores it and then refuses to send it (`GET /auth/me` answers `401`). A `Cookie` entry in `-Headers` is not sent either. So this copies the value into a web session as a plain cookie. A browser's handling of the real cookie is proven in the real-browser stop.
+
+```powershell
+$login = Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$api/auth/login" -Headers $origin -ContentType $json -Body (@{ email = $email; password = $password } | ConvertTo-Json)
+$login.StatusCode
+$csrfToken = ($login.Content | ConvertFrom-Json).csrfToken
+$pair = ($login.Headers['Set-Cookie'] -split ';')[0] -split '=', 2
+$session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+$session.Cookies.Add((New-Object System.Net.Cookie($pair[0], $pair[1], '/', '127.0.0.1')))
+```
+
+**5. Ask who you are.** Should print `user` (your id, name, email and `emailVerifiedAt`) and the same `csrfToken` as the login.
+
+```powershell
+Invoke-RestMethod -Uri "$api/auth/me" -WebSession $session | ConvertTo-Json
+```
+
+**6. Log out.** Should print `204`. A state-changing request with a session also needs the CSRF token. The body is `{}` because Windows PowerShell gives a `POST` with no body a form content type, which the CSRF check refuses.
+
+```powershell
+(Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$api/auth/logout" -WebSession $session -ContentType $json -Body '{}' -Headers ($origin + @{ 'X-CSRF-Token' = $csrfToken })).StatusCode
+```
+
+**7. Check the session is gone.** Should fail with `401` and `unauthorized`. Logging out again gets the same `401`, and the session stays gone.
+
+```powershell
+Invoke-RestMethod -Uri "$api/auth/me" -WebSession $session
+```
+
+| What you see | What it means |
+|---|---|
+| `403` with `csrf_rejected` | The `Origin` is not the origin of `APP_BASE_URL`, or the `X-CSRF-Token` is missing or wrong. The API log has the reason as a code. |
+| `429` with `rate_limited` | A limit: for example 3 sign-ups per email per hour. Wait for the `Retry-After` seconds, or use another address. |
+| No email in Mailpit | The worker is not running, or `SMTP_HOST` and `SMTP_PORT` differ from `.env.example`. |
+
 ## Checks
 
 Run from the repository root. `pnpm test` includes the `packages/db` tests, which use a real PostgreSQL: start it first with `docker compose up -d --wait`. They create and drop their own throwaway `spike_*` databases with the `ADMIN_DATABASE_URL` of your `.env` (the server's superuser), and some of them run the real `ops` command line against those databases with the three role URLs, so `apps/ops` has to be built: `pnpm test` builds first, and a test run by hand refuses to go on, with the command that fixes it, when TypeScript says the build is out of date. When the database is down they fail with a message that says so. They never skip.

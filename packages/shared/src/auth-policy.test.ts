@@ -134,6 +134,7 @@ describe("the rate limits (ADR 0013 D4)", () => {
       "login-account": { key: "account", max: 10, windowSeconds: 900 },
       "sign-up-address": { key: "address", max: 10, windowSeconds: 3600 },
       "sign-up-account": { key: "account", max: 3, windowSeconds: 3600 },
+      "verify-address": { key: "address", max: 30, windowSeconds: 900 },
       "forgot-address": { key: "address", max: 10, windowSeconds: 3600 },
       "forgot-account": { key: "account", max: 3, windowSeconds: 3600 },
       "resend-address": { key: "address", max: 10, windowSeconds: 3600 },

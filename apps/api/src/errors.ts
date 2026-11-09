@@ -1,4 +1,9 @@
-import { CSRF_REJECTED_CODE } from "@saas/shared";
+import {
+  CSRF_REJECTED_CODE,
+  INVALID_CREDENTIALS_CODE,
+  INVALID_TOKEN_CODE,
+  type PasswordRejectedCode,
+} from "@saas/shared";
 import type { FastifyError, FastifyReply, FastifyRequest } from "fastify";
 
 export interface ErrorBody {
@@ -38,8 +43,23 @@ export function rateLimitedBody(requestId: string): ErrorBody {
   return { error: { code: "rate_limited", message: "Too many requests" }, requestId };
 }
 
-/** The 503 when the limiter itself cannot answer. */
-export function limiterUnavailableBody(requestId: string): ErrorBody {
+/** Every failed login (ADR 0013): the same for every account, so it says nothing about which of them failed. */
+export function invalidCredentialsBody(requestId: string): ErrorBody {
+  return { error: { code: INVALID_CREDENTIALS_CODE, message: "Invalid credentials" }, requestId };
+}
+
+/** Every invalid token (ADR 0013): it does not say whether the token was unknown, expired, reused or of another purpose. */
+export function invalidTokenBody(requestId: string): ErrorBody {
+  return { error: { code: INVALID_TOKEN_CODE, message: "Invalid or expired token" }, requestId };
+}
+
+/** A new password the policy refused. The code is the rule, and the message is one fixed sentence, so the password is never echoed. */
+export function passwordRejectedBody(code: PasswordRejectedCode, requestId: string): ErrorBody {
+  return { error: { code, message: "The password does not meet the requirements" }, requestId };
+}
+
+/** The 503 when a dependency cannot answer: the limiter's database, or a full password-hashing gate. */
+export function temporarilyUnavailableBody(requestId: string): ErrorBody {
   return {
     error: { code: "temporarily_unavailable", message: "Temporarily unavailable" },
     requestId,

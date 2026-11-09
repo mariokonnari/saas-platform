@@ -1,3 +1,6 @@
+import nodeCrypto from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
+import { checkPassword, warmUpPasswords } from "@saas/core";
 import { createDatabase } from "@saas/db";
 import type { FastifyInstance, FastifyPluginAsync } from "fastify";
 import { buildApp } from "../../src/app.js";
@@ -19,6 +22,21 @@ const database = createDatabase({
 });
 
 let limitedRuns = 0;
+
+// The real derivation, counted and able to be held (auth stop 5a). `syncBuiltinESMExports` updates the live binding that the password module
+// imported, so no seam exists in production code and the production path is the one that is counted: "exactly one verification on every
+// login path" is read here, never measured by time (ADR 0013). Holding the callbacks fills the gate for the 503 test.
+let derivations = 0;
+let holding = false;
+const held: (() => void)[] = [];
+const realArgon2 = nodeCrypto.argon2;
+nodeCrypto.argon2 = ((...args: Parameters<typeof realArgon2>) => {
+  derivations += 1;
+  if (holding) held.push(() => realArgon2(...args));
+  else realArgon2(...args);
+}) as typeof realArgon2;
+syncBuiltinESMExports();
+const fillers: Promise<unknown>[] = [];
 
 const testRoutes: FastifyPluginAsync = async (scope) => {
   // The rate limiter on test-only routes (auth stop 4): the real routes attach it in stop 5.
@@ -62,6 +80,22 @@ const testRoutes: FastifyPluginAsync = async (scope) => {
     handler: async (request) => ({ userId: request.identity?.userId }),
   });
   scope.post("/test/public", { config: { policy: "public" } }, async () => ({ reached: true }));
+  scope.get("/test/derivations", { config: { policy: "public" } }, async () => ({ derivations }));
+  // Fills the password gate with derivations that wait: two running and 32 queued (the constants of packages/core).
+  scope.post("/test/gate/fill", { config: { policy: "public" } }, async () => {
+    holding = true;
+    for (let filled = 0; filled < 34; filled += 1) {
+      fillers.push(checkPassword("filler-for-the-gate", null).catch(() => undefined));
+    }
+    return { filled: fillers.length };
+  });
+  scope.post("/test/gate/release", { config: { policy: "public" } }, async () => {
+    holding = false;
+    for (const run of held.splice(0)) run();
+    // The derivations start again and finish; nothing new is held. Waiting for every filler is what empties the gate's queue.
+    await Promise.all(fillers.splice(0));
+    return { released: true };
+  });
   scope.get("/test/routes", { config: { policy: "public" } }, async () => routeTable(root));
   // Whatever the real logger does with these names, the test reads it from this process's standard output.
   scope.post<{ Body: Record<string, string> }>(
@@ -84,6 +118,8 @@ const root: FastifyInstance = buildApp({
   plugins: [testRoutes],
 });
 
+// As main.ts does before it listens, so the first unknown-account login costs what the others cost.
+await warmUpPasswords();
 await root.listen({ host: "127.0.0.1", port: 0 });
 const address = root.server.address();
 if (address === null || typeof address === "string") throw new Error("no port");

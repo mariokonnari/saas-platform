@@ -4,3 +4,6 @@
 scope.sessions.create({ userId });
 // expect: no-restricted-syntax auth:sensitive-callers worker-mark-verified
 scope.users.markEmailVerified({ userId });
+// authTokens.issue is banned here too: only verification-token.ts may use it (note N221).
+// expect: no-restricted-syntax auth:sensitive-callers worker-issue
+scope.authTokens.issue({ userId });

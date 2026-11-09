@@ -224,31 +224,57 @@ Sign-up, verification and login (source: [docs/diagrams/0013-auth-flows-sequence
 
 ```mermaid
 sequenceDiagram
-    %% ADR 0013: sign-up, verification (the password is set at the link click, D1-B) and login. Designed 2026-11-06.
+    %% ADR 0013: sign-up, verification (the password is set at the link click, D1-B), login and logout, AS BUILT in stop 5a (2026-11-09).
     %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
     autonumber
     actor B as Browser (SPA)
     participant API
     participant DB as PostgreSQL
     participant W as Worker
-    participant M as Mailpit
+    participant M as Mail transport
 
-    B->>API: POST /auth/sign-up {name, email} (Origin checks, rate limit)
+    B->>API: POST /auth/sign-up {name, email} (CSRF layer 1, then the limits per address and per email)
     API->>DB: one transaction: ensureByEmail, enqueue email.send {userId, template}
-    Note over API,DB: template = verify-email (new or unverified) or account-exists (verified).<br/>The response is the same 202 for every case.
+    Note over API,DB: template = verify-email (new or unverified) or account-exists (verified). The response is the same 202 for every case.
     API-->>B: 202 check_email
-    W->>DB: take the job, for verify-email delete the live token, store SHA-256 of a new one
-    W->>M: email with /verify with the token in the fragment (the fragment is never sent to any server)
-    B->>B: user clicks the link, the SPA reads the fragment, then scrubs the URL (replaceState)
-    B->>API: POST /auth/verify {token, password}
-    API->>DB: one transaction: consume token (UPDATE ... WHERE consumed_at IS NULL AND expires_at > now()), refuse if a credential exists, store argon2id hash, set email_verified_at
-    API-->>B: 200 (no session is created)
-    B->>API: POST /auth/login {email, password} (rate limit first)
-    API->>DB: find user and credential
-    API->>API: verify against the stored hash, or against the dummy hash when there is none (exactly one verification on every path)
-    API->>DB: delete the presented session if any, insert a NEW session (hash, csrf token, expiries)
-    API-->>B: 200 {user, csrfToken}, Set-Cookie __Host-sid (HttpOnly, Secure, SameSite=Lax)
-    B->>API: any later write: Origin or Sec-Fetch-Site check, cookie, X-CSRF-Token
+    W->>DB: one transaction: read the user and, for verify-email, replace the live token with the SHA-256 of a new one (24 h)
+    W->>M: email with /verify and the token in the URL fragment, sent after the transaction has closed
+    Note over W,M: A retry of the job makes a new token, so the link of the earlier attempt stops working. account-exists holds no token.
+    B->>B: the user clicks the link, the SPA reads the fragment, then scrubs the URL (replaceState)
+    B->>API: POST /auth/verify {token, password} (CSRF layer 1, then the limit per address)
+    alt the password fails a rule that needs no account
+        API-->>B: 400 with its code (password_too_short, password_too_long, password_too_common, password_invalid_characters), nothing consumed
+    else the token is malformed
+        API-->>B: 400 invalid_or_expired_token, with no database read
+    else the password passes
+        API->>API: hash the password outside any transaction (a full gate is a 503 and consumes nothing)
+        API->>DB: one transaction: read the token's user, lock the users row, consume the token (UPDATE ... WHERE live), read the user
+        alt no token was consumed
+            API-->>B: the one 400 invalid_or_expired_token
+        else the password equals the address or its local part
+            DB-->>API: rollback, so the token stays usable
+            API-->>B: 400 password_rejected (generic)
+        else a credential already exists
+            API-->>B: the one 400 invalid_or_expired_token
+        else
+            API->>DB: mark the address verified, store the hash, commit
+            API-->>B: 200 verified, and no session is created
+        end
+    end
+    B->>API: POST /auth/login {email, password} (CSRF layer 1, then the limits per address and per account, before any hash)
+    API->>DB: find the user and the credential
+    API->>API: exactly one verification, against the stored hash or the dummy hash (a full gate is a 503)
+    alt unknown address, no credential, or a wrong password
+        API-->>B: the one 401 invalid_credentials, with no cookie
+    else the password is right
+        API->>API: if the stored cost is old, make a new hash (a failure here does not fail the login)
+        API->>DB: one transaction: store the new hash if any, delete the presented session, insert a NEW session
+        API-->>B: 200 user and csrfToken, Set-Cookie __Host-sid (HttpOnly, Secure, SameSite=Lax)
+    end
+    B->>API: POST /auth/logout (cookie and X-CSRF-Token, both proven by the guards)
+    API->>DB: delete the session
+    API-->>B: 204 and a cleared cookie
+    Note over B,API: A repeat with the dead cookie gets the guard's 401, which clears the cookie too. The state is the same and only the status differs.
 ```
 
 Forgot password and reset (source: [docs/diagrams/0013-reset-sequence.mmd](../diagrams/0013-reset-sequence.mmd)):
@@ -649,3 +675,53 @@ sequenceDiagram
 
 - **The original text above is unchanged, except** the label of the embedded ER diagram (CLAUDE.md rule 10).
 - **Caused by:** stop 4 of the auth step (notes N218 and N219 in the brief).
+
+### 2026-11-09: stop 5a built sign-up, verification, login and logout; what the build settled
+
+- **The worker may call `authTokens.issue` from one file (decided by the owner).** This changes the stop 3a amendment above, which allows the five sensitive functions only in `apps/api/src/auth`; that rule contradicted D1 and ADR 0005, under which the handler makes the token. The API cannot do it instead, because the raw token would then travel in a job payload. The exception is exactly `apps/worker/src/verification-token.ts` and exactly `authTokens.issue`, held by the lint rule and by the scan in `tools/`. The other four functions stay banned there, and `issue` stays banned in every other worker file. **Strongest argument against:** it weakens a guard, and the worker is a second place that can issue a token.
+- **"Idempotent" for logout means the state, not the status (decided by the owner).** The flow table's `204, cookie cleared, idempotent` cannot hold on a `session` route: the guard answers a dead cookie with its 401 before any handler runs. A repeated logout therefore gets that 401, which also clears the cookie. Two concurrent logouts give one 204 and either a 204 or the 401, depending on which side of the first delete the second guard read falls. **Strongest argument against:** the SPA must treat a 401 on logout as done (stop 7).
+- **A weak password at verify (the flow table had no row; decided by the owner).** The policy runs first, in the API's usual error shape, with a code for each rule that does not depend on the account: `password_too_short`, `password_too_long`, `password_too_common`, `password_invalid_characters`. The rule that does (the password equals the address or its local part) can run only after the token says whose address it is, so it runs after consume, rolls back and answers the generic `password_rejected`. The token stays usable in both cases. A bad token with a weak password gets the password's code, so the order of the checks is visible; it reveals nothing about any account or token.
+- **Verify has a rate limit, which D4 does not list (decided by the owner):** `verify-address`, 30 per address per 15 minutes, as login per address, because each attempt costs one hash.
+- **No hash runs inside a transaction.** Verify hashes before its transaction and login before its second one, so a connection never waits on the gate. The landing row's "in the same transaction" holds for the WRITE of an upgraded hash, which is in the transaction that creates the session. **Cost:** a well-formed but unknown token costs one hash, bounded by the limit above and by the gate.
+- **A failed rehash does not fail the login.** The person has proved the password, so a busy gate or a password the current policy would refuse leaves the old hash, and the next login tries again.
+- **D1 rule 5, as built.** A verification token is refused when a credential exists, and the attempt uses up the token. "Consuming a token deletes the user's other live tokens" needs no statement: the partial unique index allows one live token per user and purpose. A concurrent verification waits on the user's row and then sees the first one's credential (the next amendment).
+- **Refused at the door, not in the database.** A name or an address holding a control character is a 400, because PostgreSQL text cannot hold a NUL and it would otherwise be a 500.
+- **Περίληψη:** ο worker επιτρέπεται να καλεί το `authTokens.issue` από ένα μόνο αρχείο· το logout με νεκρό session απαντά 401 και καθαρίζει το cookie· ο αδύναμος κωδικός παίρνει δικό του κωδικό σφάλματος πριν ελεγχθεί το token, ενώ ο κανόνας «ίδιος με το email» τρέχει μετά την κατανάλωση και κάνει rollback, ώστε το token να μένει έγκυρο· το verify έχει όριο 30 ανά διεύθυνση ανά 15 λεπτά· κανένα hash δεν τρέχει μέσα σε transaction.
+- **Diagram:** the sequence diagram above ("Sign-up, verification and login") now shows the flows as built, and `docs/diagrams/0013-auth-flows-sequence.mmd` is its source.
+- **The original text above is unchanged, except** that embedded diagram (CLAUDE.md rule 10).
+- **Caused by:** stop 5a of the auth step (notes N221 to N223 in the brief).
+
+### 2026-11-09: one lock order for the auth layer, and what a failed query may say
+
+- **The rule (decided by the owner): the `users` row first, then `auth_tokens`, `user_credentials` and `sessions` rows, in that order.** Every path of stops 5a and 5b follows it. Stop 5a as first built broke it: verification locked the token and then the user, and `authTokens.issue` the opposite. A forced interleaving ended in `40P01` five times of five, and the real route racing a resend deadlocked in 6 to 11 of 60 rounds, some of them a 500 to the person.
+- **The fix.** `authTokens.consume` reads the token's user with no lock, locks that user's row as `issue` does, and then runs the same `UPDATE ... WHERE live`, which still decides who wins. An unknown or dead token stops before any lock. **Strongest argument against:** it changes a function already proven under concurrency and adds one read and one lock to every consume.
+- **No retry on `40P01`, on purpose.** A deadlock must stay visible, so a future path that breaks the order fails loudly. The forced interleaving is a permanent test in the protected manifest.
+- **`consume` now needs the runtime role's `UPDATE` on `users`,** for its row lock, as `issue` does. If that grant is narrowed both fail with `42501` and change nothing; an unknown token is still "nothing". The narrowed-grant test covers both.
+- **What a failed query may say.** Drizzle writes the statement and its parameters into the message of the error it wraps, so an unguarded failure in `users.*` could carry an address into a log line. Those four functions now use the wrapper of the auth repositories. A test runs every function of the real scopes on a connection whose statements fail and accepts only an error holding the operation and the SQLSTATE; it enumerates the scope objects at run time, so a new function with no entry fails. **Strongest argument against:** it protects only what is wrapped, which is why a landing row asks for a second layer in the error logging at the hardening step.
+- **Stated limit (decided by the owner).** `verifyMembership`, `jobs.enqueue` and the organization-scoped repositories are not wrapped yet, so a database failure in them can write a tenant's project name or ids to a log line. They are on a frozen list that may only shrink, and a landing row names the step that must empty each entry.
+- **Περίληψη:** ένας μόνο τρόπος κλειδώματος σε όλο το auth: πρώτα η γραμμή του χρήστη, μετά tokens, credentials και sessions· έτσι δεν γίνεται deadlock ανάμεσα σε verify και resend, και δεν υπάρχει retry ώστε ένα λάθος να φαίνεται αμέσως· το `consume` χρειάζεται πλέον το UPDATE grant στο `users`· τα σφάλματα βάσης των `users.*` δεν γράφουν πια τιμές στα logs, και μια παγωμένη λίστα κρατά όσα απομένουν.
+- **Diagram:** the lock order (source: [docs/diagrams/0013-lock-order.mmd](../diagrams/0013-lock-order.mmd)). The sequence diagram of the flows above shows the new order too.
+
+```mermaid
+sequenceDiagram
+    %% ADR 0013, stop 5a: the one lock order of the auth layer, and why the race of a verification and a resend cannot deadlock (2026-11-09).
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    autonumber
+    participant V as Verify (consume)
+    participant DB as PostgreSQL
+    participant I as Resend (issue)
+
+    Note over V,I: The rule for every path: the users row first, then auth_tokens, user_credentials and sessions rows
+    V->>DB: read the token's user, with no lock (an unknown token stops here)
+    V->>DB: lock the users row (FOR NO KEY UPDATE)
+    I->>DB: lock the users row
+    Note over I,DB: The issuer waits here and holds nothing, so no cycle can form
+    V->>DB: UPDATE the token WHERE it is live (this statement decides who wins)
+    V->>DB: mark verified, store the credential, commit
+    DB-->>I: the lock is granted
+    I->>DB: delete the live token (none is left), insert the new one, commit
+    Note over V,I: Before this rule verify took the token and then the user, the issuer the opposite, and PostgreSQL ended one with 40P01. There is no retry, so a path that breaks the order fails loudly.
+```
+
+- **The original text above is unchanged, except** the embedded flows diagram (CLAUDE.md rule 10).
+- **Caused by:** the owner's conditions on stop 5a (note N224 in the brief).

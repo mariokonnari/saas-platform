@@ -122,6 +122,10 @@ describe("a route's declaration", () => {
       "GET /health []",
       "HEAD /auth/me []",
       "HEAD /health []",
+      "POST /auth/login [login-address,login-account]",
+      "POST /auth/logout []",
+      "POST /auth/sign-up [sign-up-address,sign-up-account]",
+      "POST /auth/verify [verify-address]",
       "POST /limited [login-address,login-account]",
     ]);
   });

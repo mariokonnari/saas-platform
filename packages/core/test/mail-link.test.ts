@@ -76,3 +76,46 @@ describe("mail: buildLink", () => {
     }
   });
 });
+
+describe("mail: buildLink with a fragment (ADR 0013 D1 rule 1)", () => {
+  const settings = { production: true, fragment: { token: "abc_DEF-123" } };
+
+  it("puts the value in the fragment and nothing in the query", () => {
+    const url = new URL(buildLink("https://app.example.test", "/verify", {}, settings));
+    expect(url.hash).toBe("#token=abc_DEF-123");
+    expect(url.search).toBe("");
+    expect(url.pathname).toBe("/verify");
+    expect(url.origin).toBe("https://app.example.test");
+  });
+
+  it("encodes the fragment's value, so it cannot add a key or leave the fragment", () => {
+    const link = buildLink(
+      "https://app.example.test",
+      "/verify",
+      {},
+      {
+        production: true,
+        fragment: { token: "a b&c=d#e" },
+      },
+    );
+    expect(link).toBe("https://app.example.test/verify#token=a+b%26c%3Dd%23e");
+    expect(new URLSearchParams(new URL(link).hash.slice(1)).get("token")).toBe("a b&c=d#e");
+  });
+
+  it("keeps a query beside it", () => {
+    const link = buildLink("https://app.example.test", "/x", { a: "1" }, settings);
+    expect(link).toBe("https://app.example.test/x?a=1#token=abc_DEF-123");
+  });
+
+  it("no fragment makes no # at all (control)", () => {
+    expect(buildLink("https://app.example.test", "/x", {}, { production: true })).toBe(
+      "https://app.example.test/x",
+    );
+  });
+
+  it("the rules of the base still hold with a fragment", () => {
+    expect(() => buildLink("http://app.example.test", "/x", {}, settings)).toThrow(LinkError);
+    expect(() => buildLink("https://a.test/#x", "/x", {}, settings)).toThrow(LinkError);
+    expect(() => buildLink("https://a.test", "//evil.test", {}, settings)).toThrow(LinkError);
+  });
+});

@@ -65,6 +65,36 @@
       "workspace": "packages/db",
       "files": ["test/api-session.test.ts"],
       "minTests": 26
+    },
+    {
+      "name": "the verification route: single use, every invalid token one answer, the password rules and the rollback (ADR 0013 D1, note N221)",
+      "workspace": "packages/db",
+      "files": ["test/api-auth-verify.test.ts"],
+      "minTests": 30
+    },
+    {
+      "name": "login and logout: one 401 and one derivation on every path, fixation, the rehash, the 503 and the limits (ADR 0013, note N221)",
+      "workspace": "packages/db",
+      "files": ["test/api-auth-login.test.ts"],
+      "minTests": 36
+    },
+    {
+      "name": "the whole sign-up path with the real worker: no token or address in a payload, a row or a log line (ADR 0005, ADR 0013, note N221)",
+      "workspace": "packages/db",
+      "files": ["test/api-auth-flow.test.ts"],
+      "minTests": 19
+    },
+    {
+      "name": "the lock order of the auth layer: no deadlock in either order, and one winner for one token (ADR 0013, note N224)",
+      "workspace": "packages/db",
+      "files": ["test/api-auth-races.test.ts"],
+      "minTests": 5
+    },
+    {
+      "name": "no data function lets a value out in an error, and the pending list only shrinks (note N224)",
+      "workspace": "packages/db",
+      "files": ["test/query-functions-guarded.test.ts"],
+      "minTests": 32
     }
   ]
 }

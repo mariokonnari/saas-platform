@@ -1,26 +1,52 @@
 sequenceDiagram
-    %% ADR 0013: sign-up, verification (the password is set at the link click, D1-B) and login. Designed 2026-11-06.
+    %% ADR 0013: sign-up, verification (the password is set at the link click, D1-B), login and logout, AS BUILT in stop 5a (2026-11-09).
     %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
     autonumber
     actor B as Browser (SPA)
     participant API
     participant DB as PostgreSQL
     participant W as Worker
-    participant M as Mailpit
+    participant M as Mail transport
 
-    B->>API: POST /auth/sign-up {name, email} (Origin checks, rate limit)
+    B->>API: POST /auth/sign-up {name, email} (CSRF layer 1, then the limits per address and per email)
     API->>DB: one transaction: ensureByEmail, enqueue email.send {userId, template}
-    Note over API,DB: template = verify-email (new or unverified) or account-exists (verified).<br/>The response is the same 202 for every case.
+    Note over API,DB: template = verify-email (new or unverified) or account-exists (verified). The response is the same 202 for every case.
     API-->>B: 202 check_email
-    W->>DB: take the job, for verify-email delete the live token, store SHA-256 of a new one
-    W->>M: email with /verify with the token in the fragment (the fragment is never sent to any server)
-    B->>B: user clicks the link, the SPA reads the fragment, then scrubs the URL (replaceState)
-    B->>API: POST /auth/verify {token, password}
-    API->>DB: one transaction: consume token (UPDATE ... WHERE consumed_at IS NULL AND expires_at > now()), refuse if a credential exists, store argon2id hash, set email_verified_at
-    API-->>B: 200 (no session is created)
-    B->>API: POST /auth/login {email, password} (rate limit first)
-    API->>DB: find user and credential
-    API->>API: verify against the stored hash, or against the dummy hash when there is none (exactly one verification on every path)
-    API->>DB: delete the presented session if any, insert a NEW session (hash, csrf token, expiries)
-    API-->>B: 200 {user, csrfToken}, Set-Cookie __Host-sid (HttpOnly, Secure, SameSite=Lax)
-    B->>API: any later write: Origin or Sec-Fetch-Site check, cookie, X-CSRF-Token
+    W->>DB: one transaction: read the user and, for verify-email, replace the live token with the SHA-256 of a new one (24 h)
+    W->>M: email with /verify and the token in the URL fragment, sent after the transaction has closed
+    Note over W,M: A retry of the job makes a new token, so the link of the earlier attempt stops working. account-exists holds no token.
+    B->>B: the user clicks the link, the SPA reads the fragment, then scrubs the URL (replaceState)
+    B->>API: POST /auth/verify {token, password} (CSRF layer 1, then the limit per address)
+    alt the password fails a rule that needs no account
+        API-->>B: 400 with its code (password_too_short, password_too_long, password_too_common, password_invalid_characters), nothing consumed
+    else the token is malformed
+        API-->>B: 400 invalid_or_expired_token, with no database read
+    else the password passes
+        API->>API: hash the password outside any transaction (a full gate is a 503 and consumes nothing)
+        API->>DB: one transaction: read the token's user, lock the users row, consume the token (UPDATE ... WHERE live), read the user
+        alt no token was consumed
+            API-->>B: the one 400 invalid_or_expired_token
+        else the password equals the address or its local part
+            DB-->>API: rollback, so the token stays usable
+            API-->>B: 400 password_rejected (generic)
+        else a credential already exists
+            API-->>B: the one 400 invalid_or_expired_token
+        else
+            API->>DB: mark the address verified, store the hash, commit
+            API-->>B: 200 verified, and no session is created
+        end
+    end
+    B->>API: POST /auth/login {email, password} (CSRF layer 1, then the limits per address and per account, before any hash)
+    API->>DB: find the user and the credential
+    API->>API: exactly one verification, against the stored hash or the dummy hash (a full gate is a 503)
+    alt unknown address, no credential, or a wrong password
+        API-->>B: the one 401 invalid_credentials, with no cookie
+    else the password is right
+        API->>API: if the stored cost is old, make a new hash (a failure here does not fail the login)
+        API->>DB: one transaction: store the new hash if any, delete the presented session, insert a NEW session
+        API-->>B: 200 user and csrfToken, Set-Cookie __Host-sid (HttpOnly, Secure, SameSite=Lax)
+    end
+    B->>API: POST /auth/logout (cookie and X-CSRF-Token, both proven by the guards)
+    API->>DB: delete the session
+    API-->>B: 204 and a cleared cookie
+    Note over B,API: A repeat with the dead cookie gets the guard's 401, which clears the cookie too. The state is the same and only the status differs.

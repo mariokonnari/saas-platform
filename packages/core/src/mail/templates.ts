@@ -28,3 +28,39 @@ export function testEmail({ name, link }: TestEmailInput): RenderedEmail {
       <p><a href="${appLink}">Open the app</a></p>`.toString(),
   };
 }
+
+export interface VerifyEmailInput {
+  name: string;
+  /** The verification link, made by the caller with `buildLink`: the token is in its fragment. */
+  link: string;
+}
+
+/** The link opens a page where the person chooses a password; opening it changes nothing (ADR 0013 D1 rules 1 and 3). */
+export function verifyEmail({ name, link }: VerifyEmailInput): RenderedEmail {
+  return {
+    subject: "Confirm your email address",
+    text: `Hello ${name},\n\nConfirm your email address and choose a password: ${link}\n\nThe link works for 24 hours. If this was not you, ignore this email.\n`,
+    html: html`<p>Hello ${name},</p>
+      <p><a href="${link}">Confirm your email address and choose a password</a></p>
+      <p>The link works for 24 hours. If this was not you, ignore this email.</p>`.toString(),
+  };
+}
+
+export interface AccountExistsInput {
+  name: string;
+  loginLink: string;
+  resetLink: string;
+}
+
+/** A sign-up for an address that already has a verified account: two plain links and NO token (ADR 0013). */
+export function accountExists({ name, loginLink, resetLink }: AccountExistsInput): RenderedEmail {
+  return {
+    subject: "You already have an account",
+    text: `Hello ${name},\n\nSomeone tried to sign up with this address, and you already have an account.\nLog in: ${loginLink}\nForgot your password? ${resetLink}\n\nIf this was not you, ignore this email.\n`,
+    html: html`<p>Hello ${name},</p>
+      <p>Someone tried to sign up with this address, and you already have an account.</p>
+      <p><a href="${loginLink}">Log in</a></p>
+      <p><a href="${resetLink}">Forgot your password?</a></p>
+      <p>If this was not you, ignore this email.</p>`.toString(),
+  };
+}

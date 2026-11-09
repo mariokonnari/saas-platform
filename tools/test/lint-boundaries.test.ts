@@ -257,6 +257,9 @@ describe("ADR 0007 and ADR 0008: lint fixtures that must fail", () => {
         "deep-object",
         "worker",
         "worker-mark-verified",
+        "worker-issue",
+        "token-file-session",
+        "token-file-consume",
       ],
       "server:no-console": [
         "log",

@@ -1,7 +1,13 @@
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { scanAuthCallers, sensitiveCalls } from "../src/policy/auth-callers.js";
+import {
+  AUTH_CALLER_EXCEPTIONS,
+  isAuthCallerException,
+  scanAuthCallers,
+  sensitiveCalls,
+} from "../src/policy/auth-callers.js";
 
 // Auth stop 3, item 5 (notes N195 and N206): only apps/api/src/auth may use the five sensitive data functions. This scan is the
 // second guard behind the lint tag `auth:sensitive-callers` (proved on fixtures in lint-boundaries.test.ts). Every shape has a
@@ -65,6 +71,38 @@ describe("the real tree", () => {
     // Stop 5 adds the flows; each caller is then a visible edit of this list.
     expect(
       scanAuthCallers(repoRoot).inside.map((c) => `${path.basename(c.file)}: ${c.call}`),
-    ).toEqual(["session.ts: sessions.create"]);
+    ).toEqual([
+      "routes.ts: credentials.set",
+      "routes.ts: credentials.set",
+      "routes.ts: authTokens.consume",
+      "routes.ts: users.markEmailVerified",
+      "session.ts: sessions.create",
+    ]);
+  });
+});
+
+describe("the one exception (the owner's decision, note N221)", () => {
+  const FILE = "apps/worker/src/verification-token.ts";
+
+  it("is exactly one file and one function", () => {
+    expect(AUTH_CALLER_EXCEPTIONS).toEqual([{ file: FILE, call: "authTokens.issue" }]);
+  });
+
+  it("the real file makes that call once, and it is the only call of the five in the worker", () => {
+    const source = readFileSync(path.join(repoRoot, FILE), "utf8");
+    expect(sensitiveCalls(FILE, source).map((c) => c.call)).toEqual(["authTokens.issue"]);
+  });
+
+  it.each([
+    ["the same file, another function", FILE, "credentials.set"],
+    ["the same file, the other token function", FILE, "authTokens.consume"],
+    ["another worker file, the same function", "apps/worker/src/handlers.ts", "authTokens.issue"],
+    ["another app, the same function", "apps/ops/src/main.ts", "authTokens.issue"],
+  ])("%s is not excepted", (_name, file, call) => {
+    expect(isAuthCallerException({ file, call })).toBe(false);
+  });
+
+  it("the file and the function together are excepted (control)", () => {
+    expect(isAuthCallerException({ file: FILE, call: "authTokens.issue" })).toBe(true);
   });
 });

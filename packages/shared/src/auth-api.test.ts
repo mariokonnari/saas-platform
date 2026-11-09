@@ -4,6 +4,15 @@ import {
   authMeResponseSchema,
   CSRF_HEADER,
   CSRF_REJECTED_CODE,
+  INVALID_CREDENTIALS_CODE,
+  INVALID_TOKEN_CODE,
+  loginBodySchema,
+  PASSWORD_REJECTED_CODES,
+  signUpBodySchema,
+  signUpResponseSchema,
+  USER_NAME_MAX_LENGTH,
+  verifyBodySchema,
+  verifyResponseSchema,
 } from "./auth-api.js";
 
 const valid = () => ({
@@ -59,5 +68,75 @@ describe("GET /auth/me: the schemas", () => {
   it("names the header and the error code once", () => {
     expect(CSRF_HEADER).toBe("x-csrf-token");
     expect(CSRF_REJECTED_CODE).toBe("csrf_rejected");
+  });
+});
+
+describe("the bodies of the auth routes", () => {
+  const signUp = { name: "A person", email: "a@example.test" };
+
+  it("sign-up accepts a name and an email, trimmed", () => {
+    expect(signUpBodySchema.parse({ name: " A person ", email: " a@example.test " })).toEqual(
+      signUp,
+    );
+  });
+
+  it.each([
+    ["a password (ADR 0013 D1)", { ...signUp, password: "x" }],
+    ["any other field", { ...signUp, admin: true }],
+    ["a blank name", { ...signUp, name: "  " }],
+    ["a name that is too long", { ...signUp, name: "x".repeat(USER_NAME_MAX_LENGTH + 1) }],
+    ["a line break in the name", { ...signUp, name: "A\nperson" }],
+    ["a NUL in the address", { ...signUp, email: "a\u0000@example.test" }],
+    ["an address that is too long", { ...signUp, email: `${"x".repeat(255)}@e.test` }],
+    ["no address", { name: "A person" }],
+  ])("sign-up refuses %s", (_name, body) => {
+    expect(signUpBodySchema.safeParse(body).success).toBe(false);
+  });
+
+  it("verify takes any token and a string password, so a bad token is not a shape error", () => {
+    for (const token of ["abc", 5, null, ["x"], undefined]) {
+      expect(verifyBodySchema.safeParse({ token, password: "x" }).success).toBe(true);
+    }
+    expect(verifyBodySchema.safeParse({ password: "x" }).success).toBe(true);
+  });
+
+  it.each([
+    ["a password that is not a string", { token: "x", password: 5 }],
+    ["no password", { token: "x" }],
+    ["another field", { token: "x", password: "x", email: "a@example.test" }],
+  ])("verify refuses %s", (_name, body) => {
+    expect(verifyBodySchema.safeParse(body).success).toBe(false);
+  });
+
+  it("login accepts an address it could never have stored: it is an unknown account, not a shape error", () => {
+    expect(loginBodySchema.safeParse({ email: "not an address", password: "x" }).success).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    ["no password", { email: "a@example.test" }],
+    ["no address", { password: "x" }],
+    ["an empty address", { email: "", password: "x" }],
+    ["a control character", { email: "a\u0007@example.test", password: "x" }],
+    ["another field", { email: "a@example.test", password: "x", remember: true }],
+  ])("login refuses %s", (_name, body) => {
+    expect(loginBodySchema.safeParse(body).success).toBe(false);
+  });
+
+  it("the responses and the codes are the ones the ADR and the note name", () => {
+    expect(signUpResponseSchema.parse({ status: "check_email" })).toEqual({
+      status: "check_email",
+    });
+    expect(verifyResponseSchema.parse({ status: "verified" })).toEqual({ status: "verified" });
+    expect(INVALID_TOKEN_CODE).toBe("invalid_or_expired_token");
+    expect(INVALID_CREDENTIALS_CODE).toBe("invalid_credentials");
+    expect([...PASSWORD_REJECTED_CODES].sort()).toEqual([
+      "password_invalid_characters",
+      "password_rejected",
+      "password_too_common",
+      "password_too_long",
+      "password_too_short",
+    ]);
   });
 });

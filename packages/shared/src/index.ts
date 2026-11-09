@@ -13,9 +13,19 @@ export { healthResponseSchema, type HealthResponse } from "./health.js";
 export {
   CSRF_HEADER,
   CSRF_REJECTED_CODE,
+  INVALID_CREDENTIALS_CODE,
+  INVALID_TOKEN_CODE,
+  PASSWORD_REJECTED_CODES,
+  USER_NAME_MAX_LENGTH,
   authMeQuerySchema,
   authMeResponseSchema,
+  loginBodySchema,
+  signUpBodySchema,
+  signUpResponseSchema,
+  verifyBodySchema,
+  verifyResponseSchema,
   type AuthMeResponse,
+  type PasswordRejectedCode,
 } from "./auth-api.js";
 export {
   AUTH_TOKEN_PURPOSES,
@@ -50,6 +60,8 @@ export {
   type TenantQueuesOf,
 } from "./jobs.js";
 export {
+  EMAIL_VERIFICATION_TTL_SECONDS,
+  PASSWORD_BUSY_RETRY_SECONDS,
   PASSWORD_MAX_CODE_POINTS,
   RATE_LIMIT_BUCKETS,
   RATE_LIMIT_FAILURE_RETRY_SECONDS,

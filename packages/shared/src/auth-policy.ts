@@ -161,6 +161,8 @@ export const RATE_LIMIT_BUCKETS = {
   "login-account": { key: "account", max: 10, windowSeconds: MINUTES_15 },
   "sign-up-address": { key: "address", max: 10, windowSeconds: HOUR },
   "sign-up-account": { key: "account", max: 3, windowSeconds: HOUR },
+  // Not in D4. The body has no email, so it counts per address only, and each attempt costs one password hash, like a login (note N221).
+  "verify-address": { key: "address", max: 30, windowSeconds: MINUTES_15 },
   "forgot-address": { key: "address", max: 10, windowSeconds: HOUR },
   "forgot-account": { key: "account", max: 3, windowSeconds: HOUR },
   "resend-address": { key: "address", max: 10, windowSeconds: HOUR },
@@ -176,6 +178,12 @@ export const RATE_LIMIT_RETENTION_SECONDS = Math.max(
 
 /** What `Retry-After` says when the limiter itself cannot answer. */
 export const RATE_LIMIT_FAILURE_RETRY_SECONDS = 30;
+
+/** What `Retry-After` says when every password-hashing slot is busy (a full gate, ADR 0013 stop 2). */
+export const PASSWORD_BUSY_RETRY_SECONDS = 5;
+
+/** How long a verification link stays valid (ADR 0013 D1 rule 4). */
+export const EMAIL_VERIFICATION_TTL_SECONDS = 24 * 60 * 60;
 
 /** The value in .env.example. Production refuses it. */
 export const RATE_LIMIT_KEY_SECRET_DEV_VALUE = "dev-only-not-a-secret-rate-limit-key-0123456789";

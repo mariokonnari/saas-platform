@@ -251,6 +251,14 @@ const AUTH_ONLY_CALLERS = {
   selectors: SENSITIVE_FUNCTIONS.flatMap(([outer, inner]) => memberPairSelectors(outer, inner)),
 };
 
+/** The same rule for the ONE worker file that may call `authTokens.issue` (the owner's decision, note N221): the other four stay banned. */
+const AUTH_ONLY_CALLERS_EXCEPT_ISSUE = {
+  ...AUTH_ONLY_CALLERS,
+  selectors: SENSITIVE_FUNCTIONS.filter(
+    ([outer, inner]) => !(outer === "authTokens" && inner === "issue"),
+  ).flatMap(([outer, inner]) => memberPairSelectors(outer, inner)),
+};
+
 /** @type {Boundary} */
 const RAW_SQL = {
   tag: "boundary:raw-sql",
@@ -426,6 +434,12 @@ const PROFILES = [
     scopes: ["apps/worker"],
     boundaries: [...SERVICE_BOUNDARIES, AUTH_ONLY_CALLERS],
   },
+  // One exact file, not a folder (note N221): the worker's verification token. It must come after apps-services, because a later block wins.
+  {
+    name: "apps-worker-verification-token",
+    files: ["apps/worker/src/verification-token.ts"],
+    boundaries: [...SERVICE_BOUNDARIES, AUTH_ONLY_CALLERS_EXCEPT_ISSUE],
+  },
   // apps/api: no child logger anywhere (note N188). Its source, but not its tests, may not use the five sensitive data
   // functions outside the auth module; the auth module has its own profile, which lifts only that one boundary.
   { name: "apps-api", scopes: ["apps/api"], boundaries: [...SERVICE_BOUNDARIES, NO_CHILD_LOGGER] },
@@ -469,20 +483,26 @@ const PROFILES = [
 ];
 const SCOPES = PROFILES.flatMap((profile) => profile.scopes ?? []);
 
-const boundaryBlocks = PROFILES.flatMap(({ name, scopes, boundaries }) => [
+const boundaryBlocks = PROFILES.flatMap(({ name, scopes, files, boundaries }) => [
   {
     name: `boundaries/${name}`,
-    files: scopes ? scopes.map((scope) => `${scope}/**`) : CODE_FILES,
+    files: files ?? (scopes ? scopes.map((scope) => `${scope}/**`) : CODE_FILES),
     rules: boundaryRules(boundaries, { tests: false }),
   },
-  {
-    name: `boundaries/${name}/tests`,
-    files: scopes
-      ? scopes.flatMap((scope) => TEST_FILES.map((glob) => glob.replace(/^\*\*\//, `${scope}/**/`)))
-      : TEST_FILES,
-    ignores: scopes ? [] : SCOPES.map((other) => `${other}/**`),
-    rules: boundaryRules(boundaries, { tests: true }),
-  },
+  ...(files
+    ? []
+    : [
+        {
+          name: `boundaries/${name}/tests`,
+          files: scopes
+            ? scopes.flatMap((scope) =>
+                TEST_FILES.map((glob) => glob.replace(/^\*\*\//, `${scope}/**/`)),
+              )
+            : TEST_FILES,
+          ignores: scopes ? [] : SCOPES.map((other) => `${other}/**`),
+          rules: boundaryRules(boundaries, { tests: true }),
+        },
+      ]),
 ]);
 
 // ---------------------------------------------------------------------------------------------

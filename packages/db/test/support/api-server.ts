@@ -30,7 +30,7 @@ const TSCONFIG = path.join(repoRoot, "apps", "api", "tsconfig.json");
 
 export const API_ORIGIN = "http://app.example.test";
 export const COOKIE_NAME = "__Host-sid";
-/** The connections of the child's pool, charged to the test file's budget. */
+/** The connections of the child's pool. Its budget adds one for the job sender, which opens on the first enqueue. */
 export const API_POOL = 4;
 
 const CREDENTIAL_VARIABLES = [
@@ -75,7 +75,7 @@ export async function startApiServer(
   const problems = buildProblems(TSCONFIG);
   if (problems.length > 0) throw new Error(`apps/api is out of date: ${problems.join("; ")}`);
 
-  const give = clones.reserve(API_POOL, "the API child process");
+  const give = clones.reserve(API_POOL + 1, "the API child process and its job sender");
   const rateLimitKey = randomBytes(32).toString("base64url");
   const env: Record<string, string | undefined> = { ...process.env, NO_COLOR: "1" };
   for (const name of CREDENTIAL_VARIABLES) delete env[name];

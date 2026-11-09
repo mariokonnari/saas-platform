@@ -29,6 +29,15 @@ export const SENSITIVE_FUNCTIONS: readonly (readonly [group: string, fn: string]
 /** The folder whose files may use them. */
 export const AUTH_MODULE_DIR = "apps/api/src/auth/";
 
+/** The one exception outside that folder (the owner's decision, note N221): an exact file and an exact function. */
+export const AUTH_CALLER_EXCEPTIONS: readonly { file: string; call: string }[] = [
+  { file: "apps/worker/src/verification-token.ts", call: "authTokens.issue" },
+];
+
+/** True when a call outside the auth module is the exact file and function of an exception. */
+export const isAuthCallerException = (call: Pick<AuthCaller, "file" | "call">): boolean =>
+  AUTH_CALLER_EXCEPTIONS.some(({ file, call: name }) => file === call.file && name === call.call);
+
 export interface AuthCaller {
   file: string;
   line: number;
@@ -79,7 +88,9 @@ export function scanAuthCallers(repoRoot: string): {
     sensitiveCalls(file, readFileSync(path.join(repoRoot, file), "utf8")),
   );
   return {
-    outside: calls.filter((call) => !call.file.startsWith(AUTH_MODULE_DIR)),
+    outside: calls.filter(
+      (call) => !call.file.startsWith(AUTH_MODULE_DIR) && !isAuthCallerException(call),
+    ),
     inside: calls.filter((call) => call.file.startsWith(AUTH_MODULE_DIR)),
     filesRead: files.length,
   };

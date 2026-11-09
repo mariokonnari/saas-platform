@@ -18,4 +18,12 @@ export {
   type SmtpMailerOptions,
   type SmtpSecurity,
 } from "./smtp.js";
-export { testEmail, type RenderedEmail, type TestEmailInput } from "./templates.js";
+export {
+  accountExists,
+  testEmail,
+  verifyEmail,
+  type AccountExistsInput,
+  type RenderedEmail,
+  type TestEmailInput,
+  type VerifyEmailInput,
+} from "./templates.js";

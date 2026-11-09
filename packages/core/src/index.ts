@@ -27,5 +27,6 @@ export {
 } from "./shutdown.js";
 
 export { hmacSha256, sha256 } from "./digest.js";
+export { emailTokenDigest, isWellFormedEmailToken, newEmailToken } from "./email-token.js";
 export * from "./mail/index.js";
 export * from "./password/index.js";

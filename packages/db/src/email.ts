@@ -1,4 +1,5 @@
 import { eq, sql } from "drizzle-orm";
+import { guarded } from "./auth-input.js";
 import { isUuid } from "./guards.js";
 import type { Tx } from "./handle.js";
 import type { User } from "./models.js";
@@ -18,6 +19,9 @@ import { users } from "./schema/tables.js";
 // It NEVER overwrites (decision D4). An upsert that updated `name` would let anyone who signs up with a victim's
 // address rewrite the victim's name: on a global table, that is a takeover vector. Whether an account already
 // existed is not reported either: callers such as sign-up must not reveal it (ADR 0002 rule 5).
+//
+// Every function is `guarded` (note N224): Drizzle writes the statement and its parameters into the message of the error it wraps, so an
+// unguarded failure here would carry an address into a log line. A test enumerates the scope's functions and holds this.
 
 export interface UsersScope {
   findById(id: string): Promise<User | null>;
@@ -57,35 +61,38 @@ export function usersScope(tx: Tx): UsersScope {
   };
 
   return {
-    async findById(id) {
-      if (!isUuid(id)) return null;
-      const [row] = await tx.select(columns).from(users).where(eq(users.id, id));
-      return row ?? null;
-    },
+    findById: (id) =>
+      guarded("users.findById", async () => {
+        if (!isUuid(id)) return null;
+        const [row] = await tx.select(columns).from(users).where(eq(users.id, id));
+        return row ?? null;
+      }),
 
-    findByEmail: (email) => byEmail(email.trim()),
+    findByEmail: (email) => guarded("users.findByEmail", () => byEmail(email.trim())),
 
-    async ensureByEmail({ email, name }) {
-      const address = email.trim();
-      // A second transaction that inserts the same address waits here for the first to commit, then does nothing;
-      // the select below runs as a new statement, so it sees the committed row.
-      await tx.execute(
-        sql`INSERT INTO ${users} (email, name) VALUES (${address}, ${name}) ON CONFLICT (lower(email)) DO NOTHING`,
-      );
-      const user = await byEmail(address);
-      if (user === null) throw new Error("ensureByEmail: the user was neither inserted nor found");
-      return user;
-    },
+    ensureByEmail: ({ email, name }) =>
+      guarded("users.ensureByEmail", async () => {
+        const address = email.trim();
+        // A second transaction that inserts the same address waits here for the first to commit, then does nothing;
+        // the select below runs as a new statement, so it sees the committed row.
+        await tx.execute(
+          sql`INSERT INTO ${users} (email, name) VALUES (${address}, ${name}) ON CONFLICT (lower(email)) DO NOTHING`,
+        );
+        const user = await byEmail(address);
+        if (user === null) throw new Error("the user was neither inserted nor found");
+        return user;
+      }),
 
-    async markEmailVerified(userId) {
-      if (!isUuid(userId)) return false;
-      // coalesce keeps the FIRST verification time: a second click on an old link changes nothing.
-      const rows = await tx
-        .update(users)
-        .set({ emailVerifiedAt: sql`coalesce(${users.emailVerifiedAt}, now())` })
-        .where(eq(users.id, userId))
-        .returning({ id: users.id });
-      return rows.length > 0;
-    },
+    markEmailVerified: (userId) =>
+      guarded("users.markEmailVerified", async () => {
+        if (!isUuid(userId)) return false;
+        // coalesce keeps the FIRST verification time: a second click on an old link changes nothing.
+        const rows = await tx
+          .update(users)
+          .set({ emailVerifiedAt: sql`coalesce(${users.emailVerifiedAt}, now())` })
+          .where(eq(users.id, userId))
+          .returning({ id: users.id });
+        return rows.length > 0;
+      }),
   };
 }

@@ -9,9 +9,12 @@ import { authTokens, users } from "../schema/tables.js";
 // The table is GLOBAL. The token itself is made in packages/core (later stops) and sent by email; this file only ever sees
 // its SHA-256, so a leaked table opens no link. The rules, each proven by a test:
 //
-//   * SINGLE USE, ATOMICALLY. `consume` is ONE statement, `UPDATE ... WHERE <live> RETURNING`. When two requests present the
+//   * SINGLE USE, ATOMICALLY. What decides is ONE statement, `UPDATE ... WHERE <live> RETURNING`. When two requests present the
 //     same token at the same moment, the second UPDATE waits for the first's row lock, looks at the row again, finds
 //     `consumed_at` set, and updates nothing: exactly one wins. A separate SELECT and UPDATE would let both pass the check.
+//   * ONE LOCK ORDER (note N224, ADR 0013): the users row first, then the auth_tokens row. `issue` and `consume` both take the
+//     user's row with FOR NO KEY UPDATE before they touch a token. The opposite orders deadlocked (40P01, proved by a forced
+//     interleaving). `consume` reads the token's user first with no lock, only to know which row to lock; the UPDATE still decides.
 //   * THE PURPOSE IS PART OF THE KEY. A verification token is not a reset token: every lookup names the purpose.
 //   * THE DATABASE CLOCK. Expiry is `expires_at > now()` inside the statement, never an application date.
 //   * ONE LIVE TOKEN PER USER AND PURPOSE. `issue` replaces the live one (a resend invalidates the first link, ADR 0005);
@@ -85,17 +88,25 @@ export function authTokensRepository(tx: Tx): AuthTokensScope {
       guarded("authTokens.consume", async () => {
         const digest = asDigest(tokenHash);
         if (digest === null || !isPurpose(purpose)) return null;
+        const live = and(
+          eq(authTokens.tokenHash, digest),
+          eq(authTokens.purpose, purpose),
+          isNull(authTokens.consumedAt),
+          sql`${authTokens.expiresAt} > now()`,
+        );
+        // Which user to lock: no lock here, so an unknown or dead token stops before any lock.
+        const [owner] = await tx.select({ userId: authTokens.userId }).from(authTokens).where(live);
+        if (owner === undefined) return null;
+        // The users row first (the rule above). Like `issue`, this needs UPDATE on at least one column of users.
+        await tx
+          .select({ id: users.id })
+          .from(users)
+          .where(eq(users.id, owner.userId))
+          .for("no key update");
         const [row] = await tx
           .update(authTokens)
           .set({ consumedAt: sql`now()` })
-          .where(
-            and(
-              eq(authTokens.tokenHash, digest),
-              eq(authTokens.purpose, purpose),
-              isNull(authTokens.consumedAt),
-              sql`${authTokens.expiresAt} > now()`,
-            ),
-          )
+          .where(live)
           .returning({ userId: authTokens.userId });
         return row === undefined ? null : { userId: row.userId };
       }),

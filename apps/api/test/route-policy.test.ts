@@ -45,6 +45,10 @@ describe("the real app: every route declares a policy", () => {
       "GET /health public",
       "HEAD /auth/me session",
       "HEAD /health public",
+      "POST /auth/login public",
+      "POST /auth/logout session",
+      "POST /auth/sign-up public",
+      "POST /auth/verify public",
     ]);
     expect(entries.length).toBeGreaterThan(0);
     for (const entry of entries) {
@@ -71,6 +75,10 @@ describe("the real app: every route declares a policy", () => {
       "HEAD /auth/me session",
       "HEAD /health public",
       "HEAD /x/y/a session",
+      "POST /auth/login public",
+      "POST /auth/logout session",
+      "POST /auth/sign-up public",
+      "POST /auth/verify public",
       "POST /x/y/b public",
     ]);
   });
@@ -285,6 +293,10 @@ describe("CSRF exemptions (ADR 0013 D3): only policy webhook may be exempt, and 
       "GET /health safe",
       "HEAD /auth/me safe",
       "HEAD /health safe",
+      "POST /auth/login checked",
+      "POST /auth/logout checked",
+      "POST /auth/sign-up checked",
+      "POST /auth/verify checked",
       "POST /p checked",
     ]);
     expect(routeTable(app).filter((entry) => entry.csrf === "exempt")).toEqual([]);

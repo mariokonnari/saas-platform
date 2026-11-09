@@ -1,0 +1,18 @@
+sequenceDiagram
+    %% ADR 0013, stop 5a: the one lock order of the auth layer, and why the race of a verification and a resend cannot deadlock (2026-11-09).
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    autonumber
+    participant V as Verify (consume)
+    participant DB as PostgreSQL
+    participant I as Resend (issue)
+
+    Note over V,I: The rule for every path: the users row first, then auth_tokens, user_credentials and sessions rows
+    V->>DB: read the token's user, with no lock (an unknown token stops here)
+    V->>DB: lock the users row (FOR NO KEY UPDATE)
+    I->>DB: lock the users row
+    Note over I,DB: The issuer waits here and holds nothing, so no cycle can form
+    V->>DB: UPDATE the token WHERE it is live (this statement decides who wins)
+    V->>DB: mark verified, store the credential, commit
+    DB-->>I: the lock is granted
+    I->>DB: delete the live token (none is left), insert the new one, commit
+    Note over V,I: Before this rule verify took the token and then the user, the issuer the opposite, and PostgreSQL ended one with 40P01. There is no retry, so a path that breaks the order fails loudly.

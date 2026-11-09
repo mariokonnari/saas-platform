@@ -7,7 +7,7 @@ import {
   type RateLimitBucket,
 } from "@saas/shared";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { limiterUnavailableBody, rateLimitedBody } from "../errors.js";
+import { rateLimitedBody, temporarilyUnavailableBody } from "../errors.js";
 
 // The rate limiter (auth stop 4; ADR 0013 D4 and its amendments; diagram 0013-rate-limit.mmd). A route names its buckets in
 // `config.rateLimit`; the registration hook refuses an unknown one.
@@ -125,7 +125,7 @@ export function installRateLimiter(app: FastifyInstance, options: RateLimiterOpt
       return reply
         .code(503)
         .header("retry-after", String(RATE_LIMIT_FAILURE_RETRY_SECONDS))
-        .send(limiterUnavailableBody(request.id));
+        .send(temporarilyUnavailableBody(request.id));
     }
     if (exceeded.length === 0) return undefined;
     request.log.warn({ limitedBuckets: declared }, "a rate limit refused a request");
