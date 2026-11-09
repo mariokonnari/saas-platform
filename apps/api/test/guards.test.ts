@@ -268,7 +268,7 @@ describe("the token comparison", () => {
     syncBuiltinESMExports();
     try {
       const value = token();
-      csrfTokensEqual("short", value);
+      csrfTokensEqual(value.slice(0, 5), value);
       csrfTokensEqual(value, value);
       expect(spy).toHaveBeenCalledTimes(2);
       for (const [a, b] of spy.mock.calls) {

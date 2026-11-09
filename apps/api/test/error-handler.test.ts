@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildTestApp, SAME_ORIGIN } from "./support/test-app.js";
@@ -11,9 +12,9 @@ afterEach(async () => {
 
 // An error that carries exactly what must not reach a client: a file path, a credential in the
 // message, and a secret property.
-const SECRET_MESSAGE = "connection to db failed: password=hunter2 at /srv/app/db.ts";
+const SECRET_MESSAGE = `connection to db failed: password=${randomBytes(12).toString("hex")} at /srv/app/db.ts`;
 function boom(): never {
-  throw Object.assign(new Error(SECRET_MESSAGE), { token: "tok-SECRET-12345" });
+  throw Object.assign(new Error(SECRET_MESSAGE), { token: randomBytes(8).toString("hex") });
 }
 
 function build() {

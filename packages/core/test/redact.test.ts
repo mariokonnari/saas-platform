@@ -1,5 +1,9 @@
+import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { REDACTED, redactSensitive, withoutQuery } from "../src/logging/redact.js";
+
+// Generated on every run (CLAUDE.md rule 15, note N225): no source file holds a value that looks like a credential.
+const DEEP_PASSWORD = randomBytes(12).toString("hex");
 
 describe("ADR 0007: withoutQuery", () => {
   it.each([
@@ -127,7 +131,7 @@ describe("ADR 0007: redactSensitive", () => {
   });
 
   it("copies an Error's name, message, stack and cause, redacting its properties and its cause's", () => {
-    const cause = Object.assign(new Error("inner"), { token: "inner-token" });
+    const cause = Object.assign(new Error("inner"), { token: randomBytes(12).toString("hex") });
     const error = Object.assign(new Error("outer", { cause }), { password: "pw", code: "E_FAIL" });
     const out = redactSensitive({ err: error })["err"] as Record<string, unknown>;
 
@@ -149,17 +153,17 @@ describe("ADR 0007: redactSensitive", () => {
   });
 
   it("stops at a maximum depth instead of walking forever", () => {
-    let deep: Record<string, unknown> = { password: "deep-pw" };
+    let deep: Record<string, unknown> = { password: DEEP_PASSWORD };
     for (let i = 0; i < 30; i += 1) deep = { next: deep };
     const out = JSON.stringify(redactSensitive({ deep }));
     expect(out).toContain("[Truncated]");
-    expect(out).not.toContain("deep-pw");
+    expect(out).not.toContain(DEEP_PASSWORD);
   });
 
   it("leaves class instances to pino's serializers", () => {
     const when = new Date(0);
     class Thing {
-      password = "left-to-serializers";
+      password = randomBytes(12).toString("hex");
     }
     const thing = new Thing();
     const out = redactSensitive({ when, thing });

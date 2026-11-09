@@ -95,6 +95,12 @@
       "workspace": "packages/db",
       "files": ["test/query-functions-guarded.test.ts"],
       "minTests": 32
+    },
+    {
+      "name": "no password-like literal in a test or support file (CLAUDE.md rule 15, note N225)",
+      "workspace": "tools",
+      "files": ["test/test-secret-literals.test.ts"],
+      "minTests": 86
     }
   ]
 }

@@ -37,6 +37,8 @@ nodeCrypto.argon2 = ((...args: Parameters<typeof realArgon2>) => {
 }) as typeof realArgon2;
 syncBuiltinESMExports();
 const fillers: Promise<unknown>[] = [];
+// Generated on every run (CLAUDE.md rule 15, note N225). Its value does not matter: the derivation it starts is what fills the gate.
+const fillerInput = nodeCrypto.randomBytes(12).toString("hex");
 
 const testRoutes: FastifyPluginAsync = async (scope) => {
   // The rate limiter on test-only routes (auth stop 4): the real routes attach it in stop 5.
@@ -85,7 +87,7 @@ const testRoutes: FastifyPluginAsync = async (scope) => {
   scope.post("/test/gate/fill", { config: { policy: "public" } }, async () => {
     holding = true;
     for (let filled = 0; filled < 34; filled += 1) {
-      fillers.push(checkPassword("filler-for-the-gate", null).catch(() => undefined));
+      fillers.push(checkPassword(fillerInput, null).catch(() => undefined));
     }
     return { filled: fillers.length };
   });

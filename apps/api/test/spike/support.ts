@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { createLogCapture } from "../log-capture.js";
 import { createMembershipStub, type MembershipRow } from "../../spike/organization-group.js";
@@ -16,7 +17,7 @@ export const MEMBERSHIPS: MembershipRow[] = [
   { userId: "carol", organizationId: ORG_B, role: "owner" },
 ];
 
-export const FAKE_SECRET = "whsec_FAKE_not_a_real_secret_0123456789";
+export const FAKE_SECRET = `whsec_${randomBytes(16).toString("hex")}`;
 
 export function authenticatedAs(user: string): Record<string, string> {
   return { "x-test-user": user };

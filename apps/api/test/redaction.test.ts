@@ -5,6 +5,16 @@ import { buildTestApp } from "./support/test-app.js";
 import { createLoggerOptions } from "../src/logger.js";
 import { createLogCapture } from "./log-capture.js";
 
+// Generated on every run (CLAUDE.md rule 15, note N225): no source file holds a value that looks like a credential.
+const SENTINEL_PASSWORD = randomBytes(12).toString("hex");
+const SENTINEL_RESET_TOKEN = randomBytes(12).toString("hex");
+const SENTINEL_CLIENT_SECRET = randomBytes(12).toString("hex");
+const SENTINEL_API_KEY = randomBytes(12).toString("hex");
+const SENTINEL_UPPER_PASSWORD = randomBytes(12).toString("hex");
+const SENTINEL_ERROR_PASSWORD = randomBytes(12).toString("hex");
+const SENTINEL_ERROR_TOKEN = randomBytes(12).toString("hex");
+const SENTINEL_CYCLE_PASSWORD = randomBytes(12).toString("hex");
+
 let app: FastifyInstance;
 
 afterEach(async () => {
@@ -26,13 +36,13 @@ describe("ADR 0007: log redaction, through the real logger", () => {
           "Set-Cookie": "sid=setcookie-LEAK; HttpOnly",
           "x-request-id": "visible-request-id",
         },
-        user: { name: "visible-name", password: "hunter2-LEAK" },
+        user: { name: "visible-name", password: SENTINEL_PASSWORD },
         deeply: {
-          nested: [{ items: [{ resetToken: "reset-LEAK" }] }],
-          client_secret: "client-LEAK",
+          nested: [{ items: [{ resetToken: SENTINEL_RESET_TOKEN }] }],
+          client_secret: SENTINEL_CLIENT_SECRET,
         },
-        API_KEY_TOKEN: "key-LEAK",
-        PASSWORD: "upper-LEAK",
+        API_KEY_TOKEN: SENTINEL_API_KEY,
+        PASSWORD: SENTINEL_UPPER_PASSWORD,
         status: "visible-status",
       },
       "something happened",
@@ -43,11 +53,11 @@ describe("ADR 0007: log redaction, through the real logger", () => {
       "abc123-LEAK",
       "cookie-LEAK",
       "setcookie-LEAK",
-      "hunter2-LEAK",
-      "reset-LEAK",
-      "client-LEAK",
-      "key-LEAK",
-      "upper-LEAK",
+      SENTINEL_PASSWORD,
+      SENTINEL_RESET_TOKEN,
+      SENTINEL_CLIENT_SECRET,
+      SENTINEL_API_KEY,
+      SENTINEL_UPPER_PASSWORD,
     ]) {
       expect(raw, `the log must not contain "${leak}"`).not.toContain(leak);
     }
@@ -135,13 +145,15 @@ describe("ADR 0007: log redaction, through the real logger", () => {
     const capture = createLogCapture();
     app = buildTestApp({ logLevel: "info", logStream: capture.stream });
     const error = Object.assign(new Error("upstream call failed"), {
-      config: { headers: { Authorization: "Bearer err-LEAK" }, password: "err-pw-LEAK" },
-      apiToken: "err-token-LEAK",
+      config: { headers: { Authorization: "Bearer err-LEAK" }, password: SENTINEL_ERROR_PASSWORD },
+      apiToken: SENTINEL_ERROR_TOKEN,
     });
 
     app.log.error({ err: error }, "call failed");
 
-    expect(capture.raw()).not.toMatch(/err-LEAK|err-pw-LEAK|err-token-LEAK/);
+    expect(capture.raw()).not.toMatch(/err-LEAK/);
+    expect(capture.raw()).not.toContain(SENTINEL_ERROR_PASSWORD);
+    expect(capture.raw()).not.toContain(SENTINEL_ERROR_TOKEN);
     const err = capture.lines().find((l) => l["msg"] === "call failed")!["err"] as Record<
       string,
       unknown
@@ -170,12 +182,12 @@ describe("ADR 0007: log redaction, through the real logger", () => {
   it("does not crash on a circular object", () => {
     const capture = createLogCapture();
     app = buildTestApp({ logLevel: "info", logStream: capture.stream });
-    const loop: Record<string, unknown> = { name: "loop", password: "loop-LEAK" };
+    const loop: Record<string, unknown> = { name: "loop", password: SENTINEL_CYCLE_PASSWORD };
     loop["self"] = loop;
 
     app.log.info({ loop }, "circular");
 
-    expect(capture.raw()).not.toContain("loop-LEAK");
+    expect(capture.raw()).not.toContain(SENTINEL_CYCLE_PASSWORD);
     expect(capture.lines().find((l) => l["msg"] === "circular")).toBeDefined();
   });
 });

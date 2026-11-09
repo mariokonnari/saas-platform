@@ -1,8 +1,16 @@
+import { randomBytes } from "node:crypto";
 import pg from "pg";
 import { afterAll, describe, expect, it } from "vitest";
 import { bootstrapRoles, BootstrapError, planBootstrap } from "../src/roles/bootstrap.js";
 import type { BootstrapOptions } from "../src/roles/bootstrap.js";
 import { trackThrowawayDatabases, type ThrowawayDatabase } from "./support/database.js";
+
+// Generated on every run (CLAUDE.md rule 15, note N225): no source file holds a value that looks like a credential.
+const ADMIN_URL_PASSWORD = randomBytes(12).toString("hex");
+const RUNTIME_URL_PASSWORD = randomBytes(12).toString("hex");
+const MIGRATION_URL_PASSWORD = randomBytes(12).toString("hex");
+const ERASURE_URL_PASSWORD = randomBytes(12).toString("hex");
+const WRONG_ADMIN_URL_PASSWORD = randomBytes(12).toString("hex");
 
 // Step c2, sub-step 1 (register rows 19 and 20, ADR 0007 amendment): `bootstrapRoles` against a real
 // PostgreSQL. Every test uses THROWAWAY role names (the helper drops them after the databases), never the
@@ -12,9 +20,9 @@ import { trackThrowawayDatabases, type ThrowawayDatabase } from "./support/datab
 
 const SLOW = { timeout: 120_000 };
 const PASSWORDS = {
-  runtime: "rt-Pw-1a2b3c4d5e",
-  migration: "mg-Pw-6f7a8b9c0d",
-  erasure: "er-Pw-e1f2a3b4c5",
+  runtime: randomBytes(12).toString("hex"),
+  migration: randomBytes(12).toString("hex"),
+  erasure: randomBytes(12).toString("hex"),
 };
 
 const databases = trackThrowawayDatabases();
@@ -364,16 +372,16 @@ describe("bootstrapRoles refuses a configuration mistake without echoing a URL o
   const url = (user: string, password: string, port = "5432", database = "db") =>
     `postgres://${user}:${password}@127.0.0.1:${port}/${database}`;
   const good: BootstrapOptions = {
-    adminUrl: url("admin_user", "admin-Pw-aaaa1111"),
-    runtimeUrl: url("runtime_user", "runtime-Pw-bbbb2222"),
-    migrationUrl: url("migration_user", "migration-Pw-cccc3333"),
-    erasureUrl: url("erasure_user", "erasure-Pw-dddd4444"),
+    adminUrl: url("admin_user", ADMIN_URL_PASSWORD),
+    runtimeUrl: url("runtime_user", RUNTIME_URL_PASSWORD),
+    migrationUrl: url("migration_user", MIGRATION_URL_PASSWORD),
+    erasureUrl: url("erasure_user", ERASURE_URL_PASSWORD),
   };
   const SECRETS = [
-    "admin-Pw-aaaa1111",
-    "runtime-Pw-bbbb2222",
-    "migration-Pw-cccc3333",
-    "erasure-Pw-dddd4444",
+    ADMIN_URL_PASSWORD,
+    RUNTIME_URL_PASSWORD,
+    MIGRATION_URL_PASSWORD,
+    ERASURE_URL_PASSWORD,
   ];
 
   it("accepts the good configuration, so every refusal below is caused by its one change", () => {
@@ -389,42 +397,42 @@ describe("bootstrapRoles refuses a configuration mistake without echoing a URL o
     ["a role URL that is not a URL", { migrationUrl: "not a url" }, "not a valid URL"],
     [
       "a role URL with no database",
-      { erasureUrl: "postgres://erasure_user:erasure-Pw-dddd4444@127.0.0.1:5432" },
+      { erasureUrl: `postgres://erasure_user:${ERASURE_URL_PASSWORD}@127.0.0.1:5432` },
       "names no database",
     ],
     [
       "a role on another database",
-      { runtimeUrl: url("runtime_user", "runtime-Pw-bbbb2222", "5432", "other") },
+      { runtimeUrl: url("runtime_user", RUNTIME_URL_PASSWORD, "5432", "other") },
       "same server and database",
     ],
     [
       "a role on another port",
-      { migrationUrl: url("migration_user", "migration-Pw-cccc3333", "5433") },
+      { migrationUrl: url("migration_user", MIGRATION_URL_PASSWORD, "5433") },
       "same server and database",
     ],
     [
       "the runtime role being the admin user",
-      { runtimeUrl: url("admin_user", "runtime-Pw-bbbb2222") },
+      { runtimeUrl: url("admin_user", RUNTIME_URL_PASSWORD) },
       "must not be the admin user",
     ],
     [
       "a role password equal to the admin password",
-      { erasureUrl: url("erasure_user", "admin-Pw-aaaa1111") },
+      { erasureUrl: url("erasure_user", ADMIN_URL_PASSWORD) },
       "must differ from the admin password",
     ],
     [
       "two roles with the same name",
-      { erasureUrl: url("runtime_user", "erasure-Pw-dddd4444") },
+      { erasureUrl: url("runtime_user", ERASURE_URL_PASSWORD) },
       "must have different names",
     ],
     [
       "two roles with the same password",
-      { migrationUrl: url("migration_user", "runtime-Pw-bbbb2222") },
+      { migrationUrl: url("migration_user", RUNTIME_URL_PASSWORD) },
       "must have different passwords",
     ],
     [
       "an upper-case user name",
-      { runtimeUrl: url("Runtime_User", "runtime-Pw-bbbb2222") },
+      { runtimeUrl: url("Runtime_User", RUNTIME_URL_PASSWORD) },
       "lower-case letters",
     ],
   ])("rejects %s", (_name, change, words) => {
@@ -518,13 +526,13 @@ describe("bootstrapRoles failures carry no URL and no password", SLOW, () => {
     const s = await setup();
     const secrets = [
       ...Object.values(PASSWORDS),
-      "wrong-Admin-Pw-9z8y7x6w",
+      WRONG_ADMIN_URL_PASSWORD,
       s.options.adminUrl,
       s.options.runtimeUrl,
     ];
     const attempts: BootstrapOptions[] = [
       // wrong admin password, right server
-      { ...s.options, adminUrl: s.urlOf(s.adminUser, "wrong-Admin-Pw-9z8y7x6w") },
+      { ...s.options, adminUrl: s.urlOf(s.adminUser, WRONG_ADMIN_URL_PASSWORD) },
       // nothing listens on this port
       (() => {
         const port = "1";

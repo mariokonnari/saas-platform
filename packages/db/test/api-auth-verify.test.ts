@@ -236,7 +236,7 @@ describe("the password policy comes first (note N221)", () => {
     "the answer does not depend on the token: a bad token with a weak password gets the password's code",
     SLOW,
     async () => {
-      const response = await verify({ token: "abc", password: "short" });
+      const response = await verify({ token: "abc", password: randomBytes(4).toString("hex") });
       expect(response.status).toBe(400);
       expect(response.comparable()).toEqual(REJECTED("password_too_short"));
     },

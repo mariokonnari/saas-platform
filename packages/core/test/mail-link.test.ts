@@ -1,5 +1,9 @@
+import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { buildLink, LinkError } from "../src/index.js";
+
+// Generated on every run (CLAUDE.md rule 15, note N225): no source file holds a value that looks like a credential.
+const FRAGMENT_TOKEN = randomBytes(12).toString("hex");
 
 const production = { production: true };
 const development = { production: false };
@@ -58,7 +62,7 @@ describe("mail: buildLink", () => {
   });
 
   it("never repeats the bad value in its message", () => {
-    const secret = "hunter2-LINK-LEAK";
+    const secret = randomBytes(12).toString("hex");
     const calls = [
       () => buildLink(`javascript:${secret}`, "/", {}, production),
       () => buildLink(`https://user:${secret}@app.example.test`, "/", {}, production),
@@ -78,11 +82,11 @@ describe("mail: buildLink", () => {
 });
 
 describe("mail: buildLink with a fragment (ADR 0013 D1 rule 1)", () => {
-  const settings = { production: true, fragment: { token: "abc_DEF-123" } };
+  const settings = { production: true, fragment: { token: FRAGMENT_TOKEN } };
 
   it("puts the value in the fragment and nothing in the query", () => {
     const url = new URL(buildLink("https://app.example.test", "/verify", {}, settings));
-    expect(url.hash).toBe("#token=abc_DEF-123");
+    expect(url.hash).toBe(`#token=${FRAGMENT_TOKEN}`);
     expect(url.search).toBe("");
     expect(url.pathname).toBe("/verify");
     expect(url.origin).toBe("https://app.example.test");
@@ -104,7 +108,7 @@ describe("mail: buildLink with a fragment (ADR 0013 D1 rule 1)", () => {
 
   it("keeps a query beside it", () => {
     const link = buildLink("https://app.example.test", "/x", { a: "1" }, settings);
-    expect(link).toBe("https://app.example.test/x?a=1#token=abc_DEF-123");
+    expect(link).toBe(`https://app.example.test/x?a=1#token=${FRAGMENT_TOKEN}`);
   });
 
   it("no fragment makes no # at all (control)", () => {

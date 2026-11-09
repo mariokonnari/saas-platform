@@ -161,7 +161,10 @@ describe("what sign-up does for each case", () => {
   );
 
   it.each([
-    ["a password", { name: "A person", email: "a@example.test", password: "secret-value-here" }],
+    [
+      "a password",
+      { name: "A person", email: "a@example.test", password: randomBytes(12).toString("hex") },
+    ],
     ["no name", { email: "a@example.test" }],
     ["a blank name", { name: "   ", email: "a@example.test" }],
     ["no email", { name: "A person" }],
