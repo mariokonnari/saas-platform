@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  RATE_LIMIT_BUCKETS,
+  RATE_LIMIT_KEY_SECRET_DEV_VALUE,
+  RATE_LIMIT_RETENTION_SECONDS,
+  rateLimitKeySecretSchema,
   PASSWORD_MAX_CODE_POINTS,
   PASSWORD_MIN_CODE_POINTS,
   SESSION_PRODUCTION,
@@ -121,4 +125,43 @@ describe("sessionSettingsProblems", () => {
     expect(SESSION_PRODUCTION.maxIdleSeconds).toBe(7 * 24 * 3600);
     expect(SESSION_PRODUCTION.maxAbsoluteSeconds).toBe(30 * 24 * 3600);
   });
+});
+
+describe("the rate limits (ADR 0013 D4)", () => {
+  it("are the values of the ADR, written out here", () => {
+    expect(RATE_LIMIT_BUCKETS).toEqual({
+      "login-address": { key: "address", max: 30, windowSeconds: 900 },
+      "login-account": { key: "account", max: 10, windowSeconds: 900 },
+      "sign-up-address": { key: "address", max: 10, windowSeconds: 3600 },
+      "sign-up-account": { key: "account", max: 3, windowSeconds: 3600 },
+      "forgot-address": { key: "address", max: 10, windowSeconds: 3600 },
+      "forgot-account": { key: "account", max: 3, windowSeconds: 3600 },
+      "resend-address": { key: "address", max: 10, windowSeconds: 3600 },
+      "resend-account": { key: "account", max: 3, windowSeconds: 3600 },
+    });
+  });
+
+  it("every bucket name is one the data layer accepts", () => {
+    for (const name of Object.keys(RATE_LIMIT_BUCKETS)) expect(name).toMatch(/^[a-z][a-z-]{0,39}$/);
+  });
+
+  it("the retention covers the longest window", () => {
+    const longest = Math.max(...Object.values(RATE_LIMIT_BUCKETS).map((b) => b.windowSeconds));
+    expect(RATE_LIMIT_RETENTION_SECONDS).toBeGreaterThanOrEqual(longest);
+    expect(RATE_LIMIT_RETENTION_SECONDS).toBe(3600);
+  });
+});
+
+describe("rateLimitKeySecretSchema", () => {
+  it("accepts 43 characters of base64url, and the development value", () => {
+    expect(rateLimitKeySecretSchema.safeParse("A".repeat(43)).success).toBe(true);
+    expect(rateLimitKeySecretSchema.safeParse(RATE_LIMIT_KEY_SECRET_DEV_VALUE).success).toBe(true);
+  });
+
+  it.each(["", "short", "A".repeat(42), `${"A".repeat(42)}=`, `${"A".repeat(42)} `])(
+    "refuses %j",
+    (value) => {
+      expect(rateLimitKeySecretSchema.safeParse(value).success).toBe(false);
+    },
+  );
 });

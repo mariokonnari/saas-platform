@@ -33,6 +33,19 @@ export function csrfRejectedBody(requestId: string): ErrorBody {
   return { error: { code: CSRF_REJECTED_CODE, message: "Request rejected" }, requestId };
 }
 
+/** The 429 of the limiter: a fixed message, and the same for every account. */
+export function rateLimitedBody(requestId: string): ErrorBody {
+  return { error: { code: "rate_limited", message: "Too many requests" }, requestId };
+}
+
+/** The 503 when the limiter itself cannot answer. */
+export function limiterUnavailableBody(requestId: string): ErrorBody {
+  return {
+    error: { code: "temporarily_unavailable", message: "Temporarily unavailable" },
+    requestId,
+  };
+}
+
 function clientStatus(error: FastifyError): number | undefined {
   const status = error.statusCode;
   return status !== undefined && Number.isInteger(status) && status >= 400 && status < 500

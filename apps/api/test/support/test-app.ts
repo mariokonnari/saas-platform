@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { Database } from "@saas/db";
 import type { SessionSettings } from "@saas/shared";
 import { buildApp, type BuildAppOptions } from "../../src/app.js";
@@ -20,13 +21,14 @@ export const TEST_SESSION: SessionSettings = {
 export const databaseThatRefuses = (): Database => ({ close: async () => undefined });
 
 export function buildTestApp(
-  options: Omit<BuildAppOptions, "database" | "session" | "appOrigin"> &
-    Partial<Pick<BuildAppOptions, "database" | "session" | "appOrigin">>,
+  options: Omit<BuildAppOptions, "database" | "session" | "appOrigin" | "rateLimitKey"> &
+    Partial<Pick<BuildAppOptions, "database" | "session" | "appOrigin" | "rateLimitKey">>,
 ) {
   return buildApp({
     database: databaseThatRefuses(),
     session: TEST_SESSION,
     appOrigin: TEST_ORIGIN,
+    rateLimitKey: randomBytes(32).toString("base64url"),
     ...options,
   });
 }

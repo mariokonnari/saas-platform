@@ -18,7 +18,7 @@ export const REDACTED = "[REDACTED]";
 
 /** A key that contains one of these anywhere is redacted: `userPassword`, `refresh_token`, `client_secret`, `smtpPassword`. */
 const SUBSTRINGS =
-  /password|passwd|token|secret|credential|api[-_]?key|private[-_]?key|email|csrf/i;
+  /password|passwd|token|secret|credential|api[-_]?key|private[-_]?key|email|csrf|rate[-_]?limit[-_]?key/i;
 
 /** A header name that is a whole key (`authorization`, `set-cookie`): `authorized` and `cookies_enabled` are not. */
 const HEADER_KEYS = /^(?:authorization|proxy-authorization|cookie|set-cookie)$/i;

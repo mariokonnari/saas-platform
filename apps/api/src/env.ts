@@ -3,6 +3,7 @@ import {
   DEFAULT_API_HOST,
   DEFAULT_API_PORT,
   DEFAULT_SHUTDOWN_TIMEOUT_MS,
+  RATE_LIMIT_KEY_SECRET_DEV_VALUE,
   SESSION_ABSOLUTE_SECONDS_DEFAULT,
   SESSION_COOKIE_NAME_DEFAULT,
   SESSION_IDLE_SECONDS_DEFAULT,
@@ -11,6 +12,7 @@ import {
   hostSchema,
   logLevelSchema,
   portSchema,
+  rateLimitKeySecretSchema,
   sessionAbsoluteSecondsSchema,
   sessionCookieNameSchema,
   sessionIdleSecondsSchema,
@@ -51,8 +53,20 @@ const apiEnvSchema = z
     TRUSTED_PROXY_HOPS: trustedProxyHopsSchema.optional(),
     // The one origin a browser may send on a state-changing request (ADR 0013 D3). The same variable the worker's email links start with.
     APP_BASE_URL: z.string().min(1),
+    // The key of the rate limiter's keyed hash (note N218). Rotating it resets the counters for one window, and nothing else.
+    RATE_LIMIT_KEY_SECRET: rateLimitKeySecretSchema,
   })
   .superRefine((env, ctx) => {
+    if (
+      env.NODE_ENV === "production" &&
+      env.RATE_LIMIT_KEY_SECRET === RATE_LIMIT_KEY_SECRET_DEV_VALUE
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["RATE_LIMIT_KEY_SECRET"],
+        message: "must not be the development value in production",
+      });
+    }
     try {
       buildLink(env.APP_BASE_URL, "/", {}, { production: env.NODE_ENV === "production" });
     } catch (error) {

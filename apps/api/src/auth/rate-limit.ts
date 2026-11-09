@@ -1,0 +1,137 @@
+import { isIPv4, isIPv6 } from "node:net";
+import { hmacSha256 } from "@saas/core";
+import { withUnscoped, type Database } from "@saas/db";
+import {
+  RATE_LIMIT_BUCKETS,
+  RATE_LIMIT_FAILURE_RETRY_SECONDS,
+  type RateLimitBucket,
+} from "@saas/shared";
+import type { FastifyInstance, FastifyRequest } from "fastify";
+import { limiterUnavailableBody, rateLimitedBody } from "../errors.js";
+
+// The rate limiter (auth stop 4; ADR 0013 D4 and its amendments; diagram 0013-rate-limit.mmd). A route names its buckets in
+// `config.rateLimit`; the registration hook refuses an unknown one.
+//
+//   WHERE IT RUNS. `preValidation`: after the guards and after the body is parsed (the account key is in the body), before validation
+//   and before the handler, so before any password hashing. So a request refused by CSRF or with a body that cannot be parsed is NOT
+//   counted: it reached neither the database nor a hash, and it has no account key. Every other request IS counted, including one that
+//   then fails: a failing request must still use up an attempt.
+//   ITS OWN TRANSACTION. The hits commit before the handler starts, so nothing the handler does can undo them.
+//   KEYS. HMAC-SHA-256 with RATE_LIMIT_KEY_SECRET, never the raw value and never a plain hash: a plain SHA-256 of an IPv4 address or a
+//   likely email is reversed by trying every candidate (measured, note N218). Rotating the secret resets the counters for one window.
+//   ADDRESS. `request.ip` only, so the `trustProxy` setting decides it. IPv4 is the whole address, an IPv4-mapped IPv6 address is that
+//   IPv4, and IPv6 is grouped by /64: a client holding a whole prefix must not get a new counter per address.
+//   ACCOUNT. The SUBMITTED email, after the normalization of the data layer (trim, then lower case), whether or not the account exists.
+//   FAILURE. If the limiter's own database call fails, the route answers 503: these routes are the attack surface, so it fails closed.
+//
+// STATED LIMITS. A fixed window lets a burst at its boundary reach twice the limit. A client holding a /56 or /48 can rotate through many
+// /64s; the per-account limit applies whatever the address. Because the account key is the email, an attacker who knows a victim's address
+// can slow the victim's login (ADR 0013 D4).
+
+/** Eight hextets of an IPv6 address, or null. A zone id is dropped; a trailing dotted quad becomes two hextets. */
+function hextets(ip: string): number[] | null {
+  const [address] = ip.split("%");
+  if (address === undefined || !isIPv6(address)) return null;
+  const dotted = /^(.*:)(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(address);
+  const text =
+    dotted === null
+      ? address
+      : `${dotted[1]}${((Number(dotted[2]) << 8) | Number(dotted[3])).toString(16)}:${((Number(dotted[4]) << 8) | Number(dotted[5])).toString(16)}`;
+  const parse = (part: string) =>
+    part === "" ? [] : part.split(":").map((group) => Number.parseInt(group, 16));
+  const [head = "", tail] = text.split("::");
+  const left = parse(head);
+  if (tail === undefined) return left;
+  const right = parse(tail);
+  return [...left, ...new Array<number>(8 - left.length - right.length).fill(0), ...right];
+}
+
+/** What identifies a client, before it is keyed: the IPv4 address, or the /64 of an IPv6 one. */
+export function addressMaterial(ip: string): string {
+  if (isIPv4(ip)) return `v4:${ip}`;
+  const groups = hextets(ip);
+  if (groups === null) return `other:${ip}`;
+  const mapped = groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff;
+  if (mapped) {
+    const [high = 0, low = 0] = groups.slice(6);
+    return `v4:${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+  }
+  return `v6:${groups
+    .slice(0, 4)
+    .map((group) => group.toString(16))
+    .join(":")}/64`;
+}
+
+/** How many hex characters of the keyed hash a log line keeps: 64 bits, enough to follow one client through the logs. */
+export const CLIENT_PSEUDONYM_HEX_LENGTH = 16;
+
+/**
+ * The client as a log line names it (note N220): a keyed hash under its OWN label, so a value in a log cannot be matched to a stored
+ * rate-limit key, and truncated. It is still personal data: whoever holds the secret can test a guess, and rotating the secret breaks the
+ * linkage. It uses the same grouping as the limiter, so an IPv6 client is its /64.
+ */
+export function clientPseudonym(ip: string, secret: string): string {
+  return hmacSha256(secret, `log-client|${addressMaterial(ip)}`)
+    .toString("hex")
+    .slice(0, CLIENT_PSEUDONYM_HEX_LENGTH);
+}
+
+/** The submitted email as the data layer would read it: trimmed and lower-cased. */
+export const accountMaterial = (email: string): string => email.trim().toLowerCase();
+
+function submittedEmail(request: FastifyRequest): string | undefined {
+  const body = request.body as { email?: unknown } | null | undefined;
+  const email = body?.email;
+  return typeof email === "string" && email.trim() !== "" ? email : undefined;
+}
+
+export interface RateLimiterOptions {
+  database: Database;
+  keySecret: string;
+}
+
+/** A request's counters: an account bucket counts only when the body names an email; a body without one still counts by address. */
+function planHits(request: FastifyRequest, declared: readonly RateLimitBucket[], secret: string) {
+  return declared.flatMap((bucket) => {
+    const { key } = RATE_LIMIT_BUCKETS[bucket];
+    const email = submittedEmail(request);
+    if (key === "account" && email === undefined) return [];
+    const material =
+      key === "address"
+        ? `address|${addressMaterial(request.ip)}`
+        : `account|${accountMaterial(email as string)}`;
+    return [{ bucket, keyHash: hmacSha256(secret, material) }];
+  });
+}
+
+export function installRateLimiter(app: FastifyInstance, options: RateLimiterOptions): void {
+  app.addHook("preValidation", async (request, reply) => {
+    const declared = request.routeOptions.config?.rateLimit;
+    if (declared === undefined) return undefined;
+    const planned = planHits(request, declared, options.keySecret);
+    let exceeded: number[];
+    try {
+      exceeded = await withUnscoped(options.database, async (scope) => {
+        const retries: number[] = [];
+        for (const { bucket, keyHash } of planned) {
+          const { max, windowSeconds } = RATE_LIMIT_BUCKETS[bucket];
+          const hit = await scope.rateLimits.hit({ bucket, keyHash, windowSeconds });
+          if (hit.count > max) retries.push(hit.resetsInSeconds);
+        }
+        return retries;
+      });
+    } catch (error) {
+      request.log.error({ err: error }, "the rate limiter failed, refusing the request");
+      return reply
+        .code(503)
+        .header("retry-after", String(RATE_LIMIT_FAILURE_RETRY_SECONDS))
+        .send(limiterUnavailableBody(request.id));
+    }
+    if (exceeded.length === 0) return undefined;
+    request.log.warn({ limitedBuckets: declared }, "a rate limit refused a request");
+    return reply
+      .code(429)
+      .header("retry-after", String(Math.max(...exceeded)))
+      .send(rateLimitedBody(request.id));
+  });
+}

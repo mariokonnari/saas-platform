@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
+  RATE_LIMIT_KEY_SECRET_DEV_VALUE,
   SESSION_ABSOLUTE_SECONDS_DEFAULT,
   SESSION_COOKIE_NAME_DEFAULT,
   SESSION_IDLE_SECONDS_DEFAULT,
@@ -12,7 +13,12 @@ import { appOriginFrom, EnvError, loadEnv, sessionSettingsFrom } from "./env.js"
 // rule, and NEVER print a value. The values that must not appear are made at run time (CLAUDE.md rule 15, note N84).
 
 const runtimeUrl = "postgres://runtime:pw@127.0.0.1:5432/db";
-const base = { RUNTIME_DATABASE_URL: runtimeUrl, APP_BASE_URL: "http://127.0.0.1:5180" };
+const rateLimitKey = randomBytes(32).toString("base64url");
+const base = {
+  RUNTIME_DATABASE_URL: runtimeUrl,
+  APP_BASE_URL: "http://127.0.0.1:5180",
+  RATE_LIMIT_KEY_SECRET: rateLimitKey,
+};
 const production = { ...base, NODE_ENV: "production", APP_BASE_URL: "https://app.example.test" };
 const sentinel = () => randomBytes(12).toString("hex");
 
@@ -212,7 +218,9 @@ describe("production refinements", () => {
 
 describe("APP_BASE_URL and the settings the guards read (auth stop 3b)", () => {
   it("is required, and the message names it", () => {
-    expect(messageOf({ RUNTIME_DATABASE_URL: runtimeUrl })).toContain("APP_BASE_URL");
+    expect(
+      messageOf({ RUNTIME_DATABASE_URL: runtimeUrl, RATE_LIMIT_KEY_SECRET: rateLimitKey }),
+    ).toContain("APP_BASE_URL");
   });
 
   it("production refuses http, naming the variable and never the value", () => {
@@ -245,5 +253,36 @@ describe("APP_BASE_URL and the settings the guards read (auth stop 3b)", () => {
       absoluteSeconds: 2_592_000,
       touchSeconds: 300,
     });
+  });
+});
+
+describe("RATE_LIMIT_KEY_SECRET (auth stop 4, note N218)", () => {
+  it("is required, and the message names it", () => {
+    expect(
+      messageOf({ RUNTIME_DATABASE_URL: runtimeUrl, APP_BASE_URL: "http://127.0.0.1:5180" }),
+    ).toContain("RATE_LIMIT_KEY_SECRET");
+  });
+
+  it("too short is refused, naming the variable and never the value", () => {
+    const value = sentinel();
+    const message = messageOf({ ...base, RATE_LIMIT_KEY_SECRET: value });
+    expect(message).toContain("RATE_LIMIT_KEY_SECRET");
+    expect(message).not.toContain(value);
+  });
+
+  it("production refuses the development value, and never prints it", () => {
+    const message = messageOf({
+      ...production,
+      RATE_LIMIT_KEY_SECRET: RATE_LIMIT_KEY_SECRET_DEV_VALUE,
+    });
+    expect(message).toContain("RATE_LIMIT_KEY_SECRET");
+    expect(message).not.toContain(RATE_LIMIT_KEY_SECRET_DEV_VALUE);
+  });
+
+  it("control: development accepts the development value, and production accepts a real one", () => {
+    expect(() =>
+      loadEnv({ ...base, RATE_LIMIT_KEY_SECRET: RATE_LIMIT_KEY_SECRET_DEV_VALUE }),
+    ).not.toThrow();
+    expect(() => loadEnv(production)).not.toThrow();
   });
 });

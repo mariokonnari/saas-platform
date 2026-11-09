@@ -62,17 +62,21 @@ export interface ApiServer {
    */
   flushLogs(): Promise<void>;
   stop(): Promise<void>;
+  /** The key this child's limiter hashes with, so a test can recompute what the table should hold. */
+  rateLimitKey: string;
 }
 
 export async function startApiServer(
   clones: ReturnType<typeof trackClones>,
   clone: CloneDatabase,
+  options: { trustedProxyHops?: number } = {},
 ): Promise<ApiServer> {
   if (!existsSync(ENTRY)) throw new Error("apps/api is not built. Run `pnpm build` from the root.");
   const problems = buildProblems(TSCONFIG);
   if (problems.length > 0) throw new Error(`apps/api is out of date: ${problems.join("; ")}`);
 
   const give = clones.reserve(API_POOL, "the API child process");
+  const rateLimitKey = randomBytes(32).toString("base64url");
   const env: Record<string, string | undefined> = { ...process.env, NO_COLOR: "1" };
   for (const name of CREDENTIAL_VARIABLES) delete env[name];
   Object.assign(env, {
@@ -80,6 +84,10 @@ export async function startApiServer(
     LOG_LEVEL: "trace",
     RUNTIME_DATABASE_URL: clone.url.runtime,
     APP_BASE_URL: API_ORIGIN,
+    RATE_LIMIT_KEY_SECRET: rateLimitKey,
+    ...(options.trustedProxyHops === undefined
+      ? {}
+      : { TRUSTED_PROXY_HOPS: String(options.trustedProxyHops) }),
     TEST_SERVER_POOL_MAX: String(API_POOL),
   });
   const child = spawn(process.execPath, [ENTRY], {
@@ -112,6 +120,7 @@ export async function startApiServer(
 
   let markers = 0;
   const server: ApiServer = {
+    rateLimitKey,
     logs: () => output,
     async flushLogs() {
       markers += 1;
@@ -216,4 +225,25 @@ export async function fingerprint(owner: pg.Client): Promise<Record<string, stri
     result[tablename] = rows[0]!.digest ?? "empty";
   }
   return result;
+}
+
+/**
+ * Runs a test of the limiter so that a wall-clock window boundary cannot decide it (note N220). A fixed window turns over at fixed times,
+ * and hits on both sides of one count in two windows, so a test can fail for no reason but the moment it ran. There is no sleep and no
+ * blanket retry: a failure is repeated ONCE, and only when the table proves that one key has counters in two windows. Any other failure,
+ * and a second failure, is the test's result.
+ */
+export async function withinOneWindow(owner: pg.Client, test: () => Promise<void>): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    await owner.query("DELETE FROM rate_limits");
+    try {
+      await test();
+      return;
+    } catch (error) {
+      const { rows } = await owner.query(
+        "SELECT 1 FROM rate_limits GROUP BY bucket, key_hash HAVING count(*) > 1 LIMIT 1",
+      );
+      if (rows.length === 0 || attempt >= 2) throw error;
+    }
+  }
 }

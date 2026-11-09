@@ -18,7 +18,33 @@ const database = createDatabase({
   onError: () => undefined,
 });
 
+let limitedRuns = 0;
+
 const testRoutes: FastifyPluginAsync = async (scope) => {
+  // The rate limiter on test-only routes (auth stop 4): the real routes attach it in stop 5.
+  scope.post(
+    "/test/limited/login",
+    { config: { policy: "public", rateLimit: ["login-address", "login-account"] } },
+    async () => {
+      limitedRuns += 1;
+      return { ran: true };
+    },
+  );
+  scope.post(
+    "/test/limited/sign-up",
+    { config: { policy: "public", rateLimit: ["sign-up-address", "sign-up-account"] } },
+    async () => ({ ran: true }),
+  );
+  scope.post(
+    "/test/limited/fail",
+    { config: { policy: "public", rateLimit: ["forgot-address", "forgot-account"] } },
+    async () => {
+      throw new Error("a handler that fails");
+    },
+  );
+  scope.get("/test/limited/runs", { config: { policy: "public" } }, async () => ({
+    runs: limitedRuns,
+  }));
   // The one route that makes a real session through the real code, so the test can read the real Set-Cookie.
   scope.post<{ Body: { userId: string } }>(
     "/test/session",
@@ -54,6 +80,7 @@ const root: FastifyInstance = buildApp({
   database,
   session,
   appOrigin: appOriginFrom(env),
+  rateLimitKey: env.RATE_LIMIT_KEY_SECRET,
   plugins: [testRoutes],
 });
 

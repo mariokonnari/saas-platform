@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fastifyCookie from "@fastify/cookie";
 import type { Database } from "@saas/db";
 import { healthResponseSchema, type SessionSettings } from "@saas/shared";
@@ -5,6 +6,7 @@ import Fastify, { type FastifyInstance, type FastifyPluginAsync } from "fastify"
 import type { ApiEnv } from "./env.js";
 import { errorHandler, notFoundHandler } from "./errors.js";
 import { installRequestGuards } from "./auth/guards.js";
+import { installRateLimiter } from "./auth/rate-limit.js";
 import { authRoutes } from "./auth/routes.js";
 import { createLoggerOptions } from "./logger.js";
 import { installRoutePolicy } from "./route-policy.js";
@@ -17,6 +19,8 @@ export interface BuildAppOptions {
   session: SessionSettings;
   /** The one origin the browser may send (ADR 0013 D3), from APP_BASE_URL. */
   appOrigin: string;
+  /** The secret of the rate limiter's keyed hash (RATE_LIMIT_KEY_SECRET). */
+  rateLimitKey: string;
   /**
    * Where log lines go. Defaults to standard output. A test passes a stream to capture them. This is
    * an injected seam, not a test branch in the code (ADR 0008 rule 17).
@@ -58,8 +62,12 @@ export function trustProxyFor(
 export function buildApp(options: BuildAppOptions): FastifyInstance {
   const app = Fastify({
     trustProxy: trustProxyFor(options.trustProxyHops),
+    // Fastify's default is a sequential counter (`req-1`), which tells a client how many requests the server has handled. A random id
+    // depends on nothing about the request or the account (note N218). No client can choose it: `requestIdHeader` stays off.
+    genReqId: () => randomUUID(),
+    requestIdHeader: false,
     logger: {
-      ...createLoggerOptions(options.logLevel),
+      ...createLoggerOptions(options.logLevel, options.rateLimitKey),
       ...(options.logStream ? { stream: options.logStream } : {}),
     },
   });
@@ -72,6 +80,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     session: options.session,
     appOrigin: options.appOrigin,
   });
+  installRateLimiter(app, { database: options.database, keySecret: options.rateLimitKey });
   app.setErrorHandler(errorHandler);
   app.setNotFoundHandler(notFoundHandler);
 

@@ -35,7 +35,7 @@ erDiagram
     }
     RATE_LIMITS {
         text bucket PK "CHECK ^[a-z][a-z-]{0,39}$"
-        bytea key_hash PK "SHA-256 of an IP or of a submitted email, CHECK length = 32"
+        bytea key_hash PK "HMAC-SHA-256 of an IP or of a submitted email, CHECK length = 32"
         timestamptz window_start PK "start of the fixed window, computed in the database"
         int count "NOT NULL, CHECK >= 0. No foreign key, whole-table runtime UPDATE and DELETE"
     }

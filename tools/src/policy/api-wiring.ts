@@ -40,17 +40,17 @@ export function workerWarmUpProblems(mainSource: string): string[] {
 /**
  * How main.ts builds the app. `buildApp` has two parameters a deployment must not reach or lose: `plugins` is a seam for tests
  * (a route added through it runs in the real app), and `trustProxyHops` must really come from TRUSTED_PROXY_HOPS. So the one call
- * in main.ts must be EXACTLY its five properties, written directly: no `plugins`, no spread, no variable holding the options.
+ * in main.ts must be EXACTLY its six properties, written directly: no `plugins`, no spread, no variable holding the options.
  */
 export function apiBuildAppProblems(mainSource: string): string[] {
   const args = callArguments(stripComments(mainSource), "buildApp");
   if (args === undefined) return ["there is no buildApp(...) call"];
   const exact =
-    /^\s*\{\s*logLevel\s*:\s*env\.LOG_LEVEL\s*,\s*trustProxyHops\s*:\s*env\.TRUSTED_PROXY_HOPS\s*,\s*database\s*,\s*session\s*:\s*sessionSettingsFrom\(env\)\s*,\s*appOrigin\s*:\s*appOriginFrom\(env\)\s*,?\s*\}\s*$/;
+    /^\s*\{\s*logLevel\s*:\s*env\.LOG_LEVEL\s*,\s*trustProxyHops\s*:\s*env\.TRUSTED_PROXY_HOPS\s*,\s*database\s*,\s*session\s*:\s*sessionSettingsFrom\(env\)\s*,\s*appOrigin\s*:\s*appOriginFrom\(env\)\s*,\s*rateLimitKey\s*:\s*env\.RATE_LIMIT_KEY_SECRET\s*,?\s*\}\s*$/;
   return exact.test(args)
     ? []
     : [
-        "buildApp must be called with exactly logLevel, trustProxyHops, database, session and appOrigin, each from the environment",
+        "buildApp must be called with exactly logLevel, trustProxyHops, database, session, appOrigin and rateLimitKey, each from the environment",
       ];
 }
 

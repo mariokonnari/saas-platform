@@ -48,6 +48,7 @@ const app = buildApp({
   database,
   session: sessionSettingsFrom(env),
   appOrigin: appOriginFrom(env),
+  rateLimitKey: env.RATE_LIMIT_KEY_SECRET,
 });
 
 const shutdown = createShutdown({

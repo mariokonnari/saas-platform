@@ -65,9 +65,9 @@ describe("the real entry points", () => {
 describe("apiBuildAppProblems: what main.ts passes to buildApp", () => {
   const call = (options: string) => `const app = buildApp(${options});`;
   const GOOD =
-    "{ logLevel: env.LOG_LEVEL, trustProxyHops: env.TRUSTED_PROXY_HOPS, database, session: sessionSettingsFrom(env), appOrigin: appOriginFrom(env) }";
+    "{ logLevel: env.LOG_LEVEL, trustProxyHops: env.TRUSTED_PROXY_HOPS, database, session: sessionSettingsFrom(env), appOrigin: appOriginFrom(env), rateLimitKey: env.RATE_LIMIT_KEY_SECRET }";
 
-  it("accepts exactly the five settings, on one line or several", () => {
+  it("accepts exactly the six settings, on one line or several", () => {
     expect(apiBuildAppProblems(call(GOOD))).toEqual([]);
     expect(apiBuildAppProblems(call(GOOD.replaceAll(" ", "\n  ")))).toEqual([]);
   });
@@ -90,7 +90,7 @@ describe("apiBuildAppProblems: what main.ts passes to buildApp", () => {
 });
 
 describe("the seam in the real tree", () => {
-  it("apps/api/src/main.ts passes exactly the five settings: no plugins, and the real proxy count", () => {
+  it("apps/api/src/main.ts passes exactly the six settings: no plugins, and the real proxy count", () => {
     expect(apiBuildAppProblems(read("apps/api/src/main.ts"))).toEqual([]);
   });
 

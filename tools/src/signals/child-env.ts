@@ -5,6 +5,8 @@
 /** The API's origin for its CSRF check (ADR 0013 D3). The check serves GET /health only, so the value is never compared. */
 const API_REQUIRED_ENV = {
   APP_BASE_URL: "http://127.0.0.1:5180",
+  // A fixed value that is no secret, like the role passwords of the CI workflow. The check starts the API and asks for /health only.
+  RATE_LIMIT_KEY_SECRET: "signals-check-not-a-secret-rate-limit-key-0123456789",
 };
 
 // The worker validates its mail settings at startup (sub-step 6). The check has no mail server and sends nothing, so it uses the

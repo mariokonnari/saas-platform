@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 
 /**
  * SHA-256 of a value, as the 32 raw bytes the data layer stores (auth step, stop 3b; ADR 0003 rule 2 and ADR 0013). A session cookie
@@ -7,4 +7,12 @@ import { createHash } from "node:crypto";
  */
 export function sha256(value: string | Uint8Array): Buffer {
   return createHash("sha256").update(value).digest();
+}
+
+/**
+ * HMAC-SHA-256, as 32 raw bytes (auth stop 4, note N218). A rate-limit key is an IP address or a likely email, which a plain hash does not
+ * protect: every candidate can be tried. With a server-side key a database dump alone reveals nothing.
+ */
+export function hmacSha256(key: string, value: string): Buffer {
+  return createHmac("sha256", key).update(value).digest();
 }

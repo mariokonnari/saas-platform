@@ -26,6 +26,6 @@ export {
   type ShutdownStep,
 } from "./shutdown.js";
 
-export { sha256 } from "./digest.js";
+export { hmacSha256, sha256 } from "./digest.js";
 export * from "./mail/index.js";
 export * from "./password/index.js";

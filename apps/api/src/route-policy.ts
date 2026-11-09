@@ -1,3 +1,4 @@
+import { RATE_LIMIT_BUCKETS, type RateLimitBucket } from "@saas/shared";
 import type { FastifyInstance, RouteOptions } from "fastify";
 
 // The route policy minimum (auth stop 3a; ADR 0013 "Route policy minimum"; the mechanism was shown in the spike, note N67).
@@ -19,6 +20,8 @@ declare module "fastify" {
     policy?: RoutePolicy;
     /** Only a `webhook` route may say this (ADR 0013 D3), and `webhook` is refused until the Stripe step, so today no route can. */
     csrf?: "exempt";
+    /** The buckets this route counts in (ADR 0013 D4), named from RATE_LIMIT_BUCKETS. */
+    rateLimit?: readonly RateLimitBucket[];
   }
 }
 
@@ -29,6 +32,8 @@ export interface RouteEntry {
   policy: unknown;
   /** `safe`: GET and HEAD, which ADR 0013 D3 does not check. `exempt`: declared, which no route can be today. `checked`: everything else. */
   csrf: "safe" | "exempt" | "checked";
+  /** The buckets the route counts in; empty when it declares none. */
+  rateLimit: readonly string[];
 }
 
 const methodsOf = (options: Pick<RouteOptions, "method">): string[] =>
@@ -89,6 +94,20 @@ export function methodProblem(
     : "is registered for HEAD, which only Fastify's own HEAD for a GET may be";
 }
 
+/** Why a route's rate-limit declaration is refused, or undefined when it is allowed. The text never contains a declared name. */
+export function rateLimitProblem(declared: unknown): string | undefined {
+  if (declared === undefined) return undefined;
+  if (!Array.isArray(declared) || declared.length === 0) {
+    return "declares a rateLimit that is not a non-empty list of buckets";
+  }
+  if (
+    declared.some((name) => typeof name !== "string" || !Object.hasOwn(RATE_LIMIT_BUCKETS, name))
+  ) {
+    return "names a rate-limit bucket that does not exist";
+  }
+  return new Set(declared).size === declared.length ? undefined : "names a rate-limit bucket twice";
+}
+
 const SAFE_ROUTE_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"]);
 
 const registries = new WeakMap<FastifyInstance, RouteOptions[]>();
@@ -109,7 +128,8 @@ export function installRoutePolicy(app: FastifyInstance): void {
     const problem =
       policyProblem(options.config?.policy) ??
       csrfDeclarationProblem(options.config?.policy, options.config?.csrf) ??
-      methodProblem(options, earlier);
+      methodProblem(options, earlier) ??
+      rateLimitProblem(options.config?.rateLimit);
     if (problem !== undefined) throw new Error(`Route ${describeRoute(options)} ${problem}`);
   });
 }
@@ -128,6 +148,7 @@ export function routeTable(app: FastifyInstance): RouteEntry[] {
         : options.config?.csrf === "exempt"
           ? ("exempt" as const)
           : ("checked" as const),
+      rateLimit: options.config?.rateLimit ?? [],
     })),
   );
 }

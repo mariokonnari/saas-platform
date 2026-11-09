@@ -214,7 +214,7 @@ erDiagram
     }
     RATE_LIMITS {
         text bucket PK "CHECK ^[a-z][a-z-]{0,39}$"
-        bytea key_hash PK "SHA-256 of an IP or of a submitted email, CHECK length = 32"
+        bytea key_hash PK "HMAC-SHA-256 of an IP or of a submitted email, CHECK length = 32"
         timestamptz window_start PK "start of the fixed window, computed in the database"
         int count "NOT NULL, CHECK >= 0. No foreign key, whole-table runtime UPDATE and DELETE"
     }
@@ -595,3 +595,57 @@ sequenceDiagram
 
 - **The original text above is unchanged, except** the embedded CSRF diagram (CLAUDE.md rule 10).
 - **Caused by:** stop 3b of the auth step (notes N214 to N216 in the brief).
+
+### 2026-11-09: stop 4 built the rate limiter; keys, the shape of an auth error, and what counts
+
+- **Rate-limit keys are HMAC-SHA-256 with a server secret, not a plain hash** (decided by the owner). This changes the ER diagram's label and the sentence of D4 that calls the account key "a hash". A plain SHA-256 of an IPv4 address or a likely email is reversed by trying every candidate (measured: the whole IPv4 space in about 16 minutes on one 8-CPU machine, extrapolated). `RATE_LIMIT_KEY_SECRET` is required, at least 32 random bytes, and production refuses the development value. Rotating it resets the counters for one window and has no other effect. The column is still 32 bytes, so there is no migration.
+- **Addresses.** IPv4 is the whole address, an IPv4-mapped IPv6 address is that IPv4, and IPv6 is grouped by its /64 (decided by the owner). The address comes from `request.ip`, so only the `trustProxy` setting decides it. **Stated limit:** a client holding a /56 or a /48 can rotate through many /64s; the per-account limit applies whatever the address.
+- **A correction of D4 and of the flow table by this amendment, not by editing them (decided by the owner).** They give the 429 as `{ "error": "rate_limited" }`. The body is the API's usual error shape, `{ "error": { "code": "rate_limited", "message": "Too many requests" }, "requestId": ... }`. **The property that matters, and it applies to every auth error response, in stop 5 too:** a response must not depend on whether the account exists, so for each status the body is identical for known and unknown accounts except the request id, and the message is a fixed string.
+- **The request id is random.** Fastify's default was a sequential counter, which says how many requests the server has handled. It is now a UUID, and no client can choose it.
+- **The client's address is no longer in the access log; a pseudonym is (decided by the owner).** A keyed hash in the table would be pointless beside a plain copy in every log line. The request line has `clientKey`: an HMAC of the address under its own label, truncated to 16 hex characters (64 bits). The separate label means a log value cannot be matched to a stored rate-limit key. It uses the limiter's grouping, so an IPv6 client is its /64. It is still personal data: whoever holds the secret can test a guess, and rotating the secret breaks the linkage.
+- **Sign-up is limited per email too, which D4 does not say (decided by the owner).** D4 reads "sign-up (per IP)" and "sign-up 10 per IP per hour", and gives no reason against a per-email limit. Sign-up sends an email even for an existing account, so without one, many addresses could flood one inbox through the form. The bucket is 3 per email per hour, with the same key derivation as forgot-password and resend.
+- **What counts.** The limiter runs in `preValidation`: after the guards and the body parser, because the account key is in the body, and before the handler. A request refused by CSRF or with a body that cannot be parsed is not counted, because it reached neither the database nor a hash. Every other request counts, in every declared bucket, even when one has already refused it. The hits commit in a transaction of their own before the handler starts, so a request that then fails has used up an attempt.
+- **When the limiter's own database call fails** the route answers 503 with `Retry-After`: these routes are the attack surface, so it fails closed.
+- **Stated limits:** a fixed window lets a burst at its boundary reach twice the limit, and an attacker who knows a victim's address can slow the victim's login (D4).
+- **Strongest argument against fail-closed:** a database failure locks everyone out of login and sign-up. Answer: without the database these routes cannot work anyway, so the limiter adds no new outage.
+- **Περίληψη:** τα κλειδιά του rate limit είναι HMAC με μυστικό του server, ώστε ένα dump της βάσης να μην αποκαλύπτει διευθύνσεις ή email· το IPv6 ομαδοποιείται ανά /64· κάθε σφάλμα auth είναι ίδιο για γνωστό και άγνωστο λογαριασμό, εκτός από το τυχαίο request id· αν αποτύχει η βάση, απαντά 503.
+- **Diagram:** where the limiter sits (source: [docs/diagrams/0013-rate-limit.mmd](../diagrams/0013-rate-limit.mmd)).
+
+```mermaid
+sequenceDiagram
+    %% ADR 0013, stop 4: where the rate limiter sits in a request, as built (apps/api, 2026-11-09). The real routes attach it in stop 5.
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    autonumber
+    participant B as Client
+    participant G as Guards (preParsing, stop 3b)
+    participant L as Limiter (preValidation)
+    participant DB as PostgreSQL (runtime role)
+    participant H as Handler (later, password hashing)
+
+    B->>G: POST with a body
+    alt CSRF layer 1 refuses
+        G-->>B: 403 csrf_rejected, not counted
+    end
+    Note over G,L: the body is parsed here, and one that cannot be parsed is a 400, not counted
+    alt the route declares no buckets
+        L->>H: nothing is counted
+    else the route declares buckets
+        Note over L: the address comes from request.ip, so from the trustProxy setting only. IPv4 whole, an IPv4-mapped address as its IPv4, IPv6 by its /64. The account is the submitted email, trimmed and lower-cased, whether or not it exists
+        Note over L: each key is HMAC-SHA-256 with RATE_LIMIT_KEY_SECRET, never the raw value
+        L->>DB: one transaction of its own, one atomic INSERT ON CONFLICT per bucket
+        alt the database call fails
+            DB-->>L: an error
+            L-->>B: 503 temporarily_unavailable and Retry-After, it fails closed
+        else any count is over its maximum
+            DB-->>L: the counts and the seconds left
+            L-->>B: 429 rate_limited and Retry-After, the same for every account except the request id
+        else all within their maximum
+            DB-->>L: committed, so nothing later can undo the count
+            L->>H: the handler runs
+            H-->>B: the answer, and a failure here has still used up an attempt
+        end
+    end
+```
+
+- **The original text above is unchanged, except** the label of the embedded ER diagram (CLAUDE.md rule 10).
+- **Caused by:** stop 4 of the auth step (notes N218 and N219 in the brief).

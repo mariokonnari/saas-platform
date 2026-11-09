@@ -25,7 +25,7 @@ export interface SpikeAppOptions {
 export function buildSpikeApp(options: SpikeAppOptions) {
   const app = Fastify({
     logger: {
-      ...createLoggerOptions("info"),
+      ...createLoggerOptions("info", "spike-only-not-a-secret"),
       ...(options.logStream ? { stream: options.logStream } : {}),
     },
   });

@@ -76,7 +76,7 @@ describe("ADR 0007: log redaction, through the real logger", () => {
     const capture = createLogCapture();
     app = Fastify({
       logger: {
-        ...createLoggerOptions("info"),
+        ...createLoggerOptions("info", randomBytes(32).toString("base64url")),
         stream: capture.stream,
         serializers: {
           req: (request) => ({ method: request.method, headers: request.headers }),
@@ -246,5 +246,19 @@ describe("auth stop 3a: csrf, session and sid are redacted through the real logg
       "boom",
     );
     for (const value of [a, b, c]) expect(capture.raw()).not.toContain(value);
+  });
+});
+
+describe("auth stop 4: the rate limiter's key is redacted through the real logger (note N218)", () => {
+  it("under its variable name and its other spellings", () => {
+    const value = `rl-${randomBytes(12).toString("hex")}`;
+    const capture = createLogCapture();
+    app = buildTestApp({ logLevel: "info", logStream: capture.stream });
+    app.log.info(
+      { RATE_LIMIT_KEY_SECRET: value, rateLimitKey: value, RATE_LIMIT_KEY: value },
+      "rl key",
+    );
+    expect(capture.raw()).toContain("rl key");
+    expect(capture.raw()).not.toContain(value);
   });
 });

@@ -68,6 +68,11 @@ describe("ADR 0007: redactSensitive", () => {
     "cookieSid",
     "cookie_sid",
     "sid-hash",
+    // The key of the rate limiter (auth stop 4, note N218).
+    "RATE_LIMIT_KEY_SECRET",
+    "RATE_LIMIT_KEY",
+    "rateLimitKey",
+    "rate-limit-key",
   ])("redacts the key %s", (key) => {
     expect(redactSensitive({ [key]: "value" })).toEqual({ [key]: REDACTED });
   });

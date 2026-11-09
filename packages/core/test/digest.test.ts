@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { sha256 } from "../src/digest.js";
+import { hmacSha256, sha256 } from "../src/digest.js";
 
 // The published SHA-256 test vectors (FIPS 180-2), so the digest is checked against something this code did not produce.
 describe("sha256", () => {
@@ -22,5 +22,22 @@ describe("sha256", () => {
 
   it("control: different input gives a different digest", () => {
     expect(sha256("a").equals(sha256("b"))).toBe(false);
+  });
+});
+
+describe("hmacSha256", () => {
+  it("matches the published vector (RFC 4231, test case 2)", () => {
+    expect(hmacSha256("Jefe", "what do ya want for nothing?").toString("hex")).toBe(
+      "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+    );
+  });
+
+  it("is 32 bytes, and another key gives another digest (control)", () => {
+    expect(hmacSha256("a", "x")).toHaveLength(32);
+    expect(hmacSha256("a", "x").equals(hmacSha256("b", "x"))).toBe(false);
+  });
+
+  it("is not the plain SHA-256 of the value", () => {
+    expect(hmacSha256("a", "x").equals(sha256("x"))).toBe(false);
   });
 });

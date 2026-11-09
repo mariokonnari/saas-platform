@@ -150,3 +150,40 @@ export function sessionSettingsProblems(
   }
   return problems;
 }
+
+// Rate limits (auth stop 4; ADR 0013 D4). The ONE place their numbers live. `key` says what a bucket counts: the client's address or the
+// submitted account. Sign-up has an account bucket although D4 lists it per address only: it sends an email even for an existing account, so
+// without one, many addresses could flood one inbox (note N220).
+const MINUTES_15 = 15 * 60;
+const HOUR = 60 * 60;
+export const RATE_LIMIT_BUCKETS = {
+  "login-address": { key: "address", max: 30, windowSeconds: MINUTES_15 },
+  "login-account": { key: "account", max: 10, windowSeconds: MINUTES_15 },
+  "sign-up-address": { key: "address", max: 10, windowSeconds: HOUR },
+  "sign-up-account": { key: "account", max: 3, windowSeconds: HOUR },
+  "forgot-address": { key: "address", max: 10, windowSeconds: HOUR },
+  "forgot-account": { key: "account", max: 3, windowSeconds: HOUR },
+  "resend-address": { key: "address", max: 10, windowSeconds: HOUR },
+  "resend-account": { key: "account", max: 3, windowSeconds: HOUR },
+} as const;
+
+export type RateLimitBucket = keyof typeof RATE_LIMIT_BUCKETS;
+
+/** How long a counter must be kept: the longest window, derived, so the cleanup of stop 6 cannot delete a live one. */
+export const RATE_LIMIT_RETENTION_SECONDS = Math.max(
+  ...Object.values(RATE_LIMIT_BUCKETS).map((bucket) => bucket.windowSeconds),
+);
+
+/** What `Retry-After` says when the limiter itself cannot answer. */
+export const RATE_LIMIT_FAILURE_RETRY_SECONDS = 30;
+
+/** The value in .env.example. Production refuses it. */
+export const RATE_LIMIT_KEY_SECRET_DEV_VALUE = "dev-only-not-a-secret-rate-limit-key-0123456789";
+
+/** At least 32 random bytes, as base64url (43 characters or more). Generate one with: node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))" */
+export const rateLimitKeySecretSchema = z
+  .string()
+  .regex(
+    /^[A-Za-z0-9_-]{43,}$/,
+    "must be at least 32 random bytes as base64url (43 characters or more)",
+  );
