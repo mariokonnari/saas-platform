@@ -3,7 +3,12 @@ import { RATE_LIMIT_BUCKETS, type RateLimitBucket } from "@saas/shared";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 import { hmacSha256 } from "@saas/core";
-import { accountMaterial, addressMaterial, clientPseudonym } from "../src/auth/rate-limit.js";
+import {
+  accountMaterial,
+  addressMaterial,
+  clientPseudonym,
+  keyMaterial,
+} from "../src/auth/rate-limit.js";
 import { installRoutePolicy, routeTable } from "../src/route-policy.js";
 import { createLogCapture } from "./log-capture.js";
 import { buildTestApp, SAME_ORIGIN } from "./support/test-app.js";
@@ -122,8 +127,13 @@ describe("a route's declaration", () => {
       "GET /health []",
       "HEAD /auth/me []",
       "HEAD /health []",
+      "POST /auth/change-password [change-password-account]",
+      "POST /auth/forgot-password [forgot-address,forgot-account]",
       "POST /auth/login [login-address,login-account]",
       "POST /auth/logout []",
+      "POST /auth/logout-all []",
+      "POST /auth/resend-verification [resend-address,resend-account]",
+      "POST /auth/reset-password [reset-address]",
       "POST /auth/sign-up [sign-up-address,sign-up-account]",
       "POST /auth/verify [verify-address]",
       "POST /limited [login-address,login-account]",
@@ -258,6 +268,62 @@ describe("the client's pseudonym in the log (note N220)", () => {
     expect(clientPseudonym("198.51.100.7", key)).not.toBe(clientPseudonym("198.51.100.8", key));
     expect(clientPseudonym("198.51.100.7", key)).not.toBe(
       clientPseudonym("198.51.100.7", secret()),
+    );
+  });
+});
+
+describe("keyMaterial: every key kind under its own label (the owner's decision (6), note N226)", () => {
+  const KINDS = ["address", "account", "user"] as const;
+  // One value that is plausible as each kind at once, and values built to look like another kind's material.
+  const values = () => [
+    "11111111-1111-4111-8111-111111111111",
+    "198.51.100.7",
+    `u${randomBytes(4).toString("hex")}@example.test`,
+    "address|v4:198.51.100.7",
+    "account|a@example.test",
+    "user|11111111-1111-4111-8111-111111111111",
+  ];
+
+  it("the user key is the user id under the label `user|`", () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    expect(keyMaterial("user", id)).toBe(`user|${id}`);
+  });
+
+  it("no material of one kind equals any material of another, for any of these values (so no two keys can be equal)", () => {
+    const seen = new Map<string, string>();
+    for (const kind of KINDS) {
+      for (const value of values()) {
+        const material = keyMaterial(kind, value);
+        const earlier = seen.get(material);
+        if (earlier !== undefined) expect(earlier).toBe(kind);
+        seen.set(material, kind);
+      }
+    }
+    // The log pseudonym's label is a fourth one.
+    for (const material of seen.keys()) expect(material.startsWith("log-client|")).toBe(false);
+  });
+
+  it("each label is a prefix ending at the first `|`, and no two labels are equal: the property that makes the materials disjoint", () => {
+    const labels = KINDS.map((kind) => keyMaterial(kind, "198.51.100.7").split("|")[0]);
+    expect(labels).toEqual(["address", "account", "user"]);
+    expect(new Set([...labels, "log-client"]).size).toBe(4);
+  });
+
+  it("so the keyed hashes differ too, for one value under every kind (control)", () => {
+    const key = randomBytes(32).toString("base64url");
+    const value = "11111111-1111-4111-8111-111111111111";
+    const hashes = KINDS.map((kind) => hmacSha256(key, keyMaterial(kind, value)).toString("hex"));
+    expect(new Set(hashes).size).toBe(3);
+  });
+
+  it("the real buckets use the three kinds, and the one user bucket is change password", () => {
+    const byKind = (kind: string) =>
+      Object.entries(RATE_LIMIT_BUCKETS)
+        .filter(([, bucket]) => bucket.key === kind)
+        .map(([name]) => name);
+    expect(byKind("user")).toEqual(["change-password-account"]);
+    expect(new Set(Object.values(RATE_LIMIT_BUCKETS).map((bucket) => bucket.key))).toEqual(
+      new Set(KINDS),
     );
   });
 });

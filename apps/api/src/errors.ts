@@ -1,6 +1,7 @@
 import {
   CSRF_REJECTED_CODE,
   INVALID_CREDENTIALS_CODE,
+  INVALID_CURRENT_PASSWORD_CODE,
   INVALID_TOKEN_CODE,
   type PasswordRejectedCode,
 } from "@saas/shared";
@@ -51,6 +52,18 @@ export function invalidCredentialsBody(requestId: string): ErrorBody {
 /** Every invalid token (ADR 0013): it does not say whether the token was unknown, expired, reused or of another purpose. */
 export function invalidTokenBody(requestId: string): ErrorBody {
   return { error: { code: INVALID_TOKEN_CODE, message: "Invalid or expired token" }, requestId };
+}
+
+/**
+ * A wrong current password at change-password, and a current password that is no longer current because a reset or another change replaced
+ * it in between (note N226). One body for both. The account is the session's own, so there is nothing to enumerate; the cookie is left alone,
+ * because a 401 would tell the client its session is over.
+ */
+export function invalidCurrentPasswordBody(requestId: string): ErrorBody {
+  return {
+    error: { code: INVALID_CURRENT_PASSWORD_CODE, message: "The current password is not correct" },
+    requestId,
+  };
 }
 
 /** A new password the policy refused. The code is the rule, and the message is one fixed sentence, so the password is never echoed. */

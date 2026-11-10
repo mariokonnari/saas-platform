@@ -611,6 +611,41 @@ describe("the real routes in the route table", () => {
         rateLimit: ["login-address", "login-account"],
       },
       { method: "POST", url: "/auth/logout", policy: "session", csrf: "checked", rateLimit: [] },
+      {
+        method: "POST",
+        url: "/auth/forgot-password",
+        policy: "public",
+        csrf: "checked",
+        rateLimit: ["forgot-address", "forgot-account"],
+      },
+      {
+        method: "POST",
+        url: "/auth/resend-verification",
+        policy: "public",
+        csrf: "checked",
+        rateLimit: ["resend-address", "resend-account"],
+      },
+      {
+        method: "POST",
+        url: "/auth/reset-password",
+        policy: "public",
+        csrf: "checked",
+        rateLimit: ["reset-address"],
+      },
+      {
+        method: "POST",
+        url: "/auth/change-password",
+        policy: "session",
+        csrf: "checked",
+        rateLimit: ["change-password-account"],
+      },
+      {
+        method: "POST",
+        url: "/auth/logout-all",
+        policy: "session",
+        csrf: "checked",
+        rateLimit: [],
+      },
     ]);
   });
 });

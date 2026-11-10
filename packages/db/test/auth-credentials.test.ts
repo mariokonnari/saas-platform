@@ -12,6 +12,7 @@ import {
 } from "./support/auth.js";
 import { trackClones, type CloneDatabase } from "./support/harness.js";
 import { newUser, openDatabase } from "./support/seed.js";
+import { waitFor } from "./support/worker-kit.js";
 
 // The credentials repository (auth step, stop 1b; ADR 0013 D2; register row 28), through the PUBLIC API as the RUNTIME role.
 
@@ -147,5 +148,94 @@ describe("credentials: one argon2id hash per user", SLOW, () => {
     expect(await get(user.id)).not.toBeNull();
     await owner.query("DELETE FROM users WHERE id = $1", [user.id]);
     expect(await get(user.id)).toBeNull();
+  });
+});
+
+// Auth stop 5b (the owner's decision (8), note N226): change password verifies the current password OUTSIDE any transaction, so the write must
+// re-read the credential under the user's lock and refuse when it changed in between.
+describe("credentials.replaceIfUnchanged: the compare-and-set of change password", SLOW, () => {
+  const replace = (userId: string, expected: string, next: string) =>
+    withUnscoped(database, (scope) => scope.credentials.replaceIfUnchanged(userId, expected, next));
+
+  it("replaces when the stored hash is still the expected one, and moves password_changed_at (the control)", async () => {
+    const user = await newUser(owner);
+    const first = phc();
+    await set(user.id, first);
+    await owner.query(
+      "UPDATE user_credentials SET password_changed_at = now() - interval '1 day' WHERE user_id = $1",
+      [user.id],
+    );
+    const next = phc();
+    expect(await replace(user.id, first, next)).toBe(true);
+    expect((await get(user.id))?.passwordHash).toBe(next);
+    const { password_changed_at, db_now } = await changedAt(user.id);
+    expect(Math.abs(password_changed_at.getTime() - db_now.getTime())).toBeLessThan(5_000);
+  });
+
+  it("refuses and writes nothing when the hash changed since the check (a reset in between)", async () => {
+    const user = await newUser(owner);
+    const verifiedAgainst = phc();
+    await set(user.id, verifiedAgainst);
+    const byTheReset = phc();
+    await set(user.id, byTheReset);
+    expect(await replace(user.id, verifiedAgainst, phc())).toBe(false);
+    expect((await get(user.id))?.passwordHash).toBe(byTheReset);
+  });
+
+  it("refuses a user with no credential, and never creates one", async () => {
+    const user = await newUser(owner);
+    expect(await replace(user.id, phc(), phc())).toBe(false);
+    expect(await get(user.id)).toBeNull();
+  });
+
+  it("never touches another user's credential (cross-user)", async () => {
+    const a = await newUser(owner);
+    const b = await newUser(owner);
+    const shared = phc();
+    await set(a.id, shared);
+    await set(b.id, shared);
+    expect(await replace(a.id, shared, phc())).toBe(true);
+    expect((await get(b.id))?.passwordHash).toBe(shared);
+  });
+
+  it("refuses a malformed input BEFORE any statement (INVALID_INPUT), with no value in the error", async () => {
+    const user = await newUser(owner);
+    const plaintext = randomBytes(12).toString("hex");
+    for (const args of [
+      [user.id, plaintext, phc()],
+      [user.id, phc(), plaintext],
+      ["not-a-uuid", phc(), phc()],
+    ] as const) {
+      const error = await authError(() => replace(args[0], args[1], args[2]));
+      expect(error.code).toBe("INVALID_INPUT");
+      for (const spelling of spellings(plaintext))
+        expect(everythingAbout(error)).not.toContain(spelling);
+    }
+  });
+
+  it("takes the user's row first: while another transaction holds it, the replace waits (the lock order, note N224)", async () => {
+    const user = await newUser(owner);
+    const current = phc();
+    await set(user.id, current);
+    const holder = await clone.connect("migration");
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE", [user.id]);
+      let settled = false;
+      const replacing = replace(user.id, current, phc()).finally(() => (settled = true));
+      // The replace must be waiting on the users row: a lock request from this database that is not granted.
+      await waitFor(async () => {
+        const { rows } = await owner.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+           WHERE NOT l.granted AND a.datname = current_database()`,
+        );
+        return rows[0]!.n >= 1;
+      }, "the replace to wait on the users row");
+      expect(settled).toBe(false);
+      await holder.query("COMMIT");
+      expect(await replacing).toBe(true);
+    } finally {
+      await holder.end();
+    }
   });
 });

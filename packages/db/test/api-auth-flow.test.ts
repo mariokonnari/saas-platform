@@ -350,3 +350,252 @@ describe("nothing secret reaches a log line, in either process", () => {
     expect(api.logs()).not.toContain(sentinel);
   });
 });
+
+// Auth stop 5b (notes N226 and N227): forgot, reset, resend, change password and logout-all with the real worker.
+
+const forgot = (email: string) => postJson(api, "/auth/forgot-password", { email });
+const resend = (email: string) => postJson(api, "/auth/resend-verification", { email });
+const reset = (token: string, password: string) =>
+  postJson(api, "/auth/reset-password", { token, password });
+const sessionOf = (response: Awaited<ReturnType<typeof login>>) => ({
+  cookie: cookieFor(sessionCookieOf(response) as string),
+  csrfToken: (JSON.parse(response.body) as { csrfToken: string }).csrfToken,
+});
+const linksOf = (mail: { text: string }) =>
+  [...mail.text.matchAll(/https?:\/\/\S+/g)].map((match) => match[0]);
+const mailCount = (email: string) => worker.mails().filter((mail) => mail.to === email).length;
+const emailJobs = async () =>
+  (
+    await owner.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM pgboss.job WHERE name = 'email.send'",
+    )
+  ).rows[0]!.n;
+
+describe("stop 5b: the whole reset path", () => {
+  it(
+    "forgot, the email with /reset#token, reset, every old session rejected, login with the new password, and the password-changed email",
+    SLOW,
+    async () => {
+      const { email, password } = await verifiedAccount();
+      const first = sessionOf(await login(email, password));
+      const second = sessionOf(await login(email, password));
+      const before = mailCount(email);
+
+      expectCheckEmail(await forgot(email));
+      const mail = await worker.waitForMail(email, before + 1);
+      expect(mail.subject).toBe("Reset your password");
+      const url = new URL(linksOf(mail)[0] as string);
+      expect(url.origin).toBe(API_ORIGIN);
+      expect(url.pathname).toBe("/reset");
+      expect(url.search).toBe("");
+      const token = new URLSearchParams(url.hash.slice(1)).get("token") as string;
+      expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+      const next = goodPassword();
+      const done = await reset(token, next);
+      expect(done.status).toBe(200);
+      expect(sessionCookieOf(done)).toBeUndefined();
+      for (const dead of [first, second]) {
+        const me = await api.request("GET", "/auth/me", { headers: { cookie: dead.cookie } });
+        expect(me.status).toBe(401);
+      }
+      expect((await login(email, password)).status).toBe(401);
+      expect((await login(email, next)).status).toBe(200);
+      expect((await reset(token, goodPassword())).status).toBe(400); // a replay
+
+      const changed = await worker.waitForMail(email, before + 2);
+      expect(changed.subject).toBe("Your password was changed");
+      expect(linksOf(changed)).toEqual([`${API_ORIGIN}/login`, `${API_ORIGIN}/forgot-password`]);
+      expect(changed.text).not.toContain("#");
+      expect(changed.html).not.toContain("token");
+      expect(tokenFrom(changed)).toBeUndefined();
+    },
+  );
+
+  it(
+    "the reset token lasts 1 hour by the database's clock, and only its hash is stored",
+    SLOW,
+    async () => {
+      const { email } = await verifiedAccount();
+      const before = mailCount(email);
+      await forgot(email);
+      const token = tokenFrom(await worker.waitForMail(email, before + 1)) as string;
+      const { rows } = await owner.query<{ seconds: number; purpose: string }>(
+        "SELECT extract(epoch FROM expires_at - created_at)::int AS seconds, purpose FROM auth_tokens WHERE token_hash = $1",
+        [tokenDigest(token)],
+      );
+      expect(rows).toEqual([{ seconds: 3600, purpose: "password_reset" }]);
+      const dump = await owner.query<{ text: string }>("SELECT t::text AS text FROM auth_tokens t");
+      const text = dump.rows.map((row) => row.text).join("\n");
+      for (const spelling of spellings(token)) expect(text).not.toContain(spelling);
+    },
+  );
+
+  it(
+    "a second forgot replaces the first link: the first is refused and the second works",
+    SLOW,
+    async () => {
+      const { email } = await verifiedAccount();
+      const before = mailCount(email);
+      await forgot(email);
+      const firstToken = tokenFrom(await worker.waitForMail(email, before + 1)) as string;
+      await forgot(email);
+      const secondToken = tokenFrom(await worker.waitForMail(email, before + 2)) as string;
+      expect(firstToken).not.toBe(secondToken);
+      expect((await reset(firstToken, goodPassword())).status).toBe(400);
+      expect((await reset(secondToken, goodPassword())).status).toBe(200);
+    },
+  );
+
+  it(
+    "forgot for an unverified address sends a verification link, which reset refuses and verify accepts",
+    SLOW,
+    async () => {
+      const email = uniqueAddress();
+      await signUp(email);
+      await worker.waitForMail(email);
+      await forgot(email);
+      const mail = await worker.waitForMail(email, 2);
+      expect(mail.subject).toBe("Confirm your email address");
+      expect(new URL(linksOf(mail)[0] as string).pathname).toBe("/verify");
+      expect((await reset(tokenFrom(mail) as string, goodPassword())).status).toBe(400);
+      expect((await verify(tokenFrom(mail) as string, goodPassword())).status).toBe(200);
+    },
+  );
+});
+
+describe("stop 5b: resend", () => {
+  it(
+    "invalidates the earlier link: the first verification token is refused and the resent one works",
+    SLOW,
+    async () => {
+      const email = uniqueAddress();
+      await signUp(email);
+      const firstToken = tokenFrom(await worker.waitForMail(email, 1)) as string;
+      expectCheckEmail(await resend(email));
+      const secondToken = tokenFrom(await worker.waitForMail(email, 2)) as string;
+      expect(firstToken).not.toBe(secondToken);
+      expect((await verify(firstToken, goodPassword())).status).toBe(400);
+      expect((await verify(secondToken, goodPassword())).status).toBe(200);
+    },
+  );
+
+  it(
+    "a verified address gets the account-exists email with no token (the owner's decision (2), note N226)",
+    SLOW,
+    async () => {
+      const { email } = await verifiedAccount();
+      const before = mailCount(email);
+      const tokens = await owner.query<{ n: number }>("SELECT count(*)::int AS n FROM auth_tokens");
+      expectCheckEmail(await resend(email));
+      const mail = await worker.waitForMail(email, before + 1);
+      expect(mail.subject).toBe("You already have an account");
+      expect(tokenFrom(mail)).toBeUndefined();
+      const after = await owner.query<{ n: number }>("SELECT count(*)::int AS n FROM auth_tokens");
+      expect(after.rows[0]!.n).toBe(tokens.rows[0]!.n);
+    },
+  );
+
+  it("an unknown address gets no email and no job, from resend or forgot", SLOW, async () => {
+    const email = uniqueAddress();
+    const jobs = await emailJobs();
+    expectCheckEmail(await resend(email));
+    expectCheckEmail(await forgot(email));
+    expect(await emailJobs()).toBe(jobs);
+    expect(mailCount(email)).toBe(0);
+  });
+});
+
+describe("stop 5b: change password with the real worker", () => {
+  it("sends the password-changed email, with only the login and reset links", SLOW, async () => {
+    const { email, password } = await verifiedAccount();
+    const session = sessionOf(await login(email, password));
+    const before = mailCount(email);
+    const response = await api.request("POST", "/auth/change-password", {
+      headers: {
+        origin: API_ORIGIN,
+        cookie: session.cookie,
+        "x-csrf-token": session.csrfToken,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ currentPassword: password, newPassword: goodPassword() }),
+    });
+    expect(response.status).toBe(200);
+    const mail = await worker.waitForMail(email, before + 1);
+    expect(mail.subject).toBe("Your password was changed");
+    expect(linksOf(mail)).toEqual([`${API_ORIGIN}/login`, `${API_ORIGIN}/forgot-password`]);
+  });
+});
+
+describe("stop 5b: nothing secret reaches a log line, in either process", () => {
+  it(
+    "the passwords (first, reset, wrong current, changed), the three tokens, the cookies, the CSRF tokens and the address, through every new route",
+    SLOW,
+    async () => {
+      const email = uniqueAddress();
+      await signUp(email);
+      const verifyToken = tokenFrom(await worker.waitForMail(email, 1)) as string;
+      await resend(email);
+      const resentToken = tokenFrom(await worker.waitForMail(email, 2)) as string;
+      const firstPassword = goodPassword();
+      expect((await verify(resentToken, firstPassword)).status).toBe(200);
+      await forgot(email);
+      const resetToken = tokenFrom(await worker.waitForMail(email, 3)) as string;
+      const resetPassword = goodPassword();
+      expect((await reset(resetToken, resetPassword)).status).toBe(200);
+      await worker.waitForMail(email, 4); // password-changed
+      const loggedIn = await login(email, resetPassword);
+      const first = sessionOf(loggedIn);
+      const firstRaw = sessionCookieOf(loggedIn) as string;
+      const changeHeaders = {
+        origin: API_ORIGIN,
+        cookie: first.cookie,
+        "x-csrf-token": first.csrfToken,
+        "content-type": "application/json",
+      };
+      const wrongCurrent = goodPassword();
+      await api.request("POST", "/auth/change-password", {
+        headers: changeHeaders,
+        body: JSON.stringify({ currentPassword: wrongCurrent, newPassword: goodPassword() }),
+      });
+      const changedPassword = goodPassword();
+      const changed = await api.request("POST", "/auth/change-password", {
+        headers: changeHeaders,
+        body: JSON.stringify({ currentPassword: resetPassword, newPassword: changedPassword }),
+      });
+      expect(changed.status).toBe(200);
+      await worker.waitForMail(email, 5); // password-changed
+      const rotatedRaw = sessionCookieOf(changed) as string;
+      const rotatedCsrf = (JSON.parse(changed.body) as { csrfToken: string }).csrfToken;
+      const out = await api.request("POST", "/auth/logout-all", {
+        headers: { origin: API_ORIGIN, cookie: cookieFor(rotatedRaw), "x-csrf-token": rotatedCsrf },
+      });
+      expect(out.status).toBe(204);
+      await reset(resetToken, goodPassword()); // a replay, answered as a refusal
+      await api.flushLogs();
+
+      const logs = `${api.logs()}\n${worker.logs()}`;
+      for (const secret of [
+        verifyToken,
+        resentToken,
+        resetToken,
+        firstPassword,
+        resetPassword,
+        wrongCurrent,
+        changedPassword,
+        firstRaw,
+        first.csrfToken,
+        rotatedRaw,
+        rotatedCsrf,
+        email,
+      ]) {
+        for (const spelling of spellings(secret)) expect(logs).not.toContain(spelling);
+      }
+      // The control: the check reads the right streams.
+      expect(logs).toContain("/auth/reset-password");
+      expect(logs).toContain("/auth/change-password");
+      expect(logs).toContain("/auth/logout-all");
+      expect(logs).toContain("email sent");
+    },
+  );
+});

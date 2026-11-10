@@ -279,7 +279,7 @@ To see the rows: `docker compose exec postgres psql -U saas_dev -d saas_dev -c "
 
 ## Try the auth flow without the web app
 
-The screens arrive later, so this drives sign-up, verification, login and logout by hand from **Windows PowerShell 5.1**. It was run exactly as written on 2026-11-09.
+The screens arrive later, so this drives sign-up, verification, login, logout, forgot password and reset by hand from **Windows PowerShell 5.1**. Steps 1 to 7 were run exactly as written on 2026-11-09; steps 8 to 10 on 2026-11-10.
 
 **Before you start.** Your `.env` must have `APP_BASE_URL`, `RATE_LIMIT_KEY_SECRET`, `MAIL_FROM` and the mail settings of `.env.example`, and the role URLs of `.env.example`. Then, in three terminals:
 
@@ -350,10 +350,35 @@ Invoke-RestMethod -Uri "$api/auth/me" -WebSession $session | ConvertTo-Json
 Invoke-RestMethod -Uri "$api/auth/me" -WebSession $session
 ```
 
+**8. Forgot the password.** Should print `status: check_email`. It is the same answer for an unknown address, which gets no email; an address that was never verified gets a new "Confirm your email address" instead. Log in first (step 4) if you want to see the reset end that session too.
+
+```powershell
+Invoke-RestMethod -Method Post -Uri "$api/auth/forgot-password" -Headers $origin -ContentType $json -Body (@{ email = $email } | ConvertTo-Json)
+```
+
+**9. Copy the reset token and choose a new password.** In Mailpit, open "Reset your password". The link looks like `http://127.0.0.1:5180/reset#token=...` and works for 1 hour; copy the text after `#token=`. The reset should print `status: password_reset`. It signs you out everywhere and does not log you in. A second email, "Your password was changed", arrives with a login link and a reset link and no token. The same token again is a `400` with `invalid_or_expired_token`, and so is the verification token of step 2.
+
+```powershell
+$resetToken = 'paste the reset token here'
+$newPassword = 'another horse battery ' + (Get-Random)
+Invoke-RestMethod -Method Post -Uri "$api/auth/reset-password" -Headers $origin -ContentType $json -Body (@{ token = $resetToken; password = $newPassword } | ConvertTo-Json)
+```
+
+**10. The old session and the old password are dead, and the new password works.** The first line fails with `401` (the cookie of step 4, if you logged in again before step 8). The second fails with `401` and `invalid_credentials`. The third prints `200`.
+
+```powershell
+Invoke-RestMethod -Uri "$api/auth/me" -WebSession $session
+Invoke-RestMethod -Method Post -Uri "$api/auth/login" -Headers $origin -ContentType $json -Body (@{ email = $email; password = $password } | ConvertTo-Json)
+(Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$api/auth/login" -Headers $origin -ContentType $json -Body (@{ email = $email; password = $newPassword } | ConvertTo-Json)).StatusCode
+```
+
+Changing the password while logged in is `POST /auth/change-password` with `{ currentPassword, newPassword }`, the session and the `X-CSRF-Token`, like step 6. It answers a new `csrfToken` and a new cookie, and the old cookie stops working. `POST /auth/logout-all` ends every session of the account.
+
 | What you see | What it means |
 |---|---|
 | `403` with `csrf_rejected` | The `Origin` is not the origin of `APP_BASE_URL`, or the `X-CSRF-Token` is missing or wrong. The API log has the reason as a code. |
-| `429` with `rate_limited` | A limit: for example 3 sign-ups per email per hour. Wait for the `Retry-After` seconds, or use another address. |
+| `429` with `rate_limited` | A limit: for example 3 sign-ups per email per hour, 3 forgot-password requests per email per hour, or 5 password changes per account per hour. Wait for the `Retry-After` seconds, or use another address. |
+| `400` with `invalid_current_password` | Change password: the current password is wrong, or it was changed (by a reset, say) since you typed it. The session is kept. |
 | No email in Mailpit | The worker is not running, or `SMTP_HOST` and `SMTP_PORT` differ from `.env.example`. |
 
 ## Checks

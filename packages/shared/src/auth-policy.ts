@@ -151,8 +151,8 @@ export function sessionSettingsProblems(
   return problems;
 }
 
-// Rate limits (auth stop 4; ADR 0013 D4). The ONE place their numbers live. `key` says what a bucket counts: the client's address or the
-// submitted account. Sign-up has an account bucket although D4 lists it per address only: it sends an email even for an existing account, so
+// Rate limits (auth stop 4; ADR 0013 D4). The ONE place their numbers live. `key` says what a bucket counts: the client's address, the
+// submitted account (the email in the body), or the signed-in user (the session's user id, for a route whose body names no email). Sign-up has an account bucket although D4 lists it per address only: it sends an email even for an existing account, so
 // without one, many addresses could flood one inbox (note N220).
 const MINUTES_15 = 15 * 60;
 const HOUR = 60 * 60;
@@ -167,6 +167,11 @@ export const RATE_LIMIT_BUCKETS = {
   "forgot-account": { key: "account", max: 3, windowSeconds: HOUR },
   "resend-address": { key: "address", max: 10, windowSeconds: HOUR },
   "resend-account": { key: "account", max: 3, windowSeconds: HOUR },
+  // Not in D4, like verify: each attempt costs one password hash (the owner's decision, note N226).
+  "reset-address": { key: "address", max: 30, windowSeconds: MINUTES_15 },
+  // Not in D4 (the owner's decision, note N226). Counted per USER, so a stolen session cannot guess the current password faster than 5 an
+  // hour: far below the 40 an hour of login per account, so it is never a better oracle than the login form. Every attempt counts.
+  "change-password-account": { key: "user", max: 5, windowSeconds: HOUR },
 } as const;
 
 export type RateLimitBucket = keyof typeof RATE_LIMIT_BUCKETS;
@@ -184,6 +189,9 @@ export const PASSWORD_BUSY_RETRY_SECONDS = 5;
 
 /** How long a verification link stays valid (ADR 0013 D1 rule 4). */
 export const EMAIL_VERIFICATION_TTL_SECONDS = 24 * 60 * 60;
+
+/** How long a password-reset link stays valid (ADR 0013 D1 rule 4). */
+export const PASSWORD_RESET_TTL_SECONDS = 60 * 60;
 
 /** The value in .env.example. Production refuses it. */
 export const RATE_LIMIT_KEY_SECRET_DEV_VALUE = "dev-only-not-a-secret-rate-limit-key-0123456789";

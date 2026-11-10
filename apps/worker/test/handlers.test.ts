@@ -198,6 +198,59 @@ describe("the verify-email template of the handler (ADR 0013, ADR 0005)", () => 
     expect(mailer.sent[0]!.text).toContain("https://app.example.test/forgot-password");
     expect(mailer.sent[0]!.text).not.toContain("#");
   });
+
+  it("password-reset stores only the hash of a RESET token, for 1 hour, and links to /reset with the token in the fragment", async () => {
+    const found = user();
+    const { mailer, run, issued, events } = setup(found, undefined, "password-reset");
+    await run();
+    const sent = mailer.sent[0]!;
+    expect(sent.subject).toBe("Reset your password");
+    const url = new URL(/https:\/\/\S+/.exec(sent.text)?.[0] ?? "");
+    expect(url.pathname).toBe("/reset");
+    expect(url.search).toBe("");
+    const token = tokenIn(sent.text) as string;
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(issued).toHaveLength(1);
+    expect(issued[0]).toMatchObject({
+      userId: found.id,
+      purpose: "password_reset",
+      ttlSeconds: 3600,
+    });
+    expect(Buffer.from(issued[0]!.tokenHash)).toEqual(createHash("sha256").update(token).digest());
+    expect(events).toEqual(["issue", "transaction closed", "send"]);
+  });
+
+  it("password-reset never logs the token, the link or the address", async () => {
+    const found = user();
+    const { mailer, run, logs } = setup(found, undefined, "password-reset");
+    await run();
+    const token = tokenIn(mailer.sent[0]!.text) as string;
+    expect(logs.text()).not.toContain(token);
+    expect(logs.text()).not.toContain("/reset");
+    expect(logs.text()).not.toContain(found.email);
+    expect(logs.text()).toContain("email sent");
+  });
+
+  it("verify-email issues a VERIFICATION token, never a reset one (the template fixes the purpose)", async () => {
+    const { run, issued } = setup(user(), undefined, "verify-email");
+    await run();
+    expect(issued.map((call) => call.purpose)).toEqual(["email_verification"]);
+  });
+
+  it("password-changed issues no token and links only to /login and /forgot-password", async () => {
+    const { mailer, run, issued } = setup(user(), undefined, "password-changed");
+    await run();
+    expect(issued).toEqual([]);
+    const sent = mailer.sent[0]!;
+    expect(sent.subject).toBe("Your password was changed");
+    const links = [...sent.text.matchAll(/https:\/\/\S+/g)].map((match) => match[0]);
+    expect(links).toEqual([
+      "https://app.example.test/login",
+      "https://app.example.test/forgot-password",
+    ]);
+    expect(sent.text).not.toContain("#");
+    expect(sent.html).not.toContain("token");
+  });
 });
 
 describe("the email.send handler", () => {

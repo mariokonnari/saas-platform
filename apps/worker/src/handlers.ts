@@ -2,6 +2,8 @@ import {
   accountExists,
   MailerError,
   messageIdFor,
+  passwordChanged,
+  passwordReset,
   testEmail,
   verifyEmail,
   buildLink,
@@ -10,7 +12,7 @@ import {
 } from "@saas/core";
 import { PermanentJobError, type JobHandlers, type UnscopedScope } from "@saas/db";
 import type { EmailTemplate } from "@saas/shared";
-import { issueVerificationToken } from "./verification-token.js";
+import { issuePasswordResetToken, issueVerificationToken } from "./email-tokens.js";
 
 /** The part of a logger the handlers need. @saas/core's logger fits. */
 export interface HandlerLog {
@@ -49,7 +51,10 @@ export class MailRejectedError extends PermanentJobError {
 /** Builds a link from the configured base; a secret travels only in `fragment` (ADR 0013 D1 rule 1). */
 type MakeLink = (path: string, fragment?: Readonly<Record<string, string>>) => string;
 
-/** Runs inside the handler's one transaction: `verify-email` stores the token's hash here, so nothing is sent for a token that was not saved. */
+/**
+ * Runs inside the handler's one transaction: `verify-email` and `password-reset` store the token's hash here, so nothing is sent for a token
+ * that was not saved. The template decides the purpose: each case calls the function of email-tokens.ts that fixes it.
+ */
 async function prepareMessage(
   template: EmailTemplate,
   user: { id: string; name: string },
@@ -66,6 +71,18 @@ async function prepareMessage(
     }
     case "account-exists":
       return accountExists({
+        name,
+        loginLink: link("/login"),
+        resetLink: link("/forgot-password"),
+      });
+    case "password-reset": {
+      const token = await issuePasswordResetToken(scope, user.id);
+      // `/reset#token=...`, the path of ADR 0013 D1 rule 1 (the owner's decision (3), note N226).
+      return passwordReset({ name, link: link("/reset", { token }) });
+    }
+    case "password-changed":
+      // No token and no link that changes anything (note N226).
+      return passwordChanged({
         name,
         loginLink: link("/login"),
         resetLink: link("/forgot-password"),

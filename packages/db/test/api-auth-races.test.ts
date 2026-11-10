@@ -2,13 +2,19 @@ import type pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, it } from "vitest";
 import { withUnscoped, type Database } from "../src/index.js";
 import { startApiServer, type ApiServer } from "./support/api-server.js";
+import { phc } from "./support/auth.js";
 import {
   emailToken,
   goodPassword,
   issueToken,
+  loginAs,
+  postAs,
   postJson,
+  sessionRows,
   storedHash,
   tokenDigest,
+  verifiedUser,
+  PURPOSE,
 } from "./support/auth-flows.js";
 import { trackClones, type CloneDatabase } from "./support/harness.js";
 import { newUser, openDatabase } from "./support/seed.js";
@@ -216,6 +222,263 @@ describe("the lock order: verification racing a resend, in either order", () => 
       ).resolves.toEqual({ userId: second.id });
       proceed.open();
       await holding;
+    },
+  );
+});
+
+// Auth stop 5b (the owner's decision (7), note N226). Reset and resend share no row through the routes (a reset token exists only for a
+// verified account, resend issues one only for an unverified one), so the race on a token is reset against FORGOT: a second issue of the
+// reset token. The other race that shares rows is reset against change password.
+
+const resetIssue = (userId: string, tokenHash: Uint8Array = tokenDigest(emailToken())) =>
+  withUnscoped(database, (scope) =>
+    scope.authTokens.issue({ userId, purpose: "password_reset", tokenHash, ttlSeconds: 3600 }),
+  );
+
+describe("stop 5b: reset racing forgot (a second issue of the reset token)", () => {
+  it(
+    "the forced interleaving: the reset's consume holds the user, the issuer waits, then both commit and the new token is the live one",
+    SLOW,
+    async () => {
+      const user = await newUser(owner);
+      const token = await issueToken(database, user.id, PURPOSE.reset);
+      const consumed = gate();
+      const proceed = gate();
+      const resetting = withUnscoped(database, async (scope) => {
+        const result = await scope.authTokens.consume("password_reset", tokenDigest(token));
+        consumed.open();
+        await proceed.opened;
+        await scope.credentials.set(user.id, phc());
+        await scope.sessions.deleteAllForUser(user.id);
+        return result;
+      });
+      await consumed.opened;
+      const newHash = tokenDigest(emailToken());
+      const issuing = resetIssue(user.id, newHash);
+      await someoneIsWaiting();
+      proceed.open();
+
+      const [reset, issued] = await Promise.allSettled([resetting, issuing]);
+
+      expect(reset).toEqual({ status: "fulfilled", value: { userId: user.id } });
+      expect(issued.status).toBe("fulfilled");
+      const live = await owner.query<{ token_hash: Buffer }>(
+        "SELECT token_hash FROM auth_tokens WHERE user_id = $1 AND purpose = 'password_reset' AND consumed_at IS NULL",
+        [user.id],
+      );
+      expect(live.rows.map((row) => row.token_hash.toString("hex"))).toEqual([
+        Buffer.from(newHash).toString("hex"),
+      ]);
+    },
+  );
+
+  it(
+    "the real reset route against an issue, 30 rounds in random order: no deadlock, no 500",
+    SLOW,
+    async () => {
+      for (let round = 0; round < 30; round += 1) {
+        await owner.query("DELETE FROM rate_limits");
+        const user = await newUser(owner);
+        const token = await issueToken(database, user.id, PURPOSE.reset);
+        const jitter = () => new Promise((resolve) => setTimeout(resolve, Math.random() * 40));
+        const [reset, issued] = await Promise.allSettled([
+          jitter().then(() =>
+            postJson(api, "/auth/reset-password", { token, password: goodPassword() }),
+          ),
+          jitter().then(() => resetIssue(user.id)),
+        ]);
+        expect(issued.status, `round ${round}: issue`).toBe("fulfilled");
+        const status = reset.status === "fulfilled" ? reset.value.status : 0;
+        expect([200, 400], `round ${round}: reset answered ${status}`).toContain(status);
+      }
+      await api.flushLogs();
+      expect(api.logs()).not.toContain("40P01");
+    },
+  );
+});
+
+describe("stop 5b: reset racing change password", () => {
+  it(
+    "20 rounds in random order: no deadlock and no 500, and at the end NO session survives and the reset's password is the one that logs in",
+    SLOW,
+    async () => {
+      const changes = new Set<number>();
+      for (let round = 0; round < 20; round += 1) {
+        await owner.query("DELETE FROM rate_limits");
+        const user = await verifiedUser(owner, api, database);
+        const session = await loginAs(api, user.email, user.password);
+        const token = await issueToken(database, user.id, PURPOSE.reset);
+        const resetPassword = goodPassword();
+        const jitter = () => new Promise((resolve) => setTimeout(resolve, Math.random() * 40));
+        const [reset, changed] = await Promise.all([
+          jitter().then(() =>
+            postJson(api, "/auth/reset-password", { token, password: resetPassword }),
+          ),
+          jitter().then(() =>
+            postAs(api, "/auth/change-password", session, {
+              currentPassword: user.password,
+              newPassword: goodPassword(),
+            }),
+          ),
+        ]);
+        expect(reset.status, `round ${round}: reset`).toBe(200);
+        expect([200, 400, 401], `round ${round}: change answered ${changed.status}`).toContain(
+          changed.status,
+        );
+        changes.add(changed.status);
+        // Either the change came first and the reset deleted its new session, or the reset came first and the change was refused.
+        expect(await sessionRows(owner, user.id), `round ${round}: sessions`).toBe(0);
+        const loginWith = (password: string) =>
+          postJson(api, "/auth/login", { email: user.email, password });
+        expect(
+          (await loginWith(resetPassword)).status,
+          `round ${round}: the reset's password`,
+        ).toBe(200);
+      }
+      await api.flushLogs();
+      expect(api.logs()).not.toContain("40P01");
+      expect(api.logs()).not.toContain('"request failed"');
+      expect(changes.size).toBeGreaterThan(0);
+    },
+  );
+});
+
+describe("stop 5b: reset and resend do not wait for each other (control: they share no row)", () => {
+  it(
+    "while a reset's transaction holds its user, a resend for an unverified user answers and its issue commits",
+    SLOW,
+    async () => {
+      const verified = await newUser(owner);
+      const unverified = await newUser(owner);
+      const token = await issueToken(database, verified.id, PURPOSE.reset);
+      const proceed = gate();
+      const consumed = gate();
+      const holding = withUnscoped(database, async (scope) => {
+        await scope.authTokens.consume("password_reset", tokenDigest(token));
+        consumed.open();
+        await proceed.opened;
+      });
+      await consumed.opened;
+      try {
+        expect(
+          (await postJson(api, "/auth/resend-verification", { email: unverified.email })).status,
+        ).toBe(202);
+        await expect(issue(unverified.id)).resolves.toBeUndefined();
+        expect(await waiters()).toBe(0);
+      } finally {
+        proceed.open();
+        await holding;
+      }
+    },
+  );
+});
+
+describe("stop 5b: the users row comes FIRST on the reset and change-password paths (the lock order, read from the locks)", () => {
+  /**
+   * Holds the user's row from a connection of the test, sends the real request, waits until it blocks, and then probes each later row
+   * with FOR UPDATE NOWAIT from a third connection. If the path took its users lock first, it holds nothing else while it waits, so every
+   * probe succeeds; a path that locked a token, credential or session row before the users row makes a probe fail with 55P03.
+   */
+  async function probeWhileBlocked(
+    userId: string,
+    send: () => Promise<{ status: number }>,
+    rows: readonly [table: string, where: string, value: unknown][],
+  ): Promise<{ locked: string[]; status: number }> {
+    const holder = await clone.connect("migration");
+    const prober = await clone.connect("migration");
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE", [userId]);
+      const pending = send();
+      await someoneIsWaiting();
+      const locked: string[] = [];
+      for (const [table, where, value] of rows) {
+        await prober.query("BEGIN");
+        try {
+          await prober.query(`SELECT 1 FROM ${table} WHERE ${where} FOR UPDATE NOWAIT`, [value]);
+        } catch (error) {
+          if ((error as { code?: string }).code !== "55P03") throw error;
+          locked.push(table);
+        } finally {
+          await prober.query("ROLLBACK");
+        }
+      }
+      await holder.query("COMMIT");
+      return { locked, status: (await pending).status };
+    } finally {
+      await holder.end();
+      await prober.end();
+    }
+  }
+
+  it(
+    "reset: while it waits for the users row it holds no token, credential or session row, then succeeds",
+    SLOW,
+    async () => {
+      const user = await verifiedUser(owner, api, database);
+      await loginAs(api, user.email, user.password);
+      const token = await issueToken(database, user.id, PURPOSE.reset);
+      const { locked, status } = await probeWhileBlocked(
+        user.id,
+        () => postJson(api, "/auth/reset-password", { token, password: goodPassword() }),
+        [
+          ["auth_tokens", "token_hash = $1", tokenDigest(token)],
+          ["user_credentials", "user_id = $1", user.id],
+          ["sessions", "user_id = $1", user.id],
+        ],
+      );
+      expect(locked).toEqual([]);
+      expect(status).toBe(200);
+    },
+  );
+
+  it(
+    "change password: while it waits for the users row it holds no credential or session row, then succeeds",
+    SLOW,
+    async () => {
+      const user = await verifiedUser(owner, api, database);
+      const session = await loginAs(api, user.email, user.password);
+      const { locked, status } = await probeWhileBlocked(
+        user.id,
+        () =>
+          postAs(api, "/auth/change-password", session, {
+            currentPassword: user.password,
+            newPassword: goodPassword(),
+          }),
+        [
+          ["user_credentials", "user_id = $1", user.id],
+          ["sessions", "user_id = $1", user.id],
+        ],
+      );
+      expect(locked).toEqual([]);
+      expect(status).toBe(200);
+    },
+  );
+
+  it(
+    "control: the probe does see a lock: a credential row locked by the holder is reported",
+    SLOW,
+    async () => {
+      const user = await verifiedUser(owner, api, database);
+      const holder = await clone.connect("migration");
+      const prober = await clone.connect("migration");
+      try {
+        await holder.query("BEGIN");
+        await holder.query("SELECT 1 FROM user_credentials WHERE user_id = $1 FOR UPDATE", [
+          user.id,
+        ]);
+        await prober.query("BEGIN");
+        await expect(
+          prober.query("SELECT 1 FROM user_credentials WHERE user_id = $1 FOR UPDATE NOWAIT", [
+            user.id,
+          ]),
+        ).rejects.toMatchObject({ code: "55P03" });
+        await prober.query("ROLLBACK");
+        await holder.query("ROLLBACK");
+      } finally {
+        await holder.end();
+        await prober.end();
+      }
     },
   );
 });

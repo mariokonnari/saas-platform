@@ -1,10 +1,12 @@
-// Deliberate violations: the five sensitive data functions used outside the auth module, in every spelling the rule reads.
+// Deliberate violations: the sensitive data functions used outside the auth module, in every spelling the rule reads.
 // Linted as "apps/api/src/auth-callers-violations.ts".
 
 // expect: no-restricted-syntax auth:sensitive-callers sessions-create
 scope.sessions.create({ userId });
 // expect: no-restricted-syntax auth:sensitive-callers credentials-set
 scope.credentials.set({ userId, passwordHash });
+// expect: no-restricted-syntax auth:sensitive-callers credentials-replace
+scope.credentials.replaceIfUnchanged(userId, expected, next);
 // expect: no-restricted-syntax auth:sensitive-callers tokens-issue
 scope.authTokens.issue({ userId, purpose });
 // expect: no-restricted-syntax auth:sensitive-callers tokens-consume

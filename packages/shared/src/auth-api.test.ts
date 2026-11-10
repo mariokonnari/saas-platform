@@ -2,12 +2,19 @@ import { describe, expect, it } from "vitest";
 import {
   authMeQuerySchema,
   authMeResponseSchema,
+  changePasswordBodySchema,
+  changePasswordResponseSchema,
+  checkEmailResponseSchema,
   CSRF_HEADER,
   CSRF_REJECTED_CODE,
+  emailOnlyBodySchema,
   INVALID_CREDENTIALS_CODE,
+  INVALID_CURRENT_PASSWORD_CODE,
   INVALID_TOKEN_CODE,
   loginBodySchema,
   PASSWORD_REJECTED_CODES,
+  resetPasswordBodySchema,
+  resetPasswordResponseSchema,
   signUpBodySchema,
   signUpResponseSchema,
   USER_NAME_MAX_LENGTH,
@@ -138,5 +145,44 @@ describe("the bodies of the auth routes", () => {
       "password_too_long",
       "password_too_short",
     ]);
+  });
+});
+
+describe("stop 5b: the bodies of forgot, resend, reset and change password", () => {
+  it("forgot and resend take an email and nothing else, and answer the sign-up body", () => {
+    expect(emailOnlyBodySchema.safeParse({ email: "a@example.test" }).success).toBe(true);
+    expect(emailOnlyBodySchema.safeParse({}).success).toBe(false);
+    expect(emailOnlyBodySchema.safeParse({ email: "" }).success).toBe(false);
+    expect(emailOnlyBodySchema.safeParse({ email: "a\n@example.test" }).success).toBe(false);
+    expect(emailOnlyBodySchema.safeParse({ email: "a@example.test", name: "x" }).success).toBe(
+      false,
+    );
+    expect(checkEmailResponseSchema).toBe(signUpResponseSchema);
+  });
+
+  it("reset is the verify shape: a missing or odd token is not a shape error", () => {
+    expect(resetPasswordBodySchema.safeParse({ password: "x" }).success).toBe(true);
+    expect(resetPasswordBodySchema.safeParse({ token: 5, password: "x" }).success).toBe(true);
+    expect(resetPasswordBodySchema.safeParse({ token: "t" }).success).toBe(false);
+    expect(resetPasswordResponseSchema.parse({ status: "password_reset" })).toEqual({
+      status: "password_reset",
+    });
+  });
+
+  it("change password: two strings named so the redaction covers them, and nothing else", () => {
+    expect(
+      changePasswordBodySchema.safeParse({ currentPassword: "a", newPassword: "b" }).success,
+    ).toBe(true);
+    expect(changePasswordBodySchema.safeParse({ current: "a", new: "b" }).success).toBe(false);
+    expect(
+      changePasswordBodySchema.safeParse({ currentPassword: "a", newPassword: "b", x: 1 }).success,
+    ).toBe(false);
+    expect(changePasswordResponseSchema.safeParse({ csrfToken: "A".repeat(43) }).success).toBe(
+      true,
+    );
+    expect(changePasswordResponseSchema.safeParse({ csrfToken: "A".repeat(42) }).success).toBe(
+      false,
+    );
+    expect(INVALID_CURRENT_PASSWORD_CODE).toBe("invalid_current_password");
   });
 });

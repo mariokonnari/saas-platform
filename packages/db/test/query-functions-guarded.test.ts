@@ -68,6 +68,7 @@ const UNSCOPED_CALLS: Readonly<Record<string, Arguments>> = {
   "users.markEmailVerified": () => [randomUUID()],
   "credentials.get": () => [randomUUID()],
   "credentials.set": () => [randomUUID(), phc()],
+  "credentials.replaceIfUnchanged": () => [randomUUID(), phc(), phc()],
   "sessions.create": () => [
     {
       idHash: digest(),

@@ -281,24 +281,41 @@ Forgot password and reset (source: [docs/diagrams/0013-reset-sequence.mmd](../di
 
 ```mermaid
 sequenceDiagram
-    %% ADR 0013: forgot password, reset, and the revocation that follows. Designed 2026-11-06.
+    %% ADR 0013: forgot password, reset, and the revocation that follows, AS BUILT in stop 5b (2026-11-10; notes N226 and N227).
     %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
     autonumber
     actor B as Browser (SPA)
     participant API
     participant DB as PostgreSQL
     participant W as Worker
-    participant M as Mailpit
+    participant M as Mail transport
 
-    B->>API: POST /auth/forgot-password {email} (rate limit per IP and per email hash)
-    API->>DB: find user, enqueue email.send {userId, password-reset} only if a verified account exists (an unverified one gets verify-email)
-    API-->>B: 202 for every case, unknown addresses included
-    W->>DB: delete the live reset token, store SHA-256 of a new one (1 h)
-    W->>M: email with /reset with the token in the fragment
-    B->>API: POST /auth/reset-password {token, password}
-    API->>DB: one transaction: consume token, store the new hash, delete ALL of the user's sessions
-    API-->>B: 200 (no auto-login), every old cookie is dead on its next request
-    Note over B,API: The same token POSTed again, or after 1 h, gets the one 400 invalid_or_expired_token
+    B->>API: POST /auth/forgot-password {email} (CSRF layer 1, then the limits: 10 per address and 3 per email an hour)
+    API->>DB: one transaction: find the user by the address, and enqueue email.send {userId, template} only if one exists
+    Note over API,DB: verified: password-reset. Unverified: verify-email (it has no password to reset). Unknown: no job, the one stated difference (one enqueue fewer)
+    API-->>B: 202 check_email, byte for byte the same for all three
+    W->>DB: one transaction (email-tokens.ts, purpose fixed): lock the users row, replace the live reset token with the SHA-256 of a new one (1 h)
+    W->>M: email with /reset and the token in the URL fragment, sent after the transaction has closed
+    B->>B: the user clicks the link, the SPA reads the fragment, then scrubs the URL (replaceState)
+    B->>API: POST /auth/reset-password {token, password} (CSRF layer 1, then 30 per address per 15 min)
+    alt the password fails a rule that needs no account
+        API-->>B: 400 with its code, nothing consumed, no hash
+    else the token is malformed or missing
+        API-->>B: 400 invalid_or_expired_token, with no database read
+    else
+        API->>API: hash the new password outside any transaction (a full gate is a 503 and consumes nothing)
+        API->>DB: one transaction in the lock order: read the token's user, lock the users row, consume the token (UPDATE ... WHERE live)
+        alt no token was consumed (unknown, expired, reused, a verification token)
+            API-->>B: the one 400 invalid_or_expired_token
+        else the password equals the address or its local part
+            DB-->>API: rollback, so the token stays usable
+            API-->>B: 400 password_rejected
+        else
+            API->>DB: store the new hash, delete EVERY session of the user, enqueue email.send {userId, password-changed}, commit
+            API-->>B: 200 password_reset, no cookie: no auto-login, and every old cookie gets the 401 on its next request
+            W->>M: "Your password was changed": a login link and a reset link, no token
+        end
+    end
 ```
 
 The CSRF layers (source: [docs/diagrams/0013-csrf-layers.mmd](../diagrams/0013-csrf-layers.mmd)):
@@ -678,7 +695,7 @@ sequenceDiagram
 
 ### 2026-11-09: stop 5a built sign-up, verification, login and logout; what the build settled
 
-- **The worker may call `authTokens.issue` from one file (decided by the owner).** This changes the stop 3a amendment above, which allows the five sensitive functions only in `apps/api/src/auth`; that rule contradicted D1 and ADR 0005, under which the handler makes the token. The API cannot do it instead, because the raw token would then travel in a job payload. The exception is exactly `apps/worker/src/verification-token.ts` and exactly `authTokens.issue`, held by the lint rule and by the scan in `tools/`. The other four functions stay banned there, and `issue` stays banned in every other worker file. **Strongest argument against:** it weakens a guard, and the worker is a second place that can issue a token.
+- **The worker may call `authTokens.issue` from one file (decided by the owner).** This changes the stop 3a amendment above, which allows the five sensitive functions only in `apps/api/src/auth`; that rule contradicted D1 and ADR 0005, under which the handler makes the token. The API cannot do it instead, because the raw token would then travel in a job payload. The exception is exactly `apps/worker/src/verification-token.ts` (renamed `apps/worker/src/email-tokens.ts` in stop 5b, with a second fixed-purpose function: the amendment of 2026-11-10 below) and exactly `authTokens.issue`, held by the lint rule and by the scan in `tools/`. The other four functions stay banned there, and `issue` stays banned in every other worker file. **Strongest argument against:** it weakens a guard, and the worker is a second place that can issue a token.
 - **"Idempotent" for logout means the state, not the status (decided by the owner).** The flow table's `204, cookie cleared, idempotent` cannot hold on a `session` route: the guard answers a dead cookie with its 401 before any handler runs. A repeated logout therefore gets that 401, which also clears the cookie. Two concurrent logouts give one 204 and either a 204 or the 401, depending on which side of the first delete the second guard read falls. **Strongest argument against:** the SPA must treat a 401 on logout as done (stop 7).
 - **A weak password at verify (the flow table had no row; decided by the owner).** The policy runs first, in the API's usual error shape, with a code for each rule that does not depend on the account: `password_too_short`, `password_too_long`, `password_too_common`, `password_invalid_characters`. The rule that does (the password equals the address or its local part) can run only after the token says whose address it is, so it runs after consume, rolls back and answers the generic `password_rejected`. The token stays usable in both cases. A bad token with a weak password gets the password's code, so the order of the checks is visible; it reveals nothing about any account or token.
 - **Verify has a rate limit, which D4 does not list (decided by the owner):** `verify-address`, 30 per address per 15 minutes, as login per address, because each attempt costs one hash.
@@ -725,3 +742,62 @@ sequenceDiagram
 
 - **The original text above is unchanged, except** the embedded flows diagram (CLAUDE.md rule 10).
 - **Caused by:** the owner's conditions on stop 5a (note N224 in the brief).
+
+### 2026-11-10: stop 5b built forgot password, reset, resend, change password and log out everywhere; what the build settled
+
+- **A `password-changed` email (decided by the owner; this changes the flow table, whose email column for reset and change password says "none", and "Further rules", which lists three new templates).** After a successful reset and a successful change, `email.send {userId, password-changed}` is enqueued in the same transaction as the new hash. It holds **no token**, and its only links are `/login` and `/forgot-password`, so it changes nothing; it tells the real owner when someone else changed the password. **Strongest argument against:** it prevents nothing, it only informs after the fact, and every reset now sends two emails.
+- **Resend for a verified address sends `account-exists` ("as sign-up", the flow table; decided by the owner).** An unverified account gets a new verification link, which replaces the earlier one (`issue`); an unknown address gets nothing, because resend takes no name and so creates no account. **Forgot** sends `password-reset` to a verified account, `verify-email` to an unverified one (it has no password to reset), and nothing to an unknown address. Every case of both answers `202`, byte for byte the same body (a 202 carries no request id; only an error body does).
+- **The reset link is `/reset#token=...` (D1 rule 1, kept by the owner),** valid 1 hour by the database's clock.
+- **The worker's one token file is `apps/worker/src/email-tokens.ts` (decided by the owner; renames the file of the stop 5a amendment).** It has two functions, `issueVerificationToken` and `issuePasswordResetToken`; each fixes its purpose and its lifetime and takes no purpose, so the template that calls it decides which token it gets. The lint block and the scan name the new file and still allow only `authTokens.issue` there; a new check reads the file's `issue` calls and requires exactly one `purpose: "email_verification"` and one `purpose: "password_reset"`, as lower-case literals, with no spread and no second `purpose` in the argument. **Strongest argument against:** one file now issues two purposes, and the purpose check reads text, so a value that flows into the call through a variable is refused rather than understood.
+- **Reset follows the order of verify (N221):** the rules that need no account first, then the token's shape, then the hash outside any transaction; the rule that needs the address after consume, with the rollback; the same codes. Then, in one transaction in the lock order (consume holds the users row): the new hash, **every** session of the user deleted, the `password-changed` job. The answer is `200 {status: "password_reset"}` and **no cookie**. Every invalid token (unknown, expired, reused, a verification token, malformed, missing) is the one `400 invalid_or_expired_token`, and verify refuses a reset token in the same way.
+- **Two limits D4 does not list (decided by the owner).** `reset-address`: 30 per address per 15 minutes, like verify, because each attempt costs one hash. `change-password-account`: **5 per user per hour, every attempt counted**, far below login's 40 an hour per account, so a stolen session is never a better password oracle than the login form. Its key is a new kind, the session's user id, keyed under its **own label** (`user|`), so it cannot equal a key of another kind (`address|`, `account|`) or the log pseudonym (`log-client|`); a test holds that the labels are distinct and that no material of one kind equals one of another. **Strongest argument against:** five typos lock a person out of changing their password for up to an hour (reset by email still works).
+- **Change password, and what each refusal answers.** The body is `{currentPassword, newPassword}`, not the flow table's `{current, new}`, so the logger's key redaction (`password`) covers both names. The new password's policy runs first, the address rule included (the account is the session's own). A wrong current password is **one `400 invalid_current_password`**, and the cookie is left (a 401 would tell the client its session is over). On success: every OTHER session deleted, the current one replaced by a new id and a new CSRF token (the old cookie stops working), the job enqueued, all in one transaction, and the answer is `200 {csrfToken}` with the new cookie.
+- **The window between the check and the write, closed (decided by the owner).** The current password is checked outside any transaction, because no hash runs inside one. A reset that commits in that window would otherwise be overwritten, and the change would hand a fresh session to whoever held the stolen one. The change's transaction therefore (1) locks the users row first (the lock order), (2) replaces the hash only if it is still the one checked, in one `UPDATE ... WHERE password_hash = expected` (`credentials.replaceIfUnchanged`, a new sensitive function in the auth module's list, lint and scan), and answers the same `400 invalid_current_password` if it is not, and (3) requires its own session to still exist, or rolls back and answers the one 401 that clears the cookie. Forced tests hold the change's check in the password gate and commit a reset, a logout-all, or a bare change of the hash in between.
+- **Log out everywhere** deletes every session of the user, this one included, clears the cookie and answers `204`; a repeat with the dead cookie gets the guard's 401, as logout does (the stop 5a amendment).
+- **The lock order, read from the locks.** While a test's connection holds a user's row, the real reset and change routes block on it, and a probe with `FOR UPDATE NOWAIT` finds their token, credential and session rows free: they take the users row first.
+- **Enumeration, by mechanism, and the stated limit, measured.** For forgot and resend, every path derives nothing, and only the job count differs: 1 (verified), 1 (unverified), 0 (unknown), counted by a test. The statements, by reading the code: the limiter's own transaction (the same on every path), one transaction with one read by address, and the enqueue insert on a known path only. **The local timing script** (`pnpm --filter @saas/db timing:enumeration`, outside `pnpm test`) measured on the development machine (Windows, Node 24.22.0, loopback, 149 rounds): forgot and resend about **18 ms for an unknown address against 26 ms for a known one** at the median, and login about 55 ms against 58 ms. That is a measurement on one machine, not a proof, and it says that **the residual difference this ADR calls "one enqueue insert" is visible to a patient client**: about 8 ms at the median, more than the noise. It is recorded as a stated limit; whether to close it (for example by doing the enqueue after the answer) is the owner's decision (note N227).
+- **Strongest argument against the whole of 5b:** change password now has three refusal paths and a compare-and-set, where a simpler design (lock and read the hash inside the transaction) would put a hash inside a transaction, which the stop 5a amendment forbids. Answer: each refusal is forced by a test, and the hash stays out of every transaction.
+- **Περίληψη:** χτίστηκαν το forgot, το reset, το resend, η αλλαγή κωδικού και το logout-all· μετά από reset ή αλλαγή φεύγει email «άλλαξε ο κωδικός» χωρίς token· το resend σε επιβεβαιωμένο λογαριασμό στέλνει account-exists· ο worker εκδίδει tokens από ένα αρχείο με δύο σταθερούς σκοπούς· η αλλαγή κωδικού κλειδώνει πρώτα τον χρήστη και ξαναελέγχει το hash και το session, ώστε ένα reset στο ενδιάμεσο να υπερισχύει· η μέτρηση έδειξε ότι η άγνωστη διεύθυνση απαντά περίπου 8 ms γρηγορότερα, και αυτό καταγράφεται ως όριο για απόφαση.
+- **Diagrams:** the reset sequence above now shows the flow as built (`docs/diagrams/0013-reset-sequence.mmd`); change password and log out everywhere (source: [docs/diagrams/0013-change-password-sequence.mmd](../diagrams/0013-change-password-sequence.mmd)):
+
+```mermaid
+sequenceDiagram
+    %% ADR 0013: change password and log out everywhere, AS BUILT in stop 5b (2026-11-10; the owner's decisions (6) and (8), notes N226 and N227).
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    autonumber
+    actor B as Browser (SPA)
+    participant API
+    participant DB as PostgreSQL
+    participant R as A concurrent reset
+
+    B->>API: POST /auth/change-password {currentPassword, newPassword}, cookie and X-CSRF-Token
+    Note over API: the guards: CSRF layer 1, the session, CSRF layer 2. Then the limit: 5 per USER an hour, key HMAC of "user|" and the id, every attempt counted
+    API->>DB: read the user and the stored hash, with no lock
+    alt the new password fails the policy (the address rule included: the account is the session's)
+        API-->>B: 400 with its code, before any hash
+    end
+    API->>API: check the current password against the hash just read, then hash the new one, both OUTSIDE any transaction
+    alt the current password is wrong
+        API-->>B: 400 invalid_current_password, the cookie left alone
+    end
+    R->>DB: (the window) a reset commits: new hash, every session deleted
+    API->>DB: one transaction in the lock order: lock the users row, then UPDATE the hash WHERE it is still the one checked (compare-and-set)
+    alt the hash changed since the check (a reset, another change, a rehash)
+        API-->>B: the same 400 invalid_current_password, nothing written, no session created
+    else
+        API->>DB: delete THIS session (it must still exist), then every other session, insert a NEW session, enqueue password-changed
+        alt this session was already gone (a logout-all or a reset in between)
+            DB-->>API: rollback, so the new hash is not stored
+            API-->>B: the one 401 that clears the cookie
+        else
+            API-->>B: 200 {csrfToken} with a new __Host-sid cookie: the old cookie and the old CSRF token stop working
+        end
+    end
+    B->>API: POST /auth/logout-all, cookie and X-CSRF-Token
+    API->>DB: delete every session of the user
+    API-->>B: 204 and a cleared cookie. A repeat with the dead cookie gets the guard's 401, which clears it too
+```
+
+- **Added at the commit (2026-11-10, the owner's decision): the timing difference is accepted as a stated limit, with no equalizer now.** The responses are identical for every case (byte for byte for forgot, resend and sign-up; except the random request id for the errors). **Login equalizes the work by mechanism:** one derivation on every path, against the dummy hash when there is no stored one. **Forgot and resend keep a residual difference of about one enqueue** (about 8 ms over loopback on the development machine), **bounded by the per-email limit**: 3 requests per email per hour, whatever the source address, so one address can be probed only a few times an hour. **Sign-up was measured too and shows no difference above the noise**, because every sign-up path runs the same insert, read and enqueue (a new address writes the user row, an existing one ends in a conflict); the instruction's sentence that sign-up keeps "about one enqueue" did not match the code or the measurement (note N227). **Over a real network the jitter is expected to be larger than the difference; that is not measured here,** and the hardening step measures it and, if the difference is distinguishable, evaluates an outbox design (answer first, look up and enqueue afterwards) with its cost to the at-least-once guarantees (a landing row of the brief). **Strongest argument against accepting:** a patient client with many source addresses is still bounded only per email, and the measurement says the difference is real.
+- **The original text above is unchanged, except** the embedded reset diagram (CLAUDE.md rule 10) and the file name in the stop 5a amendment, which now says the file was renamed (the owner's decision).
+- **Caused by:** stop 5b of the auth step (notes N226 to N228 in the brief).

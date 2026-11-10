@@ -98,6 +98,21 @@ const testRoutes: FastifyPluginAsync = async (scope) => {
     await Promise.all(fillers.splice(0));
     return { released: true };
   });
+  // Stop 5b: the forced interleavings of change password (note N226, decision (8)). `hold` makes every new derivation wait, `held` says how
+  // many wait, and `release-last` runs only the most recent one, so a test can let a reset (whose derivation came second) finish while a
+  // change password still waits in its check of the current password. `release` above then lets the rest go.
+  scope.post("/test/gate/hold", { config: { policy: "public" } }, async () => {
+    holding = true;
+    return { holding };
+  });
+  scope.get("/test/gate/held", { config: { policy: "public" } }, async () => ({
+    held: held.length,
+  }));
+  scope.post("/test/gate/release-last", { config: { policy: "public" } }, async () => {
+    const last = held.pop();
+    last?.();
+    return { released: last === undefined ? 0 : 1 };
+  });
   scope.get("/test/routes", { config: { policy: "public" } }, async () => routeTable(root));
   // Whatever the real logger does with these names, the test reads it from this process's standard output.
   scope.post<{ Body: Record<string, string> }>(

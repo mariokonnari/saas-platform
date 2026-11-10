@@ -95,7 +95,13 @@ export function defineQueues<const R extends QueueRegistry>(registry: R): Readon
 }
 
 /** The transactional emails the worker knows how to build. The template is chosen by name, never by content. */
-export const EMAIL_TEMPLATES = ["test-email", "verify-email", "account-exists"] as const;
+export const EMAIL_TEMPLATES = [
+  "test-email",
+  "verify-email",
+  "account-exists",
+  "password-reset",
+  "password-changed",
+] as const;
 export type EmailTemplate = (typeof EMAIL_TEMPLATES)[number];
 
 /**

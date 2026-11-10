@@ -65,6 +65,38 @@ export const loginBodySchema = z
   })
   .strict();
 
+/** `POST /auth/forgot-password` and `POST /auth/resend-verification`: an address and nothing else. Any address within the size limit is
+ * looked up, as at login: one that could not exist is an unknown account and gets the same 202, not a shape error. */
+export const emailOnlyBodySchema = z
+  .object({ email: z.string().min(1).max(EMAIL_MAX_LENGTH).regex(NO_CONTROL_CHARACTERS) })
+  .strict();
+
+/** The one answer of forgot-password and resend-verification, for every case (ADR 0013): the same body as sign-up's. */
+export const checkEmailResponseSchema = signUpResponseSchema;
+
+/** `POST /auth/reset-password`: the same shape as verify, and for the same reason the token is `unknown`. */
+export const resetPasswordBodySchema = verifyBodySchema;
+
+export const resetPasswordResponseSchema = z
+  .object({ status: z.literal("password_reset") })
+  .strict();
+
+/**
+ * `POST /auth/change-password`. The flow table writes `{current, new}`; the fields are named `currentPassword` and `newPassword` so that the
+ * logger's key-based redaction (`password` is one of its words) covers both if a body is ever logged.
+ */
+export const changePasswordBodySchema = z
+  .object({ currentPassword: z.string(), newPassword: z.string() })
+  .strict();
+
+/** What a successful change answers: the NEW CSRF token, rotated with the session id (ADR 0013 D3 rule 5). */
+export const changePasswordResponseSchema = z
+  .object({ csrfToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/) })
+  .strict();
+
+/** A wrong current password at change-password (note N226). The account is the session's, so there is nothing to enumerate. */
+export const INVALID_CURRENT_PASSWORD_CODE = "invalid_current_password";
+
 /** Every invalid token: unknown, expired, reused, of another purpose, malformed, or a credential already exists (ADR 0013). */
 export const INVALID_TOKEN_CODE = "invalid_or_expired_token";
 

@@ -234,10 +234,11 @@ const NO_CHILD_LOGGER = {
   ],
 };
 
-/** The five data functions that only the API's auth module may call (landing row of stop 1b, note N195). */
+/** The data functions that only the API's auth module may call (landing row of stop 1b, note N195; `replaceIfUnchanged` stop 5b, note N226). */
 const SENSITIVE_FUNCTIONS = [
   ["sessions", "create"],
   ["credentials", "set"],
+  ["credentials", "replaceIfUnchanged"],
   ["authTokens", "issue"],
   ["authTokens", "consume"],
   ["users", "markEmailVerified"],
@@ -247,11 +248,11 @@ const SENSITIVE_FUNCTIONS = [
 const AUTH_ONLY_CALLERS = {
   tag: "auth:sensitive-callers",
   message:
-    "Only the API's auth module (apps/api/src/auth) may use sessions.create, credentials.set, authTokens.issue, authTokens.consume and users.markEmailVerified (notes N195 and N206). Each is an account takeover when reached from the wrong place. This check is by name only: a destructured alias or a variable holding the function is not seen.",
+    "Only the API's auth module (apps/api/src/auth) may use sessions.create, credentials.set, credentials.replaceIfUnchanged, authTokens.issue, authTokens.consume and users.markEmailVerified (notes N195, N206 and N226). Each is an account takeover when reached from the wrong place. This check is by name only: a destructured alias or a variable holding the function is not seen.",
   selectors: SENSITIVE_FUNCTIONS.flatMap(([outer, inner]) => memberPairSelectors(outer, inner)),
 };
 
-/** The same rule for the ONE worker file that may call `authTokens.issue` (the owner's decision, note N221): the other four stay banned. */
+/** The same rule for the ONE worker file that may call `authTokens.issue` (the owner's decisions, notes N221 and N226): the others stay banned. */
 const AUTH_ONLY_CALLERS_EXCEPT_ISSUE = {
   ...AUTH_ONLY_CALLERS,
   selectors: SENSITIVE_FUNCTIONS.filter(
@@ -434,13 +435,13 @@ const PROFILES = [
     scopes: ["apps/worker"],
     boundaries: [...SERVICE_BOUNDARIES, AUTH_ONLY_CALLERS],
   },
-  // One exact file, not a folder (note N221): the worker's verification token. It must come after apps-services, because a later block wins.
+  // One exact file, not a folder (notes N221 and N226): the worker's email tokens. It must come after apps-services, because a later block wins.
   {
-    name: "apps-worker-verification-token",
-    files: ["apps/worker/src/verification-token.ts"],
+    name: "apps-worker-email-tokens",
+    files: ["apps/worker/src/email-tokens.ts"],
     boundaries: [...SERVICE_BOUNDARIES, AUTH_ONLY_CALLERS_EXCEPT_ISSUE],
   },
-  // apps/api: no child logger anywhere (note N188). Its source, but not its tests, may not use the five sensitive data
+  // apps/api: no child logger anywhere (note N188). Its source, but not its tests, may not use the sensitive data
   // functions outside the auth module; the auth module has its own profile, which lifts only that one boundary.
   { name: "apps-api", scopes: ["apps/api"], boundaries: [...SERVICE_BOUNDARIES, NO_CHILD_LOGGER] },
   {

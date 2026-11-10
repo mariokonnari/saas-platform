@@ -9,23 +9,31 @@ import {
   validatePassword,
   type PasswordPolicyReason,
 } from "@saas/core";
-import { withUnscoped, type Database } from "@saas/db";
+import { withUnscoped, type Database, type User } from "@saas/db";
 import {
   authMeQuerySchema,
   authMeResponseSchema,
+  changePasswordBodySchema,
+  changePasswordResponseSchema,
+  checkEmailResponseSchema,
+  emailOnlyBodySchema,
   loginBodySchema,
   PASSWORD_BUSY_RETRY_SECONDS,
+  resetPasswordBodySchema,
+  resetPasswordResponseSchema,
   signUpBodySchema,
   signUpResponseSchema,
   verifyBodySchema,
   verifyResponseSchema,
+  type EmailTemplate,
   type PasswordRejectedCode,
   type SessionSettings,
 } from "@saas/shared";
-import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest, RouteHandlerMethod } from "fastify";
 import {
   errorBody,
   invalidCredentialsBody,
+  invalidCurrentPasswordBody,
   invalidTokenBody,
   passwordRejectedBody,
   temporarilyUnavailableBody,
@@ -39,8 +47,11 @@ import {
   setSessionCookie,
 } from "./session.js";
 
-// The auth routes (ADR 0013, the flow table and its amendments; diagram 0013-auth-flows-sequence.mmd). An `async` plugin, as the route policy
-// requires (note N67). Stop 5a: sign-up, verify, login and logout. Forgot, reset, resend, change-password and logout-all are stop 5b.
+// The auth routes (ADR 0013, the flow table and its amendments; diagrams 0013-auth-flows-sequence.mmd and 0013-reset-sequence.mmd). An
+// `async` plugin, as the route policy requires (note N67). Stop 5a: sign-up, verify, login and logout. Stop 5b: forgot-password,
+// reset-password, resend-verification, change-password and logout-all (notes N226 and N227).
+//
+// THE LOCK ORDER (note N224) on every path that writes: the users row first, then auth_tokens, user_credentials and sessions rows.
 //
 // Every failure body is fixed and the same for known and unknown accounts, except the random request id (the amendment of stop 4).
 
@@ -58,6 +69,9 @@ const rejectionCode = (reasons: readonly PasswordPolicyReason[]): PasswordReject
 /** The password equals the account's address or its local part. Thrown inside the transaction, so the consumed token rolls back. */
 class PasswordMatchesEmail extends Error {}
 
+/** Change password found its own session already deleted (a logout-all or a reset in between). Thrown so the new credential rolls back. */
+class SessionGone extends Error {}
+
 const passwordBusy = (request: FastifyRequest, reply: FastifyReply): FastifyReply =>
   reply
     .code(503)
@@ -71,6 +85,28 @@ export function authRoutes({
   database: Database;
   session: SessionSettings;
 }): FastifyPluginAsync {
+  /**
+   * Forgot-password and resend-verification: one transaction, one read of the address, and a job only when an account exists. Every case gets
+   * the same 202. THE STATED DIFFERENCE (ADR 0013, "Known residual difference"): an unknown address skips the one enqueue insert, so it does
+   * a little less work; the statements of each path are listed in note N227 and the jobs per path are counted by a test.
+   */
+  const emailForAddress =
+    (templateFor: (user: User) => EmailTemplate): RouteHandlerMethod =>
+    async (request, reply) => {
+      const body = emailOnlyBodySchema.safeParse(request.body);
+      if (!body.success) return reply.code(400).send(errorBody(400, request.id));
+      await withUnscoped(database, async (unscoped) => {
+        const user = await unscoped.users.findByEmail(body.data.email);
+        if (user === null) return;
+        await unscoped.jobs.enqueue(
+          "email.send",
+          { userId: user.id, template: templateFor(user) },
+          { correlationId: request.id },
+        );
+      });
+      return reply.code(202).send(checkEmailResponseSchema.parse({ status: "check_email" }));
+    };
+
   return async (scope) => {
     scope.get("/auth/me", { config: { policy: "session" } }, async (request, reply) => {
       if (!authMeQuerySchema.safeParse(request.query).success) {
@@ -251,6 +287,181 @@ export function authRoutes({
           unscoped.sessions.delete(sessionDigest(presented)),
         );
       }
+      clearSessionCookie(reply, session);
+      return reply.code(204).send();
+    });
+
+    // A verified account gets a reset link, an unverified one a fresh verification link (it has no password to reset), an unknown address
+    // nothing. The same 202 for all three (ADR 0013, the flow table).
+    scope.post(
+      "/auth/forgot-password",
+      { config: { policy: "public", rateLimit: ["forgot-address", "forgot-account"] } },
+      emailForAddress((user) =>
+        user.emailVerifiedAt === null ? "verify-email" : "password-reset",
+      ),
+    );
+
+    // "As sign-up" (ADR 0013; the owner's decision (2), note N226): an unverified account gets a new verification link, which replaces the
+    // earlier one (`issue`), and a verified account the account-exists email with no token. An unknown address gets nothing: resend takes no
+    // name, so it creates no account.
+    scope.post(
+      "/auth/resend-verification",
+      { config: { policy: "public", rateLimit: ["resend-address", "resend-account"] } },
+      emailForAddress((user) =>
+        user.emailVerifiedAt === null ? "verify-email" : "account-exists",
+      ),
+    );
+
+    // The same order as verify (note N221): the rules that need no account first, then the token, then the hash outside any transaction; the
+    // rule that needs the address after consume, with the rollback. Then, in ONE transaction that follows the lock order (consume holds the
+    // users row): the new credential, EVERY session of the user deleted, and the password-changed email enqueued. No session is created.
+    scope.post(
+      "/auth/reset-password",
+      { config: { policy: "public", rateLimit: ["reset-address"] } },
+      async (request, reply) => {
+        const body = resetPasswordBodySchema.safeParse(request.body);
+        if (!body.success) return reply.code(400).send(errorBody(400, request.id));
+        const { token, password } = body.data;
+
+        const policy = validatePassword(password);
+        if (!policy.ok) {
+          return reply
+            .code(400)
+            .send(passwordRejectedBody(rejectionCode(policy.reasons), request.id));
+        }
+        if (!isWellFormedEmailToken(token)) {
+          return reply.code(400).send(invalidTokenBody(request.id));
+        }
+
+        let passwordHash: string;
+        try {
+          passwordHash = await hashPassword(password);
+        } catch (error) {
+          if (error instanceof PasswordBusyError) return passwordBusy(request, reply);
+          throw error;
+        }
+
+        let reset: boolean;
+        try {
+          reset = await withUnscoped(database, async (unscoped) => {
+            const consumed = await unscoped.authTokens.consume(
+              "password_reset",
+              emailTokenDigest(token),
+            );
+            if (consumed === null) return false;
+            const user = await unscoped.users.findById(consumed.userId);
+            if (user === null) return false;
+            if (!validatePassword(password, { email: user.email }).ok) {
+              throw new PasswordMatchesEmail();
+            }
+            await unscoped.credentials.set(user.id, passwordHash);
+            await unscoped.sessions.deleteAllForUser(user.id);
+            await unscoped.jobs.enqueue(
+              "email.send",
+              { userId: user.id, template: "password-changed" },
+              { correlationId: request.id },
+            );
+            return true;
+          });
+        } catch (error) {
+          if (error instanceof PasswordMatchesEmail) {
+            return reply.code(400).send(passwordRejectedBody("password_rejected", request.id));
+          }
+          throw error;
+        }
+        if (!reset) return reply.code(400).send(invalidTokenBody(request.id));
+        return resetPasswordResponseSchema.parse({ status: "password_reset" });
+      },
+    );
+
+    // A session route with the CSRF token (the guards). The current password is checked OUTSIDE any transaction (no hash runs inside one), so
+    // the write re-checks under the lock order (the owner's decision (8), note N226), and each refusal has one answer:
+    //   * the new password fails the policy: 400 with its code, before any hash;
+    //   * the current password is wrong: 400 invalid_current_password, the cookie left alone;
+    //   * the credential changed between the check and the write (a reset, another change, a rehash): the same 400, nothing written;
+    //   * this session was deleted in between (a logout-all, a reset): the one 401 that clears the cookie, and the credential rolls back.
+    // On success: every OTHER session deleted, the current one replaced by a new id and a new CSRF token (the old cookie stops working), the
+    // password-changed email enqueued, all in one transaction, and the answer carries the new CSRF token.
+    scope.post(
+      "/auth/change-password",
+      { config: { policy: "session", rateLimit: ["change-password-account"] } },
+      async (request, reply) => {
+        const body = changePasswordBodySchema.safeParse(request.body);
+        if (!body.success) return reply.code(400).send(errorBody(400, request.id));
+        const { currentPassword, newPassword } = body.data;
+        const identity = request.identity;
+        const presented = request.cookies[session.cookieName];
+        if (identity === null || presented === undefined) {
+          return refuseSession(request, reply, session);
+        }
+
+        const account = await withUnscoped(database, async (unscoped) => {
+          const user = await unscoped.users.findById(identity.userId);
+          if (user === null) return null;
+          const credential = await unscoped.credentials.get(user.id);
+          return { user, passwordHash: credential?.passwordHash ?? null };
+        });
+        if (account === null) return refuseSession(request, reply, session);
+
+        const policy = validatePassword(newPassword, { email: account.user.email });
+        if (!policy.ok) {
+          return reply
+            .code(400)
+            .send(passwordRejectedBody(rejectionCode(policy.reasons), request.id));
+        }
+
+        let newHash: string;
+        try {
+          const check = await checkPassword(currentPassword, account.passwordHash);
+          if (!check.ok || account.passwordHash === null) {
+            return reply.code(400).send(invalidCurrentPasswordBody(request.id));
+          }
+          newHash = await hashPassword(newPassword);
+        } catch (error) {
+          if (error instanceof PasswordBusyError) return passwordBusy(request, reply);
+          throw error;
+        }
+        const verifiedAgainst = account.passwordHash;
+
+        let issued: { rawId: string; csrfToken: string } | null;
+        try {
+          issued = await withUnscoped(database, async (unscoped) => {
+            // The users row, then the credential row: the compare-and-set re-reads the hash under the lock.
+            const replaced = await unscoped.credentials.replaceIfUnchanged(
+              identity.userId,
+              verifiedAgainst,
+              newHash,
+            );
+            if (!replaced) return null;
+            // Then the sessions: the current one must still exist, or the new credential rolls back.
+            if (!(await unscoped.sessions.delete(sessionDigest(presented))))
+              throw new SessionGone();
+            await unscoped.sessions.deleteAllForUser(identity.userId);
+            const rotated = await createSessionIn(unscoped, identity.userId, session);
+            await unscoped.jobs.enqueue(
+              "email.send",
+              { userId: identity.userId, template: "password-changed" },
+              { correlationId: request.id },
+            );
+            return rotated;
+          });
+        } catch (error) {
+          if (error instanceof SessionGone) return refuseSession(request, reply, session);
+          throw error;
+        }
+        if (issued === null) return reply.code(400).send(invalidCurrentPasswordBody(request.id));
+        setSessionCookie(reply, issued.rawId, session);
+        return changePasswordResponseSchema.parse({ csrfToken: issued.csrfToken });
+      },
+    );
+
+    // A session route, so the guards prove the cookie and the CSRF token. Every session of the user goes, this one included.
+    scope.post("/auth/logout-all", { config: { policy: "session" } }, async (request, reply) => {
+      const identity = request.identity;
+      if (identity === null) return refuseSession(request, reply, session);
+      await withUnscoped(database, (unscoped) =>
+        unscoped.sessions.deleteAllForUser(identity.userId),
+      );
       clearSessionCookie(reply, session);
       return reply.code(204).send();
     });

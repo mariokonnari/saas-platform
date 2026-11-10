@@ -82,13 +82,25 @@
       "name": "the whole sign-up path with the real worker: no token or address in a payload, a row or a log line (ADR 0005, ADR 0013, note N221)",
       "workspace": "packages/db",
       "files": ["test/api-auth-flow.test.ts"],
-      "minTests": 19
+      "minTests": 28
     },
     {
-      "name": "the lock order of the auth layer: no deadlock in either order, and one winner for one token (ADR 0013, note N224)",
+      "name": "the lock order of the auth layer: no deadlock in either order, and one winner for one token; reset against forgot and against change password (ADR 0013, notes N224 and N227)",
       "workspace": "packages/db",
       "files": ["test/api-auth-races.test.ts"],
-      "minTests": 5
+      "minTests": 12
+    },
+    {
+      "name": "forgot, resend and reset: one answer for every account and every invalid token, the policy first, the rollback, the limits (ADR 0013, note N227)",
+      "workspace": "packages/db",
+      "files": ["test/api-auth-reset.test.ts"],
+      "minTests": 51
+    },
+    {
+      "name": "change password and log out everywhere: rotation, revocation, the per-user limit and the forced writes between the check and the update (ADR 0003, ADR 0013, notes N226 and N227)",
+      "workspace": "packages/db",
+      "files": ["test/api-auth-password.test.ts"],
+      "minTests": 21
     },
     {
       "name": "no data function lets a value out in an error, and the pending list only shrinks (note N224)",

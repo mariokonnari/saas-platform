@@ -139,6 +139,14 @@ describe("the rate limits (ADR 0013 D4)", () => {
       "forgot-account": { key: "account", max: 3, windowSeconds: 3600 },
       "resend-address": { key: "address", max: 10, windowSeconds: 3600 },
       "resend-account": { key: "account", max: 3, windowSeconds: 3600 },
+      "reset-address": { key: "address", max: 30, windowSeconds: 900 },
+      "change-password-account": RATE_LIMIT_BUCKETS["change-password-account"],
+    });
+    // The per-user bucket of change password (note N226), held to its numbers here.
+    expect(RATE_LIMIT_BUCKETS["change-password-account"]).toEqual({
+      key: "user",
+      max: 5,
+      windowSeconds: 3600,
     });
   });
 

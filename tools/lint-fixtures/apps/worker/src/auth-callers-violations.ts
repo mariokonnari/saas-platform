@@ -7,3 +7,6 @@ scope.users.markEmailVerified({ userId });
 // authTokens.issue is banned here too: only verification-token.ts may use it (note N221).
 // expect: no-restricted-syntax auth:sensitive-callers worker-issue
 scope.authTokens.issue({ userId });
+// The compare-and-set of change password (stop 5b, note N226) is banned here too.
+// expect: no-restricted-syntax auth:sensitive-callers worker-replace
+scope.credentials.replaceIfUnchanged(userId, expected, next);

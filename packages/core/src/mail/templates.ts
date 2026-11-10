@@ -64,3 +64,46 @@ export function accountExists({ name, loginLink, resetLink }: AccountExistsInput
       <p>If this was not you, ignore this email.</p>`.toString(),
   };
 }
+
+export interface PasswordResetInput {
+  name: string;
+  /** The reset link, made by the caller with `buildLink`: the token is in its fragment (`/reset#token=...`, ADR 0013 D1 rule 1). */
+  link: string;
+}
+
+/** Sent by forgot-password to a VERIFIED account. The link opens a page where the person chooses a new password; opening it changes nothing. */
+export function passwordReset({ name, link }: PasswordResetInput): RenderedEmail {
+  return {
+    subject: "Reset your password",
+    text: `Hello ${name},\n\nChoose a new password: ${link}\n\nThe link works for 1 hour. Using it signs you out everywhere. If this was not you, ignore this email: your password has not changed.\n`,
+    html: html`<p>Hello ${name},</p>
+      <p><a href="${link}">Choose a new password</a></p>
+      <p>The link works for 1 hour. Using it signs you out everywhere.</p>
+      <p>If this was not you, ignore this email: your password has not changed.</p>`.toString(),
+  };
+}
+
+export interface PasswordChangedInput {
+  name: string;
+  loginLink: string;
+  resetLink: string;
+}
+
+/**
+ * After a successful reset or change (the owner's decision, note N226). It tells the person; it changes nothing: NO token, and only two plain
+ * links, to log in and to ask for a reset (which itself needs the mailbox).
+ */
+export function passwordChanged({
+  name,
+  loginLink,
+  resetLink,
+}: PasswordChangedInput): RenderedEmail {
+  return {
+    subject: "Your password was changed",
+    text: `Hello ${name},\n\nThe password of your account was just changed, and every other session was signed out.\nIf this was you, there is nothing to do. Log in: ${loginLink}\nIf this was not you, reset your password now: ${resetLink}\n`,
+    html: html`<p>Hello ${name},</p>
+      <p>The password of your account was just changed, and every other session was signed out.</p>
+      <p>If this was you, there is nothing to do. <a href="${loginLink}">Log in</a></p>
+      <p>If this was not you, <a href="${resetLink}">reset your password now</a>.</p>`.toString(),
+  };
+}

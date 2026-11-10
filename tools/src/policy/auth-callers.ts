@@ -4,7 +4,8 @@ import { listTs } from "./core-rules.js";
 import { stripComments } from "./db-scoped-layer.js";
 
 // Auth stop 3, item 5 (landing row of stop 1b; notes N195 and N206): only the API's auth module may use `sessions.create`,
-// `credentials.set`, `authTokens.issue`, `authTokens.consume` and `users.markEmailVerified`. Each is an account takeover when
+// `credentials.set`, `credentials.replaceIfUnchanged` (stop 5b, note N226), `authTokens.issue`, `authTokens.consume` and
+// `users.markEmailVerified`. Each is an account takeover when
 // reached from the wrong place (it takes a user id or a hash and cannot know who is asking).
 //
 // This is the SECOND guard behind the lint tag `auth:sensitive-callers`: lint reads one file under its own configuration, and a
@@ -21,6 +22,7 @@ import { stripComments } from "./db-scoped-layer.js";
 export const SENSITIVE_FUNCTIONS: readonly (readonly [group: string, fn: string])[] = [
   ["sessions", "create"],
   ["credentials", "set"],
+  ["credentials", "replaceIfUnchanged"],
   ["authTokens", "issue"],
   ["authTokens", "consume"],
   ["users", "markEmailVerified"],
@@ -29,10 +31,16 @@ export const SENSITIVE_FUNCTIONS: readonly (readonly [group: string, fn: string]
 /** The folder whose files may use them. */
 export const AUTH_MODULE_DIR = "apps/api/src/auth/";
 
-/** The one exception outside that folder (the owner's decision, note N221): an exact file and an exact function. */
+/** The one exception outside that folder (the owner's decisions, notes N221 and N226): an exact file and an exact function. */
 export const AUTH_CALLER_EXCEPTIONS: readonly { file: string; call: string }[] = [
-  { file: "apps/worker/src/verification-token.ts", call: "authTokens.issue" },
+  { file: "apps/worker/src/email-tokens.ts", call: "authTokens.issue" },
 ];
+
+/**
+ * The purposes the exception file may issue, one call each, written as literals (the owner's decision (4), note N226): a function of that
+ * file fixes its purpose, so no template can ask it for another one.
+ */
+export const EXCEPTION_ISSUE_PURPOSES: readonly string[] = ["email_verification", "password_reset"];
 
 /** True when a call outside the auth module is the exact file and function of an exception. */
 export const isAuthCallerException = (call: Pick<AuthCaller, "file" | "call">): boolean =>
@@ -94,4 +102,32 @@ export function scanAuthCallers(repoRoot: string): {
     inside: calls.filter((call) => call.file.startsWith(AUTH_MODULE_DIR)),
     filesRead: files.length,
   };
+}
+
+/**
+ * The `purpose` of every `authTokens.issue(...)` call in `source`, in order: the text of a string literal, or `null` when the call has no
+ * `purpose` property written as `purpose: "<lower_case_literal>"` (a variable, a shorthand `purpose,`, a spread, a template expression). It reads the call's
+ * argument up to the matching parenthesis, with the comments removed. Like `sensitiveCalls`, it sees names, not values that flow.
+ */
+export function issuePurposes(source: string): (string | null)[] {
+  const code = stripComments(source);
+  const call = new RegExp(
+    String.raw`(?<=[\w$)\]])${access("authTokens")}${access("issue")}\s*\(`,
+    "g",
+  );
+  return [...code.matchAll(call)].map((match) => {
+    let depth = 1;
+    let end = match.index + match[0].length;
+    for (; end < code.length && depth > 0; end += 1) {
+      if (code[end] === "(") depth += 1;
+      else if (code[end] === ")") depth -= 1;
+    }
+    const argument = code.slice(match.index + match[0].length, end - 1);
+    const purposes = [...argument.matchAll(/(?<![\w$])purpose\s*:\s*(["'`])([a-z_]+)\1\s*[,}]/g)];
+    const others = [...argument.matchAll(/(?<![\w$])purpose(?![\w$])/g)].length;
+    // Exactly one literal purpose, the word nowhere else in the argument (a second `purpose: x` would override the first), and no spread
+    // (`{ purpose: "a", ...input }` lets `input` choose).
+    const spread = argument.includes("...");
+    return purposes.length === 1 && others === 1 && !spread ? (purposes[0]?.[2] ?? null) : null;
+  });
 }

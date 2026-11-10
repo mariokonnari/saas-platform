@@ -22,6 +22,7 @@ import { rateLimitedBody, temporarilyUnavailableBody } from "../errors.js";
 //   ADDRESS. `request.ip` only, so the `trustProxy` setting decides it. IPv4 is the whole address, an IPv4-mapped IPv6 address is that
 //   IPv4, and IPv6 is grouped by /64: a client holding a whole prefix must not get a new counter per address.
 //   ACCOUNT. The SUBMITTED email, after the normalization of the data layer (trim, then lower case), whether or not the account exists.
+//   USER. The session's user id (stop 5b: change password, whose body names no email). Each kind keys under its own label.
 //   FAILURE. If the limiter's own database call fails, the route answers 503: these routes are the attack surface, so it fails closed.
 //
 // STATED LIMITS. A fixed window lets a burst at its boundary reach twice the limit. A client holding a /56 or /48 can rotate through many
@@ -90,17 +91,36 @@ export interface RateLimiterOptions {
   keySecret: string;
 }
 
-/** A request's counters: an account bucket counts only when the body names an email; a body without one still counts by address. */
+/**
+ * What a key is made from, before it is keyed. Each kind has its OWN label (domain separation, the owner's decision (6), note N226), and a
+ * label holds no `|`, so the material of one kind can never equal the material of another whatever the value: an email that looks like an
+ * address, or a user id typed as an email, still keys a different counter. The log pseudonym's label (`log-client|`) is a fourth.
+ */
+export function keyMaterial(kind: "address" | "account" | "user", value: string): string {
+  switch (kind) {
+    case "address":
+      return `address|${addressMaterial(value)}`;
+    case "account":
+      return `account|${accountMaterial(value)}`;
+    case "user":
+      return `user|${value}`;
+  }
+}
+
+/**
+ * A request's counters. An account bucket counts only when the body names an email; a body without one still counts by address. A user
+ * bucket counts the session's user (a session route, so the guards have proved the identity before this hook); with no identity it counts
+ * nothing, which cannot happen on a session route, because the guard has already answered 401.
+ */
 function planHits(request: FastifyRequest, declared: readonly RateLimitBucket[], secret: string) {
   return declared.flatMap((bucket) => {
     const { key } = RATE_LIMIT_BUCKETS[bucket];
-    const email = submittedEmail(request);
-    if (key === "account" && email === undefined) return [];
-    const material =
-      key === "address"
-        ? `address|${addressMaterial(request.ip)}`
-        : `account|${accountMaterial(email as string)}`;
-    return [{ bucket, keyHash: hmacSha256(secret, material) }];
+    let value: string | undefined;
+    if (key === "address") value = request.ip;
+    else if (key === "account") value = submittedEmail(request);
+    else value = request.identity?.userId;
+    if (value === undefined) return [];
+    return [{ bucket, keyHash: hmacSha256(secret, keyMaterial(key, value)) }];
   });
 }
 

@@ -4,7 +4,9 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   AUTH_CALLER_EXCEPTIONS,
+  EXCEPTION_ISSUE_PURPOSES,
   isAuthCallerException,
+  issuePurposes,
   scanAuthCallers,
   sensitiveCalls,
 } from "../src/policy/auth-callers.js";
@@ -20,6 +22,7 @@ describe("what the scan sees", () => {
   it.each([
     ["scope.sessions.create({ userId })", ["sessions.create"]],
     ["scope.credentials.set({ userId })", ["credentials.set"]],
+    ["scope.credentials.replaceIfUnchanged(a, b, c)", ["credentials.replaceIfUnchanged"]],
     ["scope.authTokens.issue({ userId })", ["authTokens.issue"]],
     ["scope.authTokens.consume({ hash })", ["authTokens.consume"]],
     ["scope.users.markEmailVerified({ userId })", ["users.markEmailVerified"]],
@@ -72,8 +75,14 @@ describe("the real tree", () => {
     expect(
       scanAuthCallers(repoRoot).inside.map((c) => `${path.basename(c.file)}: ${c.call}`),
     ).toEqual([
+      // verify and login (5a), reset (5b)
       "routes.ts: credentials.set",
       "routes.ts: credentials.set",
+      "routes.ts: credentials.set",
+      // change password (5b)
+      "routes.ts: credentials.replaceIfUnchanged",
+      // verify (5a), reset (5b)
+      "routes.ts: authTokens.consume",
       "routes.ts: authTokens.consume",
       "routes.ts: users.markEmailVerified",
       "session.ts: sessions.create",
@@ -81,16 +90,25 @@ describe("the real tree", () => {
   });
 });
 
-describe("the one exception (the owner's decision, note N221)", () => {
-  const FILE = "apps/worker/src/verification-token.ts";
+describe("the one exception (the owner's decisions, notes N221 and N226)", () => {
+  const FILE = "apps/worker/src/email-tokens.ts";
 
   it("is exactly one file and one function", () => {
     expect(AUTH_CALLER_EXCEPTIONS).toEqual([{ file: FILE, call: "authTokens.issue" }]);
   });
 
-  it("the real file makes that call once, and it is the only call of the five in the worker", () => {
+  it("the real file makes that call twice, and they are the only calls of the sensitive functions in the worker", () => {
     const source = readFileSync(path.join(repoRoot, FILE), "utf8");
-    expect(sensitiveCalls(FILE, source).map((c) => c.call)).toEqual(["authTokens.issue"]);
+    expect(sensitiveCalls(FILE, source).map((c) => c.call)).toEqual([
+      "authTokens.issue",
+      "authTokens.issue",
+    ]);
+  });
+
+  it("its issue calls name exactly email_verification and password_reset, one each, as literals (note N226)", () => {
+    const source = readFileSync(path.join(repoRoot, FILE), "utf8");
+    expect([...issuePurposes(source)].sort()).toEqual([...EXCEPTION_ISSUE_PURPOSES].sort());
+    expect(EXCEPTION_ISSUE_PURPOSES).toEqual(["email_verification", "password_reset"]);
   });
 
   it.each([
@@ -102,7 +120,54 @@ describe("the one exception (the owner's decision, note N221)", () => {
     expect(isAuthCallerException({ file, call })).toBe(false);
   });
 
+  it("the old file name is no longer excepted", () => {
+    expect(
+      isAuthCallerException({
+        file: "apps/worker/src/verification-token.ts",
+        call: "authTokens.issue",
+      }),
+    ).toBe(false);
+  });
+
   it("the file and the function together are excepted (control)", () => {
     expect(isAuthCallerException({ file: FILE, call: "authTokens.issue" })).toBe(true);
+  });
+});
+
+describe("what the purpose check reads (note N226)", () => {
+  it.each([
+    [
+      "one literal",
+      'scope.authTokens.issue({ userId, purpose: "password_reset", ttlSeconds })',
+      ["password_reset"],
+    ],
+    [
+      "single quotes",
+      "s.authTokens.issue({ purpose: 'email_verification' })",
+      ["email_verification"],
+    ],
+    [
+      "two calls",
+      's.authTokens.issue({ purpose: "a" }); s.authTokens.issue({ purpose: "b" })',
+      ["a", "b"],
+    ],
+    ["nested parentheses", 's.authTokens.issue({ tokenHash: f(g(x)), purpose: "a" })', ["a"]],
+  ])("reads %s", (_name, source, expected) => {
+    expect(issuePurposes(source)).toEqual(expected);
+  });
+
+  it.each([
+    ["a variable", "s.authTokens.issue({ userId, purpose: chosen })"],
+    ["a shorthand", "s.authTokens.issue({ userId, purpose })"],
+    ["a second purpose", 's.authTokens.issue({ purpose: "a", purpose: x })'],
+    ["a spread after the purpose", 's.authTokens.issue({ purpose: "a", ...input })'],
+    ["a template expression", "s.authTokens.issue({ purpose: `${p}` })"],
+    ["no purpose", "s.authTokens.issue(input)"],
+  ])("gives null for %s", (_name, source) => {
+    expect(issuePurposes(source)).toEqual([null]);
+  });
+
+  it("does not read a comment", () => {
+    expect(issuePurposes('// s.authTokens.issue({ purpose: "a" })')).toEqual([]);
   });
 });

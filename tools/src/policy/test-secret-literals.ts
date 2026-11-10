@@ -118,6 +118,12 @@ export const SECRET_LITERAL_ALLOWLIST: readonly AllowedSecretLiteral[] = [
     reason: "The public error code and message of the verification route, a response body.",
   },
   {
+    file: "packages/db/test/support/auth-flows.ts",
+    name: "INVALID_TOKEN_BODY",
+    count: 2,
+    reason: "The public error code and message of the token routes (stop 5b), a response body.",
+  },
+  {
     file: "packages/db/test/api-auth-verify.test.ts",
     name: "issueToken",
     count: 1,
