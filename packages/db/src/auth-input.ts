@@ -71,6 +71,22 @@ export function requireCsrfToken(operation: string, value: unknown): string {
   return value;
 }
 
+/** The largest batch one cleanup statement may delete (auth stop 6): a bound on the locks one short transaction holds. */
+export const MAX_CLEANUP_BATCH = 10_000;
+
+/** A batch size from 1 to `MAX_CLEANUP_BATCH`. An unbounded or a zero batch is refused, never read as "all". */
+export function requireBatch(operation: string, value: unknown): number {
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < 1 ||
+    value > MAX_CLEANUP_BATCH
+  ) {
+    throw new AuthDataError(operation, "INVALID_INPUT");
+  }
+  return value;
+}
+
 /** A whole number of seconds from 1 to `max`. NaN, a fraction, zero, a negative and a unit mistake are refused. */
 export function requireSeconds(operation: string, value: unknown, max = MAX_SECONDS): number {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > max) {

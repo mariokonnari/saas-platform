@@ -10,8 +10,17 @@ import {
   type Mailer,
   type RenderedEmail,
 } from "@saas/core";
-import { PermanentJobError, type JobHandlers, type UnscopedScope } from "@saas/db";
-import type { EmailTemplate } from "@saas/shared";
+import {
+  cleanupExpiredAuth,
+  PermanentJobError,
+  type JobHandlers,
+  type UnscopedScope,
+} from "@saas/db";
+import {
+  AUTH_CLEANUP_BATCH_SIZE,
+  RATE_LIMIT_CLEANUP_AFTER_SECONDS,
+  type EmailTemplate,
+} from "@saas/shared";
 import { issuePasswordResetToken, issueVerificationToken } from "./email-tokens.js";
 
 /** The part of a logger the handlers need. @saas/core's logger fits. */
@@ -170,6 +179,32 @@ export function createHandlers({
         throw error.kind === "permanent" ? new MailRejectedError(error) : error;
       }
       log.info(ids, "email sent");
+    },
+
+    // The auth cleanup (stop 6, note N229): bounded batches through the unscoped scope (`cleanupExpiredAuth` in packages/db says how it
+    // holds locks). The one line it writes holds the job's ids and COUNTS only: no row is read into this process, so there is no address,
+    // token or hash to leak. The job's signal (its expiry, or a graceful stop) ends the pass between two batches.
+    "auth.cleanup": async ({ jobId, attempt, correlationId, signal }, context) => {
+      const counts = await cleanupExpiredAuth(context.unscoped, {
+        batchSize: AUTH_CLEANUP_BATCH_SIZE,
+        rateLimitRetainSeconds: RATE_LIMIT_CLEANUP_AFTER_SECONDS,
+        signal,
+      });
+      // The field names avoid the logger's redaction words on purpose ("session" is a whole word, "token" a substring, note N206), so
+      // that a COUNT is not replaced by [REDACTED]: logins are rows of sessions, one-time codes rows of auth_tokens, counters rows of
+      // rate_limits. The redaction stays as it is; these are numbers.
+      log.info(
+        {
+          jobId,
+          correlationId,
+          attempt,
+          deletedLogins: counts.sessions,
+          deletedOneTimeCodes: counts.authTokens,
+          deletedCounters: counts.rateLimits,
+          batches: counts.batches,
+        },
+        "auth cleanup finished",
+      );
     },
   };
 }

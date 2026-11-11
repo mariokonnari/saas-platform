@@ -21,8 +21,8 @@ const ENTRY = path.join(
 );
 const TSCONFIG = path.join(repoRoot, "apps", "worker", "tsconfig.json");
 
-/** The handlers' pool of 3, plus pg-boss's own pool (the rule of `poolSizeFor` for the real registry). */
-const WORKER_CONNECTIONS = 11;
+/** The handlers' pool of 3, plus pg-boss's own pool (the rule of `poolSizeFor` for the real registry: 4 + 1 + the headroom of 4). */
+const WORKER_CONNECTIONS = 12;
 
 const CREDENTIAL_VARIABLES = [
   "ADMIN_DATABASE_URL",

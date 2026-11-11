@@ -1,5 +1,4 @@
-import { randomUUID } from "node:crypto";
-import { PgBoss, TestClock } from "pg-boss";
+import { TestClock } from "pg-boss";
 import { afterAll, describe, expect, inject, it } from "vitest";
 import { createDatabase } from "../src/index.js";
 import { ensureQueuesFor } from "../src/jobs/queues.js";
@@ -10,9 +9,10 @@ import { CRON_QUEUES } from "./support/worker-registry.js";
 
 // The cron scheduler of the worker (jobs-and-email sub-step 5b; experiment (c) of note N142). Two worker instances over
 // one database share one TestClock and each runs the facade as the MIGRATION role (a TestClock replaces
-// `pgboss.job_now()`, so it cannot be the runtime role). The recurring queue "cron.tick" has a schedule that the TEST
-// registers (the registry's `cron` field has no consumer yet, note N171). Time is virtual: 185 seconds pass in about as
-// many one-second ticks, and every firing is counted from the database and from what the handlers ran.
+// `pgboss.job_now()`, so it cannot be the runtime role). The recurring queue "cron.tick" gets its schedule from its registry's
+// `cron` field, written by `ensureQueuesFor` (auth stop 6, note N229; before it the test wrote the schedule by hand, note N171), which
+// also removes the template's own schedule (auth.cleanup), so the forwards counted below are cron.tick's alone. Time is virtual: 185
+// seconds pass in about as many one-second ticks, and every firing is counted from the database and from what the handlers ran.
 //
 // Each scenario has a clone of its own, because the scheduler's claim lives in the schema and the clock moves it forward.
 
@@ -27,29 +27,6 @@ afterAll(async () => {
 }, SLOW.timeout);
 
 const quiet = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function registerSchedule(connectionString: string): Promise<void> {
-  const boss = new PgBoss({
-    connectionString,
-    max: 1,
-    migrate: false,
-    createSchema: false,
-    supervise: false,
-    schedule: false,
-    registerInstance: false,
-  });
-  boss.on("error", () => undefined);
-  await boss.start();
-  try {
-    await boss.schedule("cron.tick", CRON, {
-      v: 1,
-      correlationId: randomUUID(),
-      userId: randomUUID(),
-    });
-  } finally {
-    await boss.stop({ graceful: false, close: true });
-  }
-}
 
 interface Firing {
   jobId: string;
@@ -119,8 +96,24 @@ async function scenario(
   const owner = await clone.connect("migration");
   const giveEnsure = clones.reserve(1, "ensureQueues");
   try {
-    await ensureQueuesFor(CRON_QUEUES, { connectionString: clone.url.migration });
-    await registerSchedule(clone.url.migration);
+    const ensured = await ensureQueuesFor(CRON_QUEUES, { connectionString: clone.url.migration });
+    // The registry's cron is the schedule now, and the only one: the template's auth.cleanup schedule is removed.
+    if (
+      ensured.schedules.created.join() !== "cron.tick" ||
+      ensured.schedules.removed.join() !== "auth.cleanup"
+    ) {
+      throw new Error(`unexpected schedules: ${JSON.stringify(ensured.schedules)}`);
+    }
+    const rows = await owner.query<{ name: string; cron: string }>(
+      "SELECT name, cron FROM pgboss.schedule",
+    );
+    if (
+      rows.rows.length !== 1 ||
+      rows.rows[0]!.name !== "cron.tick" ||
+      rows.rows[0]!.cron !== CRON
+    ) {
+      throw new Error(`unexpected schedule rows: ${JSON.stringify(rows.rows)}`);
+    }
   } finally {
     giveEnsure();
   }

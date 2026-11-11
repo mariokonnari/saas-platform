@@ -801,3 +801,92 @@ sequenceDiagram
 - **Added at the commit (2026-11-10, the owner's decision): the timing difference is accepted as a stated limit, with no equalizer now.** The responses are identical for every case (byte for byte for forgot, resend and sign-up; except the random request id for the errors). **Login equalizes the work by mechanism:** one derivation on every path, against the dummy hash when there is no stored one. **Forgot and resend keep a residual difference of about one enqueue** (about 8 ms over loopback on the development machine), **bounded by the per-email limit**: 3 requests per email per hour, whatever the source address, so one address can be probed only a few times an hour. **Sign-up was measured too and shows no difference above the noise**, because every sign-up path runs the same insert, read and enqueue (a new address writes the user row, an existing one ends in a conflict); the instruction's sentence that sign-up keeps "about one enqueue" did not match the code or the measurement (note N227). **Over a real network the jitter is expected to be larger than the difference; that is not measured here,** and the hardening step measures it and, if the difference is distinguishable, evaluates an outbox design (answer first, look up and enqueue afterwards) with its cost to the at-least-once guarantees (a landing row of the brief). **Strongest argument against accepting:** a patient client with many source addresses is still bounded only per email, and the measurement says the difference is real.
 - **The original text above is unchanged, except** the embedded reset diagram (CLAUDE.md rule 10) and the file name in the stop 5a amendment, which now says the file was renamed (the owner's decision).
 - **Caused by:** stop 5b of the auth step (notes N226 to N228 in the brief).
+
+### 2026-11-11: stop 6 built the scheduled cleanup; what the build settled
+
+- **D5 as built.** `ensureQueues` (run by `ops migrate`, the migration role) writes one schedule for the new system queue `auth.cleanup` and removes every schedule the registry does not name; a second run reports it unchanged and rewrites nothing. **Every worker schedules; the API never does** (D5's rule, unchanged: N172 showed two schedulers still make one firing per slot). Both are tested by what a scheduler leaves in the database. Scheduling runs in no caller's transaction, so S3 stays history, as D5 said.
+- **The cron is `*/10 * * * *` (UTC).** Small, frequent passes: a pass with nothing to do is three short statements, and a backlog stays about one interval deep, so a pass stays short even after an attack fills `rate_limits`. A firing may start up to about 35 seconds after its minute (N183), which is fine for hygiene. **Strongest argument against:** 144 passes a day where one an hour would do, each with three sequential scans (there is no index; the measurement is in N232).
+- **Bounded batches, and why the pass cannot deadlock.** Each statement deletes at most **1000** rows of one table in its own short transaction, picked with `FOR UPDATE SKIP LOCKED`. The pass therefore **never waits** for a lock: a row a request holds is skipped and taken by a later pass. A deadlock needs two transactions that each wait for the other; this one waits for nothing, so it cannot be one of them, and the lock order (users first, then tokens, credentials, sessions) is untouched (the pass takes no lock on `users`). Without `SKIP LOCKED`, the pass's `DELETE` in table order and a reset's `DELETE ... WHERE user_id` in index order could each hold a row the other wants. **Strongest argument against SKIP LOCKED:** a row held at that moment waits 10 minutes for the next pass; for hygiene that costs nothing.
+- **What it deletes.** Sessions expired on either clock; tokens whose expiry has passed, and **a consumed token is kept until its expiry** (at most 24 hours: it holds only a hash, can never be used again, and tells support when a link was used during its lifetime; the brief's landing row said "expired or consumed", the code and this amendment say expired); rate-limit windows that started more than **the longest window plus a 5-minute margin** ago, derived in `packages/shared`. The margin is not needed for correctness (a window and the cleanup read one clock, and a window is aligned to its own length); it was asked for and costs five minutes of rows.
+- **Scope and log.** The pass's type is three repositories of the unscoped scope (`sessions`, `authTokens`, `rateLimits`): no tenant table and not `users`; a test records the keys it reads. The handler logs counts only, under names that avoid the logger's redaction words (`deletedLogins`, `deletedOneTimeCodes`, `deletedCounters`): the first version logged `sessions` and `authTokens`, the redaction replaced both counts with `[REDACTED]`, and the log test caught it.
+- **Policy:** `short` (a firing has no singleton key, so while one cleanup waits, the next firing is dropped instead of piling up), 2 retries a minute apart, expiry 600 s, concurrency 1, dead letter `auth.cleanup.dead`.
+- **Περίληψη:** το `ensureQueues` γράφει ένα schedule κάθε 10 λεπτά για το `auth.cleanup`· κάθε worker τρέχει τον scheduler, το API ποτέ· το καθάρισμα σβήνει έως 1000 γραμμές ανά statement με `SKIP LOCKED`, άρα δεν περιμένει ποτέ κλείδωμα και δεν μπορεί να συμμετέχει σε deadlock· τα consumed tokens μένουν ως τη λήξη τους· το log γράφει μόνο αριθμούς.
+- **Diagram:** the cleanup as built (source: [docs/diagrams/0013-cleanup-sequence.mmd](../diagrams/0013-cleanup-sequence.mmd)):
+
+```mermaid
+sequenceDiagram
+    %% ADR 0013, stop 6: the auth cleanup AS BUILT (2026-11-11; decision D5, note N229). Where the schedule comes from, who turns it into a
+    %% job, and how the pass holds locks so it cannot deadlock with a request.
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md and in docs/project-brief.md. Keep the copies in sync.
+    autonumber
+    participant O as ops migrate (migration role)
+    participant DB as PostgreSQL
+    participant W as Every worker (schedule true)
+    participant H as auth.cleanup handler (runtime role, unscoped scope)
+    participant R as A request (login, reset)
+
+    O->>DB: ensureQueues: queues auth.cleanup and auth.cleanup.dead (policy short)
+    O->>DB: one schedule row: auth.cleanup, key "", "*/10 * * * *", UTC, payload {v, correlationId}; every other row removed
+    Note over O,DB: Its own pool and no caller's transaction: each statement commits alone (S3 stays history). A second run finds the row as it is and writes nothing
+    Note over W,DB: The API never schedules (its sender has schedule false, N152). Every worker runs pg-boss's scheduler
+    loop every 30 s (cronMonitorIntervalSeconds), one worker wins the claim in pgboss.version
+        W->>DB: forward each occurrence of the last 60 s once (one per slot, N172)
+    end
+    Note over W,DB: A firing starts 0 to about 35 s after its minute (N183); fine for hygiene
+    W->>DB: send auth.cleanup (no singleton key: under short, a second firing while one waits is dropped)
+    W->>H: the job (payload parsed with the strict envelope schema)
+    loop for each table: sessions, then auth_tokens, then rate_limits, until a batch comes back short
+        H->>DB: BEGIN; DELETE WHERE ctid = any(array(SELECT ctid ... WHERE expired LIMIT 1000 FOR UPDATE SKIP LOCKED)) AND expired; COMMIT
+        Note over H,DB: One table, one statement, at most 1000 rows. A row a request holds is SKIPPED, never waited for
+    end
+    R->>DB: holds the users row, then tokens and sessions (the auth lock order)
+    Note over H,R: The pass never waits, so it can never be part of a wait cycle: no 40P01. A request may wait for one statement of the pass
+    H->>W: counts only: deletedLogins, deletedOneTimeCodes, deletedCounters, batches (no address, token or hash)
+    Note over H,DB: Expired sessions on either clock; expired tokens (a consumed one waits for its expiry, at most 24 h); windows older than 1 h + 5 min
+```
+
+- **This amendment supersedes the session-life diagram embedded in the amendment of 2026-11-07 (stop 1b).** That copy is a dated snapshot and stays as it was; it shows the cleanup as the stop 1b plan had it (an unbounded `deleteExpired()`, drawn from the API). The current diagram (source: [docs/diagrams/0013-session-life-sequence.mmd](../diagrams/0013-session-life-sequence.mmd)) shows the bounded delete from the worker:
+
+```mermaid
+sequenceDiagram
+    %% ADR 0013, stop 1b: the life of a session as the auth repositories build it (packages/db, 2026-11-07). The caller (the API, later stops) holds only the cookie
+    %% value, hashes it with SHA-256 in packages/core and passes the DIGEST. Every time below is the database's now(), never the application's.
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    autonumber
+    participant API as API (a later stop)
+    participant R as sessions repository
+    participant DB as PostgreSQL
+
+    Note over API,DB: Login (stop 5 calls this): a NEW session, the presented one is deleted first
+    API->>R: delete(presented digest)
+    R->>DB: DELETE FROM sessions WHERE id_hash = $1
+    API->>R: create(digest, userId, csrfToken, idleSeconds, absoluteSeconds)
+    R->>R: refuse a bad digest, uuid, CSRF token or lifetime BEFORE any statement
+    R->>DB: INSERT idle = now() + idle, absolute = now() + absolute (idle clamped to absolute)
+
+    Note over API,DB: Every request with the cookie
+    API->>R: findValid(digest, touchEverySeconds, idleSeconds)
+    R->>DB: SELECT WHERE id_hash AND idle_expires_at > now() AND absolute_expires_at > now()
+    alt unknown, malformed or expired on either clock
+        DB-->>R: no row
+        R-->>API: null (the same answer for every case, and no write)
+    else alive
+        DB-->>R: userId, csrfToken, idle, absolute
+        R->>DB: UPDATE only WHERE last_seen_at <= now() - touchEvery (set last_seen_at = now(), idle = least(now() + idle, absolute))
+        Note over R,DB: Inside the interval this UPDATE matches no row: no write per request (ADR 0003 rule 5)
+        R-->>API: SessionIdentity (userId, csrfToken, idle, absolute)
+    end
+
+    Note over API,DB: Logout, log out everywhere, password change
+    API->>R: delete(digest)
+    R->>DB: DELETE one row (true once, then false)
+    API->>R: deleteAllForUser(userId, keep optional)
+    R->>DB: DELETE WHERE user_id = $1 AND id_hash <> keep (a malformed keep is refused, not ignored)
+
+    Note over API,DB: Hygiene, the scheduled job auth.cleanup of stop 6 (run by the WORKER, not the API): correctness never depends on it
+    API->>R: deleteExpired(limit), from the worker's handler, in batches of 1000
+    R->>DB: DELETE at most limit rows WHERE idle_expires_at < now() OR absolute_expires_at < now(), picked FOR UPDATE SKIP LOCKED (never waits for a request)
+```
+
+- **The original text above and every earlier amendment, with its embedded diagrams, are unchanged** (CLAUDE.md rule 10 as clarified on 2026-11-11: an embedded diagram is a dated snapshot, note N233).
+- **Caused by:** stop 6 of the auth step (notes N229 to N233 in the brief).

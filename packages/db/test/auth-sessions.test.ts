@@ -483,14 +483,14 @@ describe("deleteExpired: hygiene that removes only what is expired", SLOW, () =>
         "UPDATE sessions SET idle_expires_at = now() - interval '2 days', absolute_expires_at = now() - interval '1 day' WHERE id_hash = $1",
         [absoluteExpired],
       );
-      expect(await withUnscoped(ownApp.database, (scope) => scope.sessions.deleteExpired())).toBe(
-        2,
-      );
+      expect(
+        await withUnscoped(ownApp.database, (scope) => scope.sessions.deleteExpired(100)),
+      ).toBe(2);
       const left = await ownOwner.query<{ id_hash: Buffer }>("SELECT id_hash FROM sessions");
       expect(left.rows.map((row) => hex(row.id_hash))).toEqual([hex(live)]);
-      expect(await withUnscoped(ownApp.database, (scope) => scope.sessions.deleteExpired())).toBe(
-        0,
-      ); // idempotent
+      expect(
+        await withUnscoped(ownApp.database, (scope) => scope.sessions.deleteExpired(100)),
+      ).toBe(0); // idempotent
     } finally {
       await ownApp.close();
       await ownOwner.end();
@@ -533,9 +533,9 @@ describe(
           withUnscoped(ownApp.database, (scope) => scope.sessions.findValid(hash, OPTIONS));
         expect(await found(live)).not.toBeNull(); // the control: a live session is found
         expect(await found(pastAbsolute)).toBeNull(); // the idle expiry is still a week away, and the session is refused anyway
-        expect(await withUnscoped(ownApp.database, (scope) => scope.sessions.deleteExpired())).toBe(
-          1,
-        );
+        expect(
+          await withUnscoped(ownApp.database, (scope) => scope.sessions.deleteExpired(100)),
+        ).toBe(1);
         const left = await ownOwner.query<{ id_hash: Buffer }>("SELECT id_hash FROM sessions");
         expect(left.rows.map((row) => hex(row.id_hash))).toEqual([hex(live)]);
       } finally {

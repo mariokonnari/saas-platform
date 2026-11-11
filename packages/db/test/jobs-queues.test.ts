@@ -1,4 +1,4 @@
-import { systemPayload, systemQueue, defineQueues, idField } from "@saas/shared";
+import { JOB_QUEUES, systemPayload, systemQueue, defineQueues, idField } from "@saas/shared";
 import { PgBoss } from "pg-boss";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
@@ -100,7 +100,13 @@ describe("ensureQueues: the real registry, under the migration role", () => {
   it(
     "repeating it changes nothing: no queue created or updated, and the same state afterwards",
     async () => {
-      const names = ["email.send", "email.send.dead"];
+      const names = Object.keys(JOB_QUEUES).flatMap((name) => [name, `${name}.dead`]);
+      expect(names.sort()).toEqual([
+        "auth.cleanup",
+        "auth.cleanup.dead",
+        "email.send",
+        "email.send.dead",
+      ]);
       const before = await allShapes(names);
       const again = await ensureQueues({ connectionString: clone.url.migration });
       expect(again.created).toEqual([]);

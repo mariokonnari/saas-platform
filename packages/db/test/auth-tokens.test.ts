@@ -281,9 +281,9 @@ describe("deleteExpired: hygiene that removes only expired tokens", SLOW, () => 
         "UPDATE auth_tokens SET created_at = now() - interval '2 hours', expires_at = now() - interval '1 second' WHERE token_hash = $1",
         [expired],
       );
-      expect(await withUnscoped(ownApp.database, (scope) => scope.authTokens.deleteExpired())).toBe(
-        1,
-      );
+      expect(
+        await withUnscoped(ownApp.database, (scope) => scope.authTokens.deleteExpired(100)),
+      ).toBe(1);
       const left = await ownOwner.query<{ token_hash: Buffer }>(
         "SELECT token_hash FROM auth_tokens",
       );

@@ -6,6 +6,8 @@
 // tools/src/db-surface/allowed-exports.json is exact.
 export { createDatabase, withOrganization, withUnscoped } from "./database.js";
 export { verifyMembership } from "./context.js";
+export { cleanupExpiredAuth } from "./auth-cleanup.js";
+export type { AuthCleanupCounts } from "./auth-cleanup.js";
 export type { VerifiedContext } from "./context.js";
 export type { Database } from "./handle.js";
 export type { EnqueueResult, JobEnqueueOptions } from "./jobs/layer.js";

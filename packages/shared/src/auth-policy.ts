@@ -181,6 +181,21 @@ export const RATE_LIMIT_RETENTION_SECONDS = Math.max(
   ...Object.values(RATE_LIMIT_BUCKETS).map((bucket) => bucket.windowSeconds),
 );
 
+/**
+ * The cleanup of stop 6 deletes a window this long after it STARTED: the longest window plus a margin, derived, never a second number.
+ * The margin is not needed for correctness (a window and the cleanup both read the database's clock, and a window is aligned to its own
+ * length, so a window that started more than its length ago has ended); it is the instruction's belt, and costs five minutes of rows.
+ */
+export const RATE_LIMIT_CLEANUP_MARGIN_SECONDS = 5 * 60;
+export const RATE_LIMIT_CLEANUP_AFTER_SECONDS =
+  RATE_LIMIT_RETENTION_SECONDS + RATE_LIMIT_CLEANUP_MARGIN_SECONDS;
+
+/**
+ * How many rows one cleanup statement deletes, at most (stop 6, note N229). Each batch is its own short transaction on one table, so a
+ * backlog never holds many locks or one long transaction; the measurement behind the number is in N229.
+ */
+export const AUTH_CLEANUP_BATCH_SIZE = 1000;
+
 /** What `Retry-After` says when the limiter itself cannot answer. */
 export const RATE_LIMIT_FAILURE_RETRY_SECONDS = 30;
 

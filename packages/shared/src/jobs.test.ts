@@ -45,13 +45,39 @@ describe("the real registry", () => {
     expect(registryProblems(JOB_QUEUES)).toEqual([]);
   });
 
-  it("has exactly one queue, email.send, a system queue, and no tenant queue (decision D2)", () => {
-    expect(Object.keys(JOB_QUEUES)).toEqual(["email.send"]);
+  it("has exactly two queues, auth.cleanup and email.send, both system queues, and no tenant queue (decision D2; auth stop 6)", () => {
+    expect(Object.keys(JOB_QUEUES).sort()).toEqual(["auth.cleanup", "email.send"]);
     expect(email.scope).toBe("system");
-    const systemNames: SystemQueue[] = ["email.send"];
+    expect(JOB_QUEUES["auth.cleanup"].scope).toBe("system");
+    const systemNames: SystemQueue[] = ["auth.cleanup", "email.send"];
     const tenantNames: TenantQueue[] = [];
-    expect(systemNames).toHaveLength(1);
+    expect(systemNames).toHaveLength(2);
     expect(tenantNames).toHaveLength(0);
+  });
+
+  it("the policy of auth.cleanup is the one stop 6 decided (note N229): every 10 minutes, policy short, the envelope as its payload", () => {
+    const cleanup = JOB_QUEUES["auth.cleanup"];
+    expect(cleanup.policy).toEqual({
+      retryLimit: 2,
+      retryDelaySeconds: 60,
+      retryBackoff: false,
+      expireInSeconds: 600,
+      concurrency: 1,
+      deadLetter: "auth.cleanup.dead",
+      queuePolicy: "short",
+      cron: "*/10 * * * *",
+    });
+    expect(
+      cleanup.payload.safeParse({ v: PAYLOAD_VERSION, correlationId: randomUUID() }).success,
+    ).toBe(true);
+    // Strict: a schedule's fixed payload can hold nothing else.
+    expect(
+      cleanup.payload.safeParse({
+        v: PAYLOAD_VERSION,
+        correlationId: randomUUID(),
+        userId: randomUUID(),
+      }).success,
+    ).toBe(false);
   });
 
   it.each(Object.keys(JOB_QUEUES))("%s has a schema and a policy", (name) => {
@@ -236,6 +262,28 @@ describe("the registry rules (registryProblems) have a control each", () => {
     ["a cron with six fields", { cron: "* * * * * *" }],
   ])("reports %s", (_label, change) => {
     expect(registryProblems(withQueue("a.b", queueWith(change))).length).toBeGreaterThan(0);
+  });
+
+  it("reports a cron on a queue whose payload has more than the envelope, and a cron on a tenant queue; control: a cron with the envelope alone is fine", () => {
+    const withId = systemQueue({
+      payload: systemPayload({ userId: z.uuid() }),
+      policy: policyFor("a.b", { cron: "* * * * *" }),
+    });
+    expect(registryProblems(withQueue("a.b", withId)).join("\n")).toContain(
+      "a queue with a cron must have the envelope alone as its payload (a schedule cannot fill userId)",
+    );
+    const tenant = tenantQueue({
+      payload: tenantPayload({}),
+      policy: policyFor("a.b", { cron: "* * * * *" }),
+    });
+    expect(registryProblems(withQueue("a.b", tenant)).join("\n")).toContain(
+      "only a system queue may have a cron",
+    );
+    const envelopeOnly = systemQueue({
+      payload: systemPayload({}),
+      policy: policyFor("a.b", { cron: "* * * * *" }),
+    });
+    expect(registryProblems(withQueue("a.b", envelopeOnly))).toEqual([]);
   });
 
   it("reports a dead-letter queue that is a queue of the registry", () => {

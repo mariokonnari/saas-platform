@@ -3,6 +3,9 @@ import {
   RATE_LIMIT_BUCKETS,
   RATE_LIMIT_KEY_SECRET_DEV_VALUE,
   RATE_LIMIT_RETENTION_SECONDS,
+  RATE_LIMIT_CLEANUP_AFTER_SECONDS,
+  RATE_LIMIT_CLEANUP_MARGIN_SECONDS,
+  AUTH_CLEANUP_BATCH_SIZE,
   rateLimitKeySecretSchema,
   PASSWORD_MAX_CODE_POINTS,
   PASSWORD_MIN_CODE_POINTS,
@@ -158,6 +161,19 @@ describe("the rate limits (ADR 0013 D4)", () => {
     const longest = Math.max(...Object.values(RATE_LIMIT_BUCKETS).map((b) => b.windowSeconds));
     expect(RATE_LIMIT_RETENTION_SECONDS).toBeGreaterThanOrEqual(longest);
     expect(RATE_LIMIT_RETENTION_SECONDS).toBe(3600);
+  });
+
+  it("the cleanup deletes a window only after the retention plus the margin (stop 6): derived, never a second number", () => {
+    expect(RATE_LIMIT_CLEANUP_MARGIN_SECONDS).toBe(300);
+    expect(RATE_LIMIT_CLEANUP_AFTER_SECONDS).toBe(
+      RATE_LIMIT_RETENTION_SECONDS + RATE_LIMIT_CLEANUP_MARGIN_SECONDS,
+    );
+    expect(RATE_LIMIT_CLEANUP_AFTER_SECONDS).toBeGreaterThan(RATE_LIMIT_RETENTION_SECONDS);
+  });
+
+  it("the cleanup's batch size is 1000 (note N229), within the data layer's bound of 10,000", () => {
+    expect(AUTH_CLEANUP_BATCH_SIZE).toBe(1000);
+    expect(AUTH_CLEANUP_BATCH_SIZE).toBeLessThanOrEqual(10_000);
   });
 });
 

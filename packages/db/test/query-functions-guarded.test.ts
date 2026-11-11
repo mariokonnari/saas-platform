@@ -81,14 +81,14 @@ const UNSCOPED_CALLS: Readonly<Record<string, Arguments>> = {
   "sessions.findValid": () => [digest(), { touchEverySeconds: 60, idleSeconds: 60 }],
   "sessions.delete": () => [digest()],
   "sessions.deleteAllForUser": () => [randomUUID()],
-  "sessions.deleteExpired": () => [],
+  "sessions.deleteExpired": () => [100],
   "authTokens.issue": () => [
     { userId: randomUUID(), purpose: "email_verification", tokenHash: digest(), ttlSeconds: 60 },
   ],
   "authTokens.consume": () => ["email_verification", digest()],
-  "authTokens.deleteExpired": () => [],
+  "authTokens.deleteExpired": () => [100],
   "rateLimits.hit": () => [{ bucket: "login-address", keyHash: digest(), windowSeconds: 60 }],
-  "rateLimits.deleteExpired": () => [3600],
+  "rateLimits.deleteExpired": () => [3600, 100],
   "jobs.enqueue": () => ["email.send", { userId: randomUUID(), template: "test-email" }],
 };
 

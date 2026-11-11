@@ -1,4 +1,5 @@
 [
+  "AuthCleanupCounts",
   "Database",
   "EnqueueResult",
   "JobContext",
@@ -21,6 +22,7 @@
   "UnscopedScope",
   "User",
   "VerifiedContext",
+  "cleanupExpiredAuth",
   "createDatabase",
   "createJobWorker",
   "jobWorkerPoolSize",

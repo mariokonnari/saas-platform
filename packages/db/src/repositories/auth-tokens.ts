@@ -1,6 +1,13 @@
 import { AUTH_TOKEN_PURPOSES, type AuthTokenPurpose } from "@saas/shared";
 import { and, eq, isNull, sql } from "drizzle-orm";
-import { AuthDataError, asDigest, guarded, requireDigest, requireSeconds } from "../auth-input.js";
+import {
+  AuthDataError,
+  asDigest,
+  guarded,
+  requireBatch,
+  requireDigest,
+  requireSeconds,
+} from "../auth-input.js";
 import { isUuid } from "../guards.js";
 import type { Tx } from "../handle.js";
 import { authTokens, users } from "../schema/tables.js";
@@ -40,8 +47,11 @@ export interface AuthTokensScope {
    */
   consume(purpose: AuthTokenPurpose, tokenHash: Uint8Array): Promise<{ userId: string } | null>;
 
-  /** Hygiene: removes the tokens whose expiry has passed (a consumed token goes when its expiry passes). */
-  deleteExpired(): Promise<number>;
+  /**
+   * Hygiene (auth stop 6): removes AT MOST `limit` tokens whose expiry has passed, and returns how many. A CONSUMED token is kept until
+   * its expiry (at most 24 hours; note N229). Rows another transaction holds are skipped, never waited for (`FOR UPDATE SKIP LOCKED`).
+   */
+  deleteExpired(limit: number): Promise<number>;
 }
 
 const isPurpose = (value: unknown): value is AuthTokenPurpose =>
@@ -111,9 +121,16 @@ export function authTokensRepository(tx: Tx): AuthTokensScope {
         return row === undefined ? null : { userId: row.userId };
       }),
 
-    deleteExpired: () =>
+    deleteExpired: (limit) =>
       guarded("authTokens.deleteExpired", async () => {
-        const result = await tx.delete(authTokens).where(sql`${authTokens.expiresAt} < now()`);
+        const batch = requireBatch("authTokens.deleteExpired", limit);
+        const expired = sql`${authTokens.expiresAt} < now()`;
+        // As in sessions.ts: the inner SELECT picks and locks the batch and skips rows another transaction holds; the DELETE removes those.
+        const result = await tx
+          .delete(authTokens)
+          .where(
+            sql`ctid = any(array(select ctid from ${authTokens} where ${expired} limit ${batch} for update skip locked)) and ${expired}`,
+          );
         return result.rowCount ?? 0;
       }),
   };

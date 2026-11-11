@@ -4,6 +4,7 @@ import {
   asDigest,
   guarded,
   requireCsrfToken,
+  requireBatch,
   requireDigest,
   requireSeconds,
 } from "../auth-input.js";
@@ -61,8 +62,12 @@ export interface SessionsScope {
    */
   deleteAllForUser(userId: string, keep?: Uint8Array): Promise<number>;
 
-  /** Hygiene (ADR 0003 rule 7): removes the sessions whose idle or absolute expiry has passed. Correctness never depends on it. */
-  deleteExpired(): Promise<number>;
+  /**
+   * Hygiene (ADR 0003 rule 7; auth stop 6): removes AT MOST `limit` sessions whose idle or absolute expiry has passed, and returns how
+   * many. Rows another transaction holds are SKIPPED, not waited for (`FOR UPDATE SKIP LOCKED`), so the cleanup never waits on a
+   * request and cannot be part of a deadlock (note N229); the next batch or the next firing takes them. Correctness never depends on it.
+   */
+  deleteExpired(limit: number): Promise<number>;
 }
 
 export function sessionsRepository(tx: Tx): SessionsScope {
@@ -152,12 +157,18 @@ export function sessionsRepository(tx: Tx): SessionsScope {
         return result.rowCount ?? 0;
       }),
 
-    deleteExpired: () =>
+    deleteExpired: (limit) =>
       guarded("sessions.deleteExpired", async () => {
+        const batch = requireBatch("sessions.deleteExpired", limit);
         // idle <= absolute holds by CHECK, so the first test finds every expired row; the second is the belt to that braces.
+        const expired = sql`(${sessions.idleExpiresAt} < now() or ${sessions.absoluteExpiresAt} < now())`;
+        // The inner SELECT picks and locks the batch, skipping rows another transaction holds; the DELETE then removes exactly those
+        // (it holds their locks already, so it waits on nothing) and checks the expiry again.
         const result = await tx
           .delete(sessions)
-          .where(sql`${sessions.idleExpiresAt} < now() or ${sessions.absoluteExpiresAt} < now()`);
+          .where(
+            sql`ctid = any(array(select ctid from ${sessions} where ${expired} limit ${batch} for update skip locked)) and ${expired}`,
+          );
         return result.rowCount ?? 0;
       }),
   };

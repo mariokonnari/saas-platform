@@ -126,6 +126,15 @@ export function registryProblems(registry: QueueRegistry): string[] {
     if (queue.payload === undefined) continue;
     for (const problem of payloadProblems(queue.payload)) say(problem);
     const shape = defOf(queue.payload).shape ?? {};
+    // A schedule's payload is written once, when `ensureQueues` registers it, so it can hold the envelope and nothing else.
+    if (policy.cron !== undefined) {
+      if (queue.scope !== "system") say("only a system queue may have a cron");
+      const extra = Object.keys(shape).filter((key) => key !== "v" && key !== "correlationId");
+      if (extra.length > 0)
+        say(
+          `a queue with a cron must have the envelope alone as its payload (a schedule cannot fill ${extra.join(", ")})`,
+        );
+    }
     const v = shape["v"] === undefined ? undefined : defOf(shape["v"]);
     if (v?.type !== "literal" || !v.values?.includes(PAYLOAD_VERSION))
       say(`the envelope needs v: ${PAYLOAD_VERSION}`);

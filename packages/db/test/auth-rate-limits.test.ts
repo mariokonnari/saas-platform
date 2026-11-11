@@ -163,7 +163,7 @@ describe("deleteExpired: hygiene that removes only old windows", SLOW, () => {
         [key],
       );
       const removed = await withUnscoped(ownApp.database, (scope) =>
-        scope.rateLimits.deleteExpired(24 * 3600),
+        scope.rateLimits.deleteExpired(24 * 3600, 100),
       );
       expect(removed).toBe(1); // only the two-day-old window
       const left = await ownOwner.query(
@@ -173,7 +173,14 @@ describe("deleteExpired: hygiene that removes only old windows", SLOW, () => {
       expect(left.rows.map((r) => r.count)).toEqual([1, 4]);
       for (const bad of [0, -1, 1.5, Number.NaN]) {
         const error = await authError(() =>
-          withUnscoped(ownApp.database, (scope) => scope.rateLimits.deleteExpired(bad)),
+          withUnscoped(ownApp.database, (scope) => scope.rateLimits.deleteExpired(bad, 100)),
+        );
+        expect(error.code).toBe("INVALID_INPUT");
+      }
+      // Stop 6: a batch size that is not a whole number from 1 to 10,000 is refused too, never read as "all".
+      for (const bad of [0, -1, 1.5, Number.NaN, 10_001]) {
+        const error = await authError(() =>
+          withUnscoped(ownApp.database, (scope) => scope.rateLimits.deleteExpired(3600, bad)),
         );
         expect(error.code).toBe("INVALID_INPUT");
       }

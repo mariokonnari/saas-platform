@@ -33,6 +33,6 @@ sequenceDiagram
     API->>R: deleteAllForUser(userId, keep optional)
     R->>DB: DELETE WHERE user_id = $1 AND id_hash <> keep (a malformed keep is refused, not ignored)
 
-    Note over API,DB: Hygiene, a scheduled job (stop 6): correctness never depends on it
-    API->>R: deleteExpired()
-    R->>DB: DELETE WHERE idle_expires_at < now() OR absolute_expires_at < now()
+    Note over API,DB: Hygiene, the scheduled job auth.cleanup of stop 6 (run by the WORKER, not the API): correctness never depends on it
+    API->>R: deleteExpired(limit), from the worker's handler, in batches of 1000
+    R->>DB: DELETE at most limit rows WHERE idle_expires_at < now() OR absolute_expires_at < now(), picked FOR UPDATE SKIP LOCKED (never waits for a request)

@@ -1,5 +1,11 @@
 import { sql } from "drizzle-orm";
-import { AuthDataError, guarded, requireDigest, requireSeconds } from "../auth-input.js";
+import {
+  AuthDataError,
+  guarded,
+  requireBatch,
+  requireDigest,
+  requireSeconds,
+} from "../auth-input.js";
 import type { Tx } from "../handle.js";
 import { rateLimits } from "../schema/tables.js";
 
@@ -28,9 +34,10 @@ export interface RateLimitsScope {
 
   /**
    * Hygiene: removes the counters whose window started more than `retainSeconds` ago. The table does not store a window's
-   * length, so the caller says how long to keep a window: at least the longest one in use.
+   * length, so the caller says how long to keep a window: at least the longest one in use. AT MOST `limit` rows (auth stop 6), and
+   * rows another transaction holds are skipped, never waited for (`FOR UPDATE SKIP LOCKED`).
    */
-  deleteExpired(retainSeconds: number): Promise<number>;
+  deleteExpired(retainSeconds: number, limit: number): Promise<number>;
 }
 
 const BUCKET = /^[a-z][a-z-]{0,39}$/;
@@ -63,13 +70,16 @@ export function rateLimitsRepository(tx: Tx): RateLimitsScope {
         return { count: row.count, windowStart: row.windowStart, resetsInSeconds: row.resetsIn };
       }),
 
-    deleteExpired: (retainSeconds) =>
+    deleteExpired: (retainSeconds, limit) =>
       guarded("rateLimits.deleteExpired", async () => {
         const retain = requireSeconds("rateLimits.deleteExpired", retainSeconds);
+        const batch = requireBatch("rateLimits.deleteExpired", limit);
+        const old = sql`${rateLimits.windowStart} < now() - make_interval(secs => ${retain}::double precision)`;
+        // As in sessions.ts: at most `limit` rows, and a counter a request is incrementing right now is skipped, never waited for.
         const result = await tx
           .delete(rateLimits)
           .where(
-            sql`${rateLimits.windowStart} < now() - make_interval(secs => ${retain}::double precision)`,
+            sql`ctid = any(array(select ctid from ${rateLimits} where ${old} limit ${batch} for update skip locked)) and ${old}`,
           );
         return result.rowCount ?? 0;
       }),
