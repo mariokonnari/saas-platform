@@ -40,8 +40,8 @@ describe("the page is not in the production build", () => {
     expect(filesContaining(withDesign, "Design foundation")).toContain("design.html");
   });
 
-  it("the production build still contains the placeholder app, so an empty scan is not an empty build", () => {
-    expect([...production.contents.values()].join("\n")).toContain("Scaffold placeholder");
+  it("the production build still contains the app (the sign-up screen of stop 7a), so an empty scan is not an empty build", () => {
+    expect([...production.contents.values()].join("\n")).toContain("Create your account");
   });
 });
 

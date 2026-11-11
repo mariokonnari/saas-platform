@@ -35,6 +35,12 @@ export function loadDevServerEnv(
   return result.data;
 }
 
+/**
+ * The headers the dev and preview servers add to what they serve (ADR 0013 D1 rule 2: "the dev server and a <meta> tag"). The page's own
+ * `<meta name="referrer">` does the same for any host; production's host sends the header at the hosting step (landing row).
+ */
+export const SPA_HEADERS: Readonly<Record<string, string>> = { "Referrer-Policy": "no-referrer" };
+
 /** Where the dev proxy forwards /api. An IPv6 host needs brackets in a URL. */
 export function apiProxyTarget(env: Pick<DevServerEnv, "API_HOST" | "API_PORT">): string {
   const host = env.API_HOST.includes(":") ? `[${env.API_HOST}]` : env.API_HOST;

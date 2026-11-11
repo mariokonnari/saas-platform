@@ -43,47 +43,59 @@ function requiredBy(app: "api" | "worker"): string[] {
   return [...message.matchAll(/^\s+- ([A-Z0-9_]+):/gm)].map((match) => match[1]!).sort();
 }
 
+// Each test runs an app's compiled `loadEnv` in a child process, synchronously. Alone a child takes about 0.7 s; in the whole tools workspace,
+// whose files run in parallel, a test took up to 4783 ms and once timed out at Vitest's default 5000 ms (auth stop 7a, note N238). An
+// explicit limit, as the other process and database tests have; the assertions are unchanged.
+const PROCESS_TEST_TIMEOUT_MS = 60_000;
+
 const OPTIONS = { path: "/usr/bin", runtimeUrl: "postgres://u:p@127.0.0.1:5432/d", port: 4000 };
 const CASES = [
   ["api", () => apiChildEnv(OPTIONS)],
   ["worker", () => workerChildEnv(OPTIONS)],
 ] as const;
 
-describe("what the signals check gives each app covers what its schema requires (note N217)", () => {
-  it.each(CASES)("%s: every required variable is provided", (app, environment) => {
-    const required = requiredBy(app);
-    expect(required.length).toBeGreaterThan(0);
-    expect(missingRequired(required, environment())).toEqual([]);
-  });
+describe(
+  "what the signals check gives each app covers what its schema requires (note N217)",
+  { timeout: PROCESS_TEST_TIMEOUT_MS },
+  () => {
+    it.each(CASES)("%s: every required variable is provided", (app, environment) => {
+      const required = requiredBy(app);
+      expect(required.length).toBeGreaterThan(0);
+      expect(missingRequired(required, environment())).toEqual([]);
+    });
 
-  it.each(CASES)("%s: the compiled schema accepts exactly that environment", (app, environment) => {
-    expect(loadEnvOf(app, environment())).toEqual({ ok: true, message: "" });
-  });
-
-  it("the derivation reads the real schemas: both name the variables known to be required today", () => {
-    expect(requiredBy("api")).toEqual(
-      expect.arrayContaining(["APP_BASE_URL", "RUNTIME_DATABASE_URL"]),
+    it.each(CASES)(
+      "%s: the compiled schema accepts exactly that environment",
+      (app, environment) => {
+        expect(loadEnvOf(app, environment())).toEqual({ ok: true, message: "" });
+      },
     );
-    expect(requiredBy("worker")).toEqual(
-      expect.arrayContaining(["APP_BASE_URL", "MAIL_FROM", "RUNTIME_DATABASE_URL"]),
-    );
-  });
 
-  it("control: a variable with a default is not listed as required", () => {
-    expect(requiredBy("api")).not.toContain("LOG_LEVEL");
-    expect(requiredBy("api")).not.toContain("API_PORT");
-  });
+    it("the derivation reads the real schemas: both name the variables known to be required today", () => {
+      expect(requiredBy("api")).toEqual(
+        expect.arrayContaining(["APP_BASE_URL", "RUNTIME_DATABASE_URL"]),
+      );
+      expect(requiredBy("worker")).toEqual(
+        expect.arrayContaining(["APP_BASE_URL", "MAIL_FROM", "RUNTIME_DATABASE_URL"]),
+      );
+    });
 
-  it("control: without APP_BASE_URL the API refuses, which is what the signals job saw", () => {
-    const environment = apiChildEnv(OPTIONS);
-    delete environment["APP_BASE_URL"];
-    const result = loadEnvOf("api", environment);
-    expect(result.ok).toBe(false);
-    expect(result.message).toContain("APP_BASE_URL");
-  });
+    it("control: a variable with a default is not listed as required", () => {
+      expect(requiredBy("api")).not.toContain("LOG_LEVEL");
+      expect(requiredBy("api")).not.toContain("API_PORT");
+    });
 
-  it("missingRequired names what is absent, and nothing else", () => {
-    expect(missingRequired(["A", "B"], { A: "1" })).toEqual(["B"]);
-    expect(missingRequired(["A"], { A: "1" })).toEqual([]);
-  });
-});
+    it("control: without APP_BASE_URL the API refuses, which is what the signals job saw", () => {
+      const environment = apiChildEnv(OPTIONS);
+      delete environment["APP_BASE_URL"];
+      const result = loadEnvOf("api", environment);
+      expect(result.ok).toBe(false);
+      expect(result.message).toContain("APP_BASE_URL");
+    });
+
+    it("missingRequired names what is absent, and nothing else", () => {
+      expect(missingRequired(["A", "B"], { A: "1" })).toEqual(["B"]);
+      expect(missingRequired(["A"], { A: "1" })).toEqual([]);
+    });
+  },
+);

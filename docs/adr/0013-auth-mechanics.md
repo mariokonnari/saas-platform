@@ -890,3 +890,80 @@ sequenceDiagram
 
 - **The original text above and every earlier amendment, with its embedded diagrams, are unchanged** (CLAUDE.md rule 10 as clarified on 2026-11-11: an embedded diagram is a dated snapshot, note N233).
 - **Caused by:** stop 6 of the auth step (notes N229 to N233 in the brief).
+
+### 2026-11-11: stop 7a built the first web screens; what the build settled
+
+- **Nothing decided above was reversed.** Stop 7 is split in two (the owner's instruction): **7a** is the router, the API client, the session and the gate, the form components, and the screens for sign-up, check your email, verify, login, an account page and logout; **7b** is forgot password, reset, change password and log out everywhere. The code is in `apps/web/src` (`api/`, `session/`, `navigation/`, `verify/`, `forms/`, `screens/`, `routes.tsx`, `start.tsx`, `components/alert.tsx` and `components/link.tsx`).
+- **D8 as built.** `react-router` **8.4.0**, as N96 and D8 recorded: on 2026-11-11 it was 56.8 days old, no advisory in the GitHub database affects it (the one high-severity 8.x advisory, an RSC-mode CSRF bypass, covers versions below 8.3.0), and 8.5.0 and 8.5.1 fix no advisory of 8.4.0, so the policy did not force a newer one. It brings two transitive packages, `@remix-run/route-pattern` 0.22.1 and `cookie-es` 3.1.1, both the newest their ranges allow, both MIT, neither with an install script. `pnpm-workspace.yaml` is unchanged. **No TanStack Query and no form library.**
+- **D1 rules 1 and 2 as built.** The token is read from the fragment by `startApp` **before the router exists and before React inserts anything**, kept in a module's memory, and removed with `history.replaceState` (which replaces the current entry, so no entry holds the token and the list does not grow); a fragment-only change of the URL while the page is open is caught by a `hashchange` listener. `Referrer-Policy: no-referrer` is a `<meta>` in `index.html` and a header of the Vite dev and preview servers; the production header stays a hosting item.
+- **D3 on the client.** One client sends every request to `/api/...` with `credentials: "same-origin"`, `Accept: application/json`, a JSON body with its `Content-Type` (none without a body), `cache: "no-store"` and `redirect: "error"`, and the CSRF token from `GET /auth/me` or the login answer as `X-CSRF-Token` on every request that is not a GET. The token lives in the client's memory only; a reload gets it again from `/auth/me`.
+- **The error shape (the stop 4 amendment) is read in one place** (`api/errors.ts`): each password code has a fixed sentence (the length ones use the bounds of `packages/shared`), a 401 on `/auth/me` is "signed out", a 401 at login is the one "invalid credentials" sentence, a 429 and a 503 put `Retry-After` into words, and the API's own `message` is never shown. A logout answered by a 401 is done (the stop 5a amendment).
+- **A rule this ADR did not have: the "return to" address after login.** The gate sends a signed-out person to `/login?returnTo=<the page>`, and anything in a query string can be written by whoever sends the link. The login page and the gate follow it only if it is a path on this site (one leading `/`, no second `/` or `\`, no control character or space, and the same after every layer of percent-decoding, then the URL parser must agree that the origin is unchanged); anything else goes to the account page. **Strongest argument against:** a stricter rule (a fixed list of pages) would be simpler to prove; the path rule is kept because the gate must return a person to any page of the app, and each refused form is a test.
+- **Strongest argument against the whole of 7a:** it is tested in jsdom against a fake API, so the cookie, the real address bar and the layout are unproven until the hand check and stop 8. Answer: the fake answers with the bodies and statuses of this ADR, the proofs of the API side are the real-database tests of stops 3 to 6, and the hand check is written step by step in `docs/local-development.md`.
+- **Περίληψη:** χτίστηκαν οι πρώτες οθόνες (sign-up, έλεγχος email, verify, login, λογαριασμός, logout) με `react-router` 8.4.0· ένας client στέλνει τα πάντα στο ίδιο origin με JSON και το CSRF token σε κάθε εγγραφή, κρατώντας το μόνο στη μνήμη· το token του link φεύγει από τη διεύθυνση και το ιστορικό πριν σχεδιαστεί η σελίδα· το «return to» του login δέχεται μόνο διαδρομή του ίδιου site· `Referrer-Policy: no-referrer` στη σελίδα και στον dev server.
+- **Diagram:** the web client as built (source: [docs/diagrams/0013-web-client-flow.mmd](../diagrams/0013-web-client-flow.mmd), also embedded in the brief; keep the copies in sync):
+
+```mermaid
+sequenceDiagram
+    %% ADR 0013, stop 7a: the web client AS BUILT (2026-11-11; notes N234 to N237). How the SPA starts, takes an email link's token out of
+    %% the URL before anything renders, learns the session from the server, and sends the CSRF token on every write.
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md and in docs/project-brief.md. Keep the copies in sync.
+    autonumber
+    actor P as Person
+    participant B as Browser (address bar, history)
+    participant S as startApp (main.tsx)
+    participant R as Router, session and gate
+    participant C as API client (memory only)
+    participant V as Vite dev server or host
+    participant A as API
+
+    P->>B: opens http://127.0.0.1:5180/verify#35;token=... from the email
+    B->>V: GET /verify (the fragment is never sent)
+    V-->>B: index.html, Referrer-Policy no-referrer (header and meta)
+    S->>B: read location.hash, keep the token in memory
+    S->>B: history.replaceState: /verify, no fragment (the entry is REPLACED, the list does not grow)
+    Note over S,B: Before the router exists and before React inserts anything. A later fragment-only change is caught by a hashchange listener
+    S->>R: create the router, render (StrictMode)
+    R->>C: me()
+    C->>V: GET /api/auth/me, credentials same-origin, Accept JSON
+    V->>A: GET /auth/me (prefix removed, Origin and Host kept)
+    alt no session
+        A-->>C: 401
+        C-->>R: null: signed out
+    else a session
+        A-->>C: 200 {user, csrfToken}
+        C->>C: keep csrfToken in memory (never storage, never the URL)
+        C-->>R: the user: signed in
+    end
+    Note over R: The gate: loading shows Loading; signed out on /account goes to /login?returnTo=the page; signed in on /login or /sign-up goes to returnTo, only if it is a same-site path, else /account
+
+    P->>R: types a password on /verify, submits (one request at a time)
+    R->>C: verify {token, password}
+    C->>A: POST /api/auth/verify, JSON body, X-CSRF-Token if one is held
+    alt a password code (400)
+        A-->>R: the field shows the fixed sentence for the code; the token is kept for another try
+    else invalid_or_expired_token, 429, 503
+        A-->>R: one alert with the fixed sentence (Retry-After in words), focus moves to it
+    else 200
+        R->>R: forget the token, go to /login "Your email address is confirmed"
+    end
+
+    P->>R: logs in on /login
+    C->>A: POST /api/auth/login {email, password}
+    A-->>C: 200 {user, csrfToken} and Set-Cookie __Host-sid (HttpOnly, Secure, SameSite=Lax, Path=/)
+    C->>C: the NEW csrfToken replaces the old one
+    R->>R: signed in, go to safeReturnTo(returnTo)
+
+    P->>R: Log out on /account
+    C->>A: POST /api/auth/logout, no body, X-CSRF-Token
+    alt 204, or 401 (the session was already gone, note N221)
+        C->>C: forget the CSRF token
+        R->>R: signed out ("You are logged out"), the gate goes to /login
+    else 403, 503, network
+        R->>R: an alert: "You are still logged in"
+    end
+    Note over C,A: Any 401 on a session route also tells the session context, which signs the page out
+```
+
+- **The original text above and every earlier amendment, with its embedded diagrams, are unchanged.**
+- **Caused by:** stop 7a of the auth step (notes N234 to N238 in the brief).

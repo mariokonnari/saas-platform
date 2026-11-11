@@ -1,0 +1,153 @@
+import {
+  authMeResponseSchema,
+  CSRF_HEADER,
+  signUpResponseSchema,
+  verifyResponseSchema,
+  type AuthMeResponse,
+} from "@saas/shared";
+import type { z } from "zod";
+import { ApiError, apiErrorFrom } from "./errors.js";
+
+// The one module that talks to the API (auth stop 7a; ADR 0013 D3 and D8). Everything the screens send goes through `request` below, so
+// the rules hold in one place:
+//   - the URL is relative (`/api/...`): the browser only ever talks to its own origin (ADR 0003), so the cookie stays first-party;
+//   - `credentials: "same-origin"`: the cookie goes with a same-origin request and never with any other;
+//   - JSON only: a body is JSON with its Content-Type, and an answer that is not JSON is an error, never parsed by guessing;
+//   - the CSRF token, read from `GET /auth/me` or the login answer, is sent as X-CSRF-Token on every request that is not a GET;
+//   - every failure becomes an `ApiError` (errors.ts), the one place where the API's error shape is read.
+//
+// The CSRF token lives in this object's memory and nowhere else: never in localStorage, sessionStorage, a cookie or the URL (a scan and a
+// test hold that). A reload loses it and `GET /auth/me` brings it back. Nothing here writes to the console: a request body can hold a
+// password or a token.
+
+export type Me = AuthMeResponse["user"];
+
+export interface ApiClient {
+  /** `GET /auth/me`: the signed-in user, or `null` when the API answers 401 (logged out). Any other failure throws an `ApiError`. */
+  me(): Promise<Me | null>;
+  signUp(input: { name: string; email: string }): Promise<void>;
+  verify(input: { token: string; password: string }): Promise<void>;
+  login(input: { email: string; password: string }): Promise<Me>;
+  /** `POST /auth/logout`. A 401 is treated as done: the session is already gone (the owner's decision, note N221). */
+  logout(): Promise<void>;
+  /** Called after any 401 on a request that needs a session, so the session context can sign the page out. */
+  onUnauthorized(listener: () => void): () => void;
+}
+
+type Method = "GET" | "POST";
+
+interface Call<T> {
+  method: Method;
+  path: string;
+  body?: unknown;
+  /** The schema of a 2xx answer with a body. Leave it out for an answer with no body (204, or one whose body is not needed). */
+  schema?: z.ZodType<T>;
+}
+
+/** `fetchImpl` is the injected seam (ADR 0008 rule 17): the browser's fetch in production, a fake API in the tests. */
+export function createApiClient(fetchImpl: typeof fetch = (...args) => fetch(...args)): ApiClient {
+  let csrfToken: string | null = null;
+  const unauthorizedListeners = new Set<() => void>();
+
+  async function request<T>({ method, path, body, schema }: Call<T>): Promise<T | undefined> {
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    if (method !== "GET" && csrfToken !== null) headers[CSRF_HEADER] = csrfToken;
+
+    let response: Response;
+    try {
+      response = await fetchImpl(`/api${path}`, {
+        method,
+        headers,
+        credentials: "same-origin",
+        cache: "no-store",
+        // A redirect would be a page the API never sends; following it would hand the request to a URL nobody chose.
+        redirect: "error",
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    } catch {
+      // The browser's own error says nothing useful and may name the URL; the kind is enough.
+      throw new ApiError({ kind: "network" });
+    }
+
+    if (!response.ok) {
+      const error = await apiErrorFrom(response);
+      if (error.kind === "unauthorized") {
+        csrfToken = null;
+        for (const listener of unauthorizedListeners) listener();
+      }
+      throw error;
+    }
+    if (schema === undefined) return undefined;
+    if (!isJson(response)) throw new ApiError({ kind: "unexpected", status: response.status });
+    let parsed: z.ZodSafeParseResult<T>;
+    try {
+      parsed = schema.safeParse(await response.json());
+    } catch {
+      throw new ApiError({ kind: "unexpected", status: response.status });
+    }
+    if (!parsed.success) throw new ApiError({ kind: "unexpected", status: response.status });
+    return parsed.data;
+  }
+
+  const remember = (answer: AuthMeResponse): Me => {
+    csrfToken = answer.csrfToken;
+    return answer.user;
+  };
+
+  return {
+    async me() {
+      try {
+        const answer = await request({
+          method: "GET",
+          path: "/auth/me",
+          schema: authMeResponseSchema,
+        });
+        return remember(answer as AuthMeResponse);
+      } catch (error) {
+        if (error instanceof ApiError && error.kind === "unauthorized") return null;
+        throw error;
+      }
+    },
+    async signUp(input) {
+      await request({
+        method: "POST",
+        path: "/auth/sign-up",
+        body: input,
+        schema: signUpResponseSchema,
+      });
+    },
+    async verify(input) {
+      await request({
+        method: "POST",
+        path: "/auth/verify",
+        body: input,
+        schema: verifyResponseSchema,
+      });
+    },
+    async login(input) {
+      const answer = await request({
+        method: "POST",
+        path: "/auth/login",
+        body: input,
+        schema: authMeResponseSchema,
+      });
+      return remember(answer as AuthMeResponse);
+    },
+    async logout() {
+      try {
+        await request({ method: "POST", path: "/auth/logout" });
+      } catch (error) {
+        if (!(error instanceof ApiError && error.kind === "unauthorized")) throw error;
+      }
+      csrfToken = null;
+    },
+    onUnauthorized(listener) {
+      unauthorizedListeners.add(listener);
+      return () => unauthorizedListeners.delete(listener);
+    },
+  };
+}
+
+const isJson = (response: Response): boolean =>
+  /^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") ?? "");

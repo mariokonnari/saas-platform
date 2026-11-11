@@ -113,6 +113,27 @@
       "workspace": "tools",
       "files": ["test/test-secret-literals.test.ts"],
       "minTests": 86
+    },
+    {
+      "name": "the web client: the CSRF header, the error mapping, the gate, the open-redirect rule, the fragment scrub, no token in the console or storage, one request per submit, Referrer-Policy, and the email-link paths (ADR 0013 D1 and D3, note N235)",
+      "workspace": "apps/web",
+      "files": [
+        "test/api/client.test.ts",
+        "test/navigation/return-to.test.ts",
+        "test/verify/fragment-token.test.tsx",
+        "test/session/gate.test.tsx",
+        "test/screens/account.test.tsx",
+        "test/forms/submission.test.tsx",
+        "test/referrer-policy.test.ts",
+        "test/routes.test.ts"
+      ],
+      "minTests": 121
+    },
+    {
+      "name": "apps/web/src uses no browser storage and no console (note N235)",
+      "workspace": "tools",
+      "files": ["test/web-browser-storage.test.ts"],
+      "minTests": 23
     }
   ]
 }

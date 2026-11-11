@@ -104,7 +104,7 @@ pnpm dev
 - the API and the worker, each as `node --watch` on its compiled output, reading `.env` if it exists (`--env-file-if-exists=../../.env`);
 - the Vite dev server for the web app.
 
-Open **http://127.0.0.1:5180**. The page says `API status: ok` when the API answers. The same check from a terminal, through the dev server and not directly:
+Open **http://127.0.0.1:5180**. Since auth stop 7a this is the app: a signed-out browser lands on the login page (the walk-through is "Walk the auth journey in a browser" below). The health check from a terminal, through the dev server and not directly:
 
 ```powershell
 curl http://127.0.0.1:5180/api/health      # {"status":"ok"}
@@ -277,9 +277,55 @@ To see the rows: `docker compose exec postgres psql -U saas_dev -d saas_dev -c "
 
 **Where to look:** terminal 1 (the worker's JSON lines), `docker compose ps`, `docker compose logs mailpit`, `docker compose logs postgres`, and the `pgboss.job` rows (command above).
 
+## Walk the auth journey in a browser (auth stop 7a)
+
+The screens of stop 7a are sign-up, check your email, verify (choose a password), login, the account page and logout. Forgot password, reset, change password and log out everywhere have no screens yet (stop 7b; use the PowerShell steps of the next section for them). This is the **hand check** of the stop: the tests run in jsdom, which has no real cookie jar, no layout and no address bar a person sees, so only a real browser shows the parts below. Chromium (Chrome or Edge) is the target (ADR 0013 note N190: Safari refuses a `Secure` cookie on plain http).
+
+**Not yet proven: that the browser keeps the `Secure` cookie on `http://127.0.0.1`.** The API always sets `__Host-sid` with `Secure` (`apps/api/src/auth/session.ts`), and this page is plain http. Chromium is expected to accept it, because it treats `127.0.0.1` as a secure context, but nobody has seen it happen in this project: it stays a hypothesis until this hand check or stop 8 (Playwright) shows it. Step 6 says what to look at, and the table at the end says what to do if there is no cookie.
+
+**Start everything (Windows PowerShell, from the repository root).** Your `.env` must be a copy of `.env.example` (it has `APP_BASE_URL=http://127.0.0.1:5180`, the development `RATE_LIMIT_KEY_SECRET` and the Mailpit settings).
+
+```powershell
+docker compose up -d --wait            # PostgreSQL and Mailpit; wait until both are healthy
+pnpm build                             # once: ops migrate runs the compiled code
+pnpm --filter "@saas/ops" migrate      # once: the tables and the job queues (safe to repeat)
+pnpm dev                               # the API, the worker and the web app together, with one tsc watcher
+```
+
+`pnpm dev` prints lines prefixed `apps/api dev:`, `apps/worker dev:` and `apps/web dev:`. Wait for the web line with `http://127.0.0.1:5180/` and for the API's "server listening". Keep that terminal open; Ctrl+C stops all three.
+
+Open **exactly** `http://127.0.0.1:5180`, not `localhost`: the CSRF check compares the page's origin with `APP_BASE_URL`, and `localhost` is another origin (every form would then say "The request was refused"). Open the developer tools (F12) before you start, on the **Network** tab with "Preserve log" ticked.
+
+| # | Do | You should see |
+|---|---|---|
+| 1 | Go to `http://127.0.0.1:5180/sign-up`. | "Create your account", with Name and Email. Press **Create account** with both empty: each field turns red with a message ("Enter your name.", "Enter your email address."), focus jumps to Name, and **no request** appears in the Network tab. |
+| 2 | Fill in a name and an address you have not used (for example `try-1@example.test`), then **Create account**. | One `POST /api/auth/sign-up` answering `202`, then "Check your email" ("The link works for 24 hours."). The address is not in the URL. An address that already has an account shows exactly the same page: the API cannot be asked which addresses exist. |
+| 3 | Open Mailpit at `http://127.0.0.1:8025` and open "Confirm your email address". | A link like `http://127.0.0.1:5180/verify#token=...`. If no email arrives within a few seconds, look at the `apps/worker dev:` lines. |
+| 4 | Click the link (it opens a new tab), and **look at the address bar at once**. | The address bar shows `http://127.0.0.1:5180/verify` with **no `#token=` part**: the page removed it before it drew anything. The page says "Choose your password", with the hint "Use 12 to 128 characters". In the Network tab, the request for `/verify` has no token anywhere (a fragment is never sent). Check the history too: press and hold the Back button (or open `chrome://history`): no entry shows the token. |
+| 5 | Type a short password (under 12 characters) and press **Set password**; then a long, unusual one. | The short one: a red message under the field ("Use at least 12 characters."), focus on the field, **no request**. The good one: one `POST /api/auth/verify` answering `200`, then the login page with "Your email address is confirmed. Log in with your new password." A common password such as `password12345` gets a `400` and "This password is too common", and the link still works for another try. |
+| 6 | Log in with the address and the password. | One `POST /api/auth/login` answering `200`, then "Your account" with your name and email. **Check the cookie** (Application tab, Storage, Cookies, `http://127.0.0.1:5180`): one cookie `__Host-sid`, with **HttpOnly** ticked, **Secure** ticked, **SameSite** `Lax`, **Path** `/`, no Domain (the column is the host itself), and an expiry about 30 days ahead. In the Network tab, the login response's `Set-Cookie` shows the same attributes. |
+| 7 | Still on the Application tab: look at Local storage and Session storage for `http://127.0.0.1:5180`. | Both empty. The CSRF token lives in the page's memory only. |
+| 8 | Reload the account page. | It shows "Your account" again: the page asked `GET /api/auth/me` (look for it in the Network tab: `200`, and the request carries the cookie). |
+| 9 | Press **Log out**. | One `POST /api/auth/logout` answering `204`; its request headers include `x-csrf-token` (the value is the `csrfToken` of the `/auth/me` or login response). Then the login page with "You are logged out.", and the `__Host-sid` cookie is gone from the Application tab. |
+| 10 | Go to `http://127.0.0.1:5180/account` by hand. | You land on the login page (the gate). Going to `http://127.0.0.1:5180/login?returnTo=https://example.com` and logging in lands on **your account page**, not on example.com. |
+| 11 | Narrow the window to about **390 px** (the device toolbar, Ctrl+Shift+M, "Dimensions: Responsive", width 390), and walk steps 1, 5 and 6 again (ADR 0013 D6). | Nothing scrolls sideways, every label and message wraps inside the page, and the focus ring is visible on each field and button when you move with Tab. |
+
+**What to look at in the developer tools, in one place.** The cookie's attributes (step 6: `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, no `Domain`, the `__Host-` prefix); no `#token=` in the address bar or in any history entry after step 4; no token, no password and no CSRF token in Local or Session storage (step 7); the `x-csrf-token` header on the logout request (step 9); and every response of `/api/auth/...` has `Cache-Control: no-store` (the API's own header). The page itself sends `Referrer-Policy: no-referrer` (the response headers of the document request, and a `<meta name="referrer">` in the page source).
+
+**If login sets no cookie** (step 6 shows no `__Host-sid`, and step 8 lands on the login page):
+
+| What you see | What it means, and what to do |
+|---|---|
+| In the Network tab, the login response has a `Set-Cookie` with a yellow warning ("This attempt to set a cookie was blocked because it had the Secure attribute but was not received over a secure connection", or a `__Host-` prefix warning) | The hypothesis above is false for this browser. **Do not change the cookie code to make it work.** Tell the owner: the options are a decision (ADR 0013 "Further rules": a dev-only cookie name, which on its own is not enough because the API always sets `Secure`; or serving the dev server over https with a local certificate), and the finding is recorded as a note. Stop 8 then tests whichever is chosen. |
+| The login response has no `Set-Cookie` at all | The login did not succeed (look at its status), or the proxy dropped the header: copy the response headers into the note. |
+| The cookie is there but `GET /api/auth/me` answers `401` | The request did not carry it: check the request's Cookie header, and that the page is on `127.0.0.1:5180` and not on `localhost`. |
+| A form says "The request was refused" | A `403 csrf_rejected`: the page is not on the origin of `APP_BASE_URL`. |
+
+Write down what you saw at steps 4, 6 and 11 (the cookie's attributes as the tab shows them, and whether the address bar ever showed the token): that is the evidence the brief's open hypothesis is waiting for.
+
 ## Try the auth flow without the web app
 
-The screens arrive later, so this drives sign-up, verification, login, logout, forgot password and reset by hand from **Windows PowerShell 5.1**. Steps 1 to 7 were run exactly as written on 2026-11-09; steps 8 to 10 on 2026-11-10.
+This drives sign-up, verification, login, logout, forgot password and reset by hand from **Windows PowerShell 5.1**, with no browser. Steps 1 to 7 were run exactly as written on 2026-11-09; steps 8 to 10 on 2026-11-10. Since stop 7a the browser walk-through above covers steps 1 to 7; forgot password and reset (steps 8 to 10) have no screens until stop 7b.
 
 **Before you start.** Your `.env` must have `APP_BASE_URL`, `RATE_LIMIT_KEY_SECRET`, `MAIL_FROM` and the mail settings of `.env.example`, and the role URLs of `.env.example`. Then, in three terminals:
 
@@ -307,7 +353,7 @@ $password = 'correct horse battery ' + (Get-Random)
 Invoke-RestMethod -Method Post -Uri "$api/auth/sign-up" -Headers $origin -ContentType $json -Body (@{ name = 'Try Me'; email = $email } | ConvertTo-Json)
 ```
 
-**2. Copy the token from the email.** Open http://127.0.0.1:8025 and open "Confirm your email address". The link looks like `http://127.0.0.1:5180/verify#token=...`. The page does not exist yet, so do not follow it: copy the text after `#token=`.
+**2. Copy the token from the email.** Open http://127.0.0.1:8025 and open "Confirm your email address". The link looks like `http://127.0.0.1:5180/verify#token=...`. Do not follow it here (the browser walk-through above does that): copy the text after `#token=`.
 
 ```powershell
 $token = 'paste the token here'
@@ -557,6 +603,7 @@ exit 0
 | The API exits with code 78 and `Invalid environment configuration` | A variable in `.env` is missing or invalid. The message names it. Fix it there. |
 | The API logs `could not start listening` | `API_PORT` is taken. Change it in `.env`. |
 | `Cannot find module '@saas/shared'` | `packages/shared` is not built. Run `pnpm exec tsc -b` (`pnpm dev` and `pnpm test` do it for you). |
-| The page says `API status: unreachable` | The API is not running or crashed. Look at the `apps/api dev:` lines. |
+| The app says "Cannot check your session" or "The server cannot be reached" | The API is not running or crashed. Look at the `apps/api dev:` lines. |
+| Every form says "The request was refused. Reload the page and try again." | A `403 csrf_rejected`: the page is open at an origin other than `APP_BASE_URL` (for example `http://localhost:5180`). Use exactly `http://127.0.0.1:5180`. |
 | The app cannot connect with `localhost` | Use `127.0.0.1`. The container port is bound to IPv4 only, and `localhost` can resolve to `::1` on Windows. |
 | `pnpm install` fails with `ERR_PNPM_UNSUPPORTED_ENGINE` | Your Node is older than 24.22.0. Install the pinned version. |
