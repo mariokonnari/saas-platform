@@ -224,6 +224,10 @@ describe("the focus ring demonstration", () => {
     const section = screen.getByRole("region", { name: "Focus ring" });
     await user.click(section);
     await user.tab();
+    // Auth stop 8a made the colour tables' scroll boxes tab stops (axe scrollable-region-focusable in a real browser), and they come
+    // before this section; jsdom's Tab starts from the body, so step to the section's first stop (bounded) before recording.
+    for (let i = 0; i < 20 && !section.contains(document.activeElement); i++) await user.tab();
+    expect(section.contains(document.activeElement)).toBe(true);
     const stops: (string | null)[] = [];
     for (let i = 0; i < 3; i++) {
       stops.push(document.activeElement?.tagName ?? null);

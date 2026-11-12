@@ -288,7 +288,7 @@ To see the rows: `docker compose exec postgres psql -U saas_dev -d saas_dev -c "
 
 The screens of stop 7a are sign-up, check your email, verify (choose a password), login, the account page and logout; stop 7b added forgot password, reset, resend on the check-your-email page, change password and log out everywhere on the account page. This is the **hand check** of stop 7: the tests run in jsdom, which has no real cookie jar, no layout and no address bar a person sees, so only a real browser shows the parts below. Chromium (Chrome or Edge) is the target (ADR 0013 note N190: Safari refuses a `Secure` cookie on plain http).
 
-**Seen in a browser once, not yet automated: the browser keeps the `Secure` cookie on `http://127.0.0.1`.** The API always sets `__Host-sid` with `Secure` (`apps/api/src/auth/session.ts`), and this page is plain http. The owner's hand check of 2026-11-12 (all 19 steps below) saw the cookie after login with `HttpOnly`, `Secure` and `SameSite=Lax` (brief, note N243); stop 8 (Playwright) makes it a test. If a later browser or version refuses it, step 6 says what to look at and the table at the end says what to do.
+**Seen in a browser, and now a test: the browser keeps the `Secure` cookie on `http://127.0.0.1`.** The API always sets `__Host-sid` with `Secure` (`apps/api/src/auth/session.ts`), and this page is plain http. The owner's hand check of 2026-11-12 (all 19 steps below) saw the cookie after login with `HttpOnly`, `Secure` and `SameSite=Lax` (brief, note N243); since stop 8a the browser suite reads it from Chromium on every run, with `Path=/` and no `Domain` ("Run the browser tests" below). The hand check stays useful for another browser, which the suite does not run yet. If a later browser or version refuses it, step 6 says what to look at and the table at the end says what to do.
 
 **Start everything (Windows PowerShell, from the repository root).** Your `.env` must be a copy of `.env.example` (it has `APP_BASE_URL=http://127.0.0.1:5180`, the development `RATE_LIMIT_KEY_SECRET` and the Mailpit settings).
 
@@ -337,6 +337,52 @@ Open **exactly** `http://127.0.0.1:5180`, not `localhost`: the CSRF check compar
 | A form says "The request was refused" | A `403 csrf_rejected`: the page is not on the origin of `APP_BASE_URL`. |
 
 Write down what you saw at steps 4, 6, 13, 17, 18 and 19 (the cookie's attributes as the tab shows them, whether the address bar ever showed a token, whether the private window was signed out, and the 390 px check): that is the evidence the brief's open hypothesis and the close of stop 7 are waiting for.
+
+## Run the browser tests (auth stop 8a)
+
+The real-browser suite (Playwright with Chromium, `apps/web/e2e`) walks the whole auth journey of the table above by itself, runs axe with colour contrast on every auth screen at 390 and 760 px, checks for a horizontal scroll and for a visible focus ring, and checks that focus moves to the new page's heading after a page change. It drives the **real** API, worker, database and Mailpit, and the **production build** of the web app (served by `vite preview` with the same `/api` proxy as the dev server); only the dev-only `/design` page is checked on a dev server, because it is not in the build. Nothing is faked.
+
+**It is not part of `pnpm test`,** on purpose: it needs a browser binary, two free ports and Mailpit, it takes about two minutes, and ADR 0008 rule 4 keeps it in a job of its own in CI (stop 8b), so a flaky browser cannot hide a red security suite. Its own support code (what each process receives, the link reader, the "no fixed sleeps" scan) is tested by `apps/web/test/e2e-support.test.ts`, and its database CLI by `packages/db/test/e2e-database.test.ts`, which are part of `pnpm test`.
+
+**Once per machine, the browser** (Chromium of the pinned `@playwright/test` 1.64.1: Chrome for Testing 156.0.8078.4, revision 1248, downloaded from Microsoft's CDN into `%LOCALAPPDATA%\ms-playwright`; a revision already there is reused):
+
+```powershell
+pnpm --filter "@saas/web" exec playwright install chromium
+```
+
+**Each time, one command** (Docker Desktop running; Windows PowerShell, from the repository root):
+
+```powershell
+docker compose up -d --wait   # PostgreSQL and Mailpit
+pnpm e2e                      # pnpm build (tsc -b, then vite build), then the suite
+```
+
+The suite reads `ADMIN_DATABASE_URL` and the three role URLs from your environment or from `.env`, as the database tests do. **They must be the four URLs of `.env.example`**: an older `.env` whose role URLs still name `saas_dev` stops at "the suite's database step create failed" with the bootstrap's message. Copy the four lines from `.env.example` into `.env`, or set them in the PowerShell session first (`$env:RUNTIME_DATABASE_URL = "..."`).
+
+**What you see.** No window opens (headless). After about 20 seconds of setup, one line per test, for example:
+
+```text
+Running 35 tests using 1 worker
+  ok  1 [chromium] › e2e\accessibility.spec.ts:112:7 › at 390 px › sign-up: axe with colour contrast, no horizontal scroll, a focus ring on every Tab stop (3.0s)
+  ...
+  ok 35 [chromium] › e2e\journey.spec.ts:103:1 › the auth journey: sign up, verify, log in, the cookie, change password, forgot and reset, log out, log out everywhere (21.6s)
+
+  35 passed (2.1m)
+```
+
+and exit code 0. A failure prints the step and the assertion, and keeps a **trace and a screenshot of that test only**. **Every run has an evidence folder of its own**, `reports/e2e/runs/<UTC time>-<random>/` (git-ignored, like all of `reports/`): `artifacts/` (the trace, the screenshot and `error-context.md` of each failed test), `logs/` (`api.log`, `worker.log` and `web.log` of that run) and `results.json`. A run that does not pass ends with "This run did not pass ... Its evidence is kept in <the folder>"; `reports/e2e/last-run.txt` names the latest folder whatever the result. No later run writes to or deletes an earlier run's folder, so delete old ones yourself when you no longer need them. Open a trace with `pnpm --filter "@saas/web" exec playwright show-trace <the trace.zip path it prints>`. (Before this, every run emptied one shared folder, and one failure of this stop lost its trace that way: brief, note N247.)
+
+**What it starts, and how it is stopped.** `apps/web/e2e/support/global-setup.ts`, in this order, each step waiting on a condition with a time limit:
+
+1. **A database of its own:** `node packages/db/dist/test/support/e2e-database.js create` makes an empty database, sets the roles as `ops bootstrap` does, runs the real `ops migrate`, and clones it (`saas_test_<run>_<random>`). It is never your `saas_dev`, and the suite refuses to start on any other name. Only this step sees the admin and migration URLs.
+2. **The compiled API** on `127.0.0.1:3190`, with that database's runtime URL, `APP_BASE_URL=http://127.0.0.1:5190` and a rate-limit key made for this run.
+3. **The compiled worker**, with the same runtime URL and Mailpit's SMTP port (it sends the suite's emails).
+4. **`vite preview`** on `127.0.0.1:5190`: the production build in `apps/web/dist`, made by `pnpm build` (the command CI's Build step runs: `tsc -b`, then each workspace's `build` script, which for the web app is `vite build`), with the same `/api` proxy and `Referrer-Policy` header as the dev server. The setup refuses a build that is missing or older than the web sources.
+5. **A Vite dev server** on `127.0.0.1:5191`, for the `/design` checks only.
+
+Each process starts from an empty environment plus `PATH` and the Windows system variables, so nothing else in your shell reaches it. The ports are not the development ones, so the suite runs beside `pnpm dev`; other free ports are set with `E2E_API_PORT`, `E2E_WEB_PORT` and `E2E_DESIGN_PORT`. At the end, **also when a test fails**, the teardown stops the four processes (on Windows `kill()` ends them at once; on Linux they get SIGTERM first), drops the database and its template, and deletes from Mailpit the messages sent to this run's addresses (`e2e-<run>-...@e2e.example.test`) and no others. If the run is killed outright (the terminal closed), a process may be left holding its port (the next run then fails at once, naming the port: end it in Task Manager), and the database is swept by the next run once it is an hour old and unused.
+
+**Mailpit's messages.** The suite never reads, waits for or deletes a message it did not cause, so your own messages in `http://127.0.0.1:8025` stay. During a run you can watch its emails arrive there.
 
 ## Try the auth flow without the web app
 
@@ -455,6 +501,7 @@ Run from the repository root. `pnpm test` includes the `packages/db` tests, whic
 | `pnpm guard` | The skipped-test guard. **Run it after `pnpm test`:** it reads those reports and fails closed if they are missing. |
 | `pnpm build` | `tsc -b`, then any workspace build script (the web production build). |
 | `pnpm signals` | Starts the compiled api and worker, sends a real SIGTERM and SIGINT, and expects a clean exit. The worker connects to its database, so **`RUNTIME_DATABASE_URL` must name a migrated database** (`ops bootstrap`, then `ops migrate`); without it the worker cases fail. **Needs Linux:** on Windows it exits 2 with a message, on purpose. See "Continuous integration" below. |
+| `pnpm e2e` | The real-browser suite (auth stop 8a): runs `pnpm build`, then starts a database of its own, the API, the worker, `vite preview` of the production build and a dev server for `/design`, and runs Playwright with Chromium. **Not part of `pnpm test`**; it needs `docker compose up -d --wait` and the browser installed once. See "Run the browser tests" above. |
 | `pnpm --filter @saas/core test:mailpit` | The Mailpit contract test (sub-step 6): sends through the real SMTP transport to Mailpit and reads the message back over its HTTP API. **Not part of `pnpm test`** (the skipped-test guard bans a test that skips itself when a service is absent), so start Mailpit first with `docker compose up -d --wait mailpit`; when it is not running the test FAILS and says so. It reads `MAILPIT_SMTP_PORT`, `MAILPIT_UI_PORT` and `MAILPIT_HOST` (default 127.0.0.1). Running it in CI is a landing row of the hardening step. |
 
 Packages are compiled (`tsc -b`), so an app sees `packages/shared` only after it is built. `pnpm dev` and `pnpm test` both build first.

@@ -1071,3 +1071,64 @@ sequenceDiagram
 
 - **The original text above and every earlier amendment, with its embedded diagrams, are unchanged.**
 - **Caused by:** stop 7b of the auth step (notes N239 to N242 in the brief).
+
+### 2026-11-12: stop 8a built the real-browser suite, run locally; what the build settled
+
+- **D6 is split in two (the owner's instruction).** **8a (this amendment)** is the Playwright suite, run locally and in the pinned Linux container; **8b** is the `e2e` CI job (its own job, no skip condition, the browser cached). Nothing decided above was reversed.
+- **The dependencies (D6 and D10's 14-day rule).** `@playwright/test` **1.64.1** (2026-10-14, 29.0 days old; 1.65.0 is 6.7 days old and the strict policy refuses it) and `@axe-core/playwright` **4.14.0** (2026-10-15, 27.9 days), exact pins in `apps/web` devDependencies. They bring `playwright` and `playwright-core` 1.64.1 (Apache-2.0); `axe-core` 4.14.0 (MPL-2.0) was already in the lockfile. No package has an install script that pnpm runs (`@axe-core/playwright` has a `prepare` script, which runs only for a git or local package, never for a registry install). `allowBuilds` and `pnpm-workspace.yaml` are unchanged. **The browser is not a package:** `playwright install chromium` downloads Chrome for Testing **156.0.8078.4** (revision 1248, named in `playwright-core`'s `browsers.json`, so it is pinned by the package version) from Microsoft's CDN (`cdn.playwright.dev`); no checksum check of the download was found in the 1.64.1 code, so its integrity rests on HTTPS to that host. **Chromium only;** Firefox and WebKit are a landing row.
+- **The suite has its own stack.** A global setup (not Playwright's `webServer`, which starts before any setup and so before the database exists) makes a database with the harness's own path (an empty database, the roles as `ops bootstrap` sets them, the real `ops migrate`, a clone), through a CLI in `packages/db` test support, because `apps/web` may not import the database driver. It refuses to run against any database that is not a suite clone. It then starts the compiled API, the compiled worker, `vite preview` of the **production build** (made by `pnpm build`, the command CI's Build step runs: `tsc -b`, then `vite build` for the web app; the owner's decision B before the commit, N247) and a Vite dev server for the dev-only `/design` page only, as `node` children on fixed ports of their own (3190, 5190 and 5191), each from an empty environment plus the operating system's variables: only the database step sees the admin and migration URLs, the API and the worker get the clone's runtime URL (the per-step rule of N177). Teardown runs after a failed test too: the processes, then the database, then the run's own emails in Mailpit.
+- **What the browser proved that nothing before could.** Chromium keeps `__Host-sid` set over `http://127.0.0.1` (N237's hypothesis, seen by the owner in N243, now a test on every run), with `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/` and no `Domain` read from the browser context, and the raw `Set-Cookie` through the proxy has no `Domain`; since Chromium refuses a `__Host-` cookie that breaks any of the three prefix rules, keeping it is itself a proof. The emailed token is gone from the address bar and from **every history entry** (read through the DevTools protocol, so Chromium only). No token, password, CSRF value or cookie value is in storage, the console or any request URL of the journey.
+- **D1 rule 2 holds in the browser with no exception.** The journey asserts that **no request of any page carries a `Referer` header**, against the production build (the page's meta tag, and `Referrer-Policy: no-referrer` on every response of `vite preview`, the linked stylesheet included). A first version ran the dev server, where Chromium sends the page's URL as `Referer` on a font fetched by an inline `<style>` (the way the dev server inserts CSS); that exception is **superseded and closed** by running the build (N247). The production host must still send the header (a landing row of the hosting step).
+- **The accessibility pass (ADR 0009 rule 8, and the two controls D6 keeps).** axe with WCAG 2.0 to 2.2 A and AA, so `color-contrast` included, on every auth screen and state at 390 and 760 px, on the account page with the logout-everywhere dialog open, and on `/design`; no horizontal scroll; a focus ring on every Tab stop (matched `:focus-visible`, an outline of at least 2px, and pixels that change when focus leaves). Each check has a control on a real page broken in the browser (a low-contrast sentence, a 600px element at 390 px, a style that removes the ring) and the control fails if the check does not report it. A contrast axe **cannot decide** is not a pass: an auth screen must have none; the dialog may have only the two overlap reasons (a modal lies over the page) and `/design` only those of a symbol glyph and of a table scrolled out of its box, each named in the spec. It found one defect: the colour tables of `/design` were sideways-scrolling regions a keyboard could not reach (fixed as the Table component's scroll box). **Strongest argument against:** axe is automated and catches part of WCAG; the screen-reader pass of the polish phase stays.
+- **Focus after a page change (the landing row; the pattern decided in this stop).** The new page's `<h1>` (focusable by script only) receives focus after any client-side page change, and nothing moves on the first page of a document load, which is recognised by react-router's location key so StrictMode's double effect does not count. Chosen over an announced route change, which tells a screen reader but leaves keyboard focus on `<body>`. Proven in jsdom and in the browser (with the keyboard, Back, a submit, and a first-load redirect). **Strongest argument against:** focusing a heading after every page change draws a ring on it after keyboard use, and a person who does not use a screen reader may find that odd; a screen reader has not been run.
+- **Flakiness rules.** No retries, one worker (the tests share one API and one rate-limit table), bounded waits only, and a Vitest scan that fails on a fixed sleep in the suite; a trace and a screenshot are kept for a failed test only.
+- **Not part of `pnpm test`, on purpose** (ADR 0008 rule 4): it needs a browser, ports and Mailpit. Its support code and its database CLI are tested inside `pnpm test`. **What the build does not exercise in the browser, and where it is exercised:** React StrictMode's double effects and React's development checks and warnings run in the jsdom tests (Vitest runs React's development build; `startApp`, which renders in StrictMode, is used by `test/verify/fragment-token.test.tsx` and `test/navigation/page-focus.test.tsx`), and on the `/design` dev server. **Strongest argument against the build:** the hand check and every developer use the dev server, which the browser suite now reaches only for `/design`.
+- **ADR 0008's open item "a Playwright flow count cap and the exact flows are set when the UI exists":** the suite has one journey (the whole auth flow), the accessibility pass (22 screen checks, 4 dialog and `/design` checks, 3 controls) and 5 focus tests: 35 tests. Whether that is the cap is the owner's decision; it is recorded here as built, not as decided.
+- **Περίληψη:** χτίστηκε η σουίτα Playwright (Chromium) που τρέχει τοπικά και σε Linux container, με δική της βάση, API, worker και Vite· αποδεικνύει στον browser το cookie `__Host-sid` με όλα τα attributes, ότι το token φεύγει από τη διεύθυνση και από όλο το ιστορικό, και ότι κανένα μυστικό δεν φτάνει σε storage, console ή URL· το axe με contrast τρέχει σε κάθε οθόνη σε 390 και 760 px, με controls που πρέπει να αποτύχουν· η εστίαση πηγαίνει στον τίτλο της νέας σελίδας· η σουίτα τρέχει το production build μέσω vite preview και κανένα αίτημα δεν στέλνει Referer, οπότε η εξαίρεση των fonts του dev server έκλεισε.
+- **Diagram:** one run of the suite (source: [docs/diagrams/0013-e2e-run-sequence.mmd](../diagrams/0013-e2e-run-sequence.mmd), also embedded in the brief; keep the copies in sync):
+
+```mermaid
+sequenceDiagram
+    %% ADR 0013, stop 8a: one run of the real-browser suite, AS BUILT (2026-11-12; notes N244 to N247). What starts, what each process is
+    %% given, what the tests read, and how everything is stopped, on success and on failure.
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md (stop 8a amendment) and in docs/project-brief.md. Keep the copies in sync.
+    autonumber
+    participant R as pnpm e2e (tsc -b, then Playwright)
+    participant G as global-setup.ts
+    participant D as e2e-database CLI (packages/db)
+    participant PG as PostgreSQL
+    participant S as API, worker, Vite (node children)
+    participant B as Chromium (one worker)
+    participant M as Mailpit
+
+    R->>G: after pnpm build, before the first test
+    G->>M: GET /api/v1/info (bounded wait)
+    G->>D: create (the ONLY step that sees the admin and migration URLs)
+    D->>PG: sweep stale suite databases, empty database, roles as ops bootstrap, the REAL ops migrate, clone saas_test_run_random
+    D-->>G: one JSON line: run id and the clone's RUNTIME URL
+    G->>G: refuse any name that is not a suite clone (never saas_dev)
+    G->>S: API on 127.0.0.1:3190 (runtime URL, APP_BASE_URL 127.0.0.1:5190, a key made for this run), wait for /health
+    G->>S: worker (runtime URL, Mailpit SMTP), wait for "worker started"
+    G->>G: refuse a missing or stale production build (apps/web/dist, made by pnpm build: tsc -b, then vite build)
+    G->>S: vite preview of that build on 127.0.0.1:5190 proxying /api, wait for the page and the proxied /health
+    G->>S: a Vite dev server on 127.0.0.1:5191 for /design only (not in the build), wait for the page and its entry module
+    Note over G,S: Each child starts from an EMPTY environment plus PATH and the OS variables, and is node itself (no pnpm or shell wrapper)
+    alt any start fails
+        G->>S: stop what started
+        G->>D: drop the run
+        G-->>R: the error with the end of each log, and no test runs
+    end
+    loop journey, accessibility at 390 and 760 px, focus, controls (no retries)
+        B->>S: the screens of the build, through the preview proxy, at 127.0.0.1:5190 (and /design at 5191)
+        B->>M: search by the run's own address, bounded expect.poll
+        Note over B: cookie fields from the browser context, history entries from the DevTools protocol, axe, layout, focus ring
+    end
+    R->>G: the returned teardown, also after a failed test
+    G->>S: stop the API and the worker first, then both Vite servers (SIGTERM on Linux, kill on Windows, bounded)
+    G->>D: drop the run (the clone and its template)
+    G->>M: delete the messages to this run's addresses, and no others
+    Note over R: every run writes to its own folder reports/e2e/runs/time-random (artifacts, logs, results.json), never deleted by a later run, and a run that does not pass prints it
+```
+
+- **The original text above and every earlier amendment, with its embedded diagrams, are unchanged.**
+- **Caused by:** stop 8a of the auth step (notes N244 to N247 in the brief).

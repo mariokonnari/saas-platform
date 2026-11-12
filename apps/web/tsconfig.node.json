@@ -8,7 +8,7 @@
     "types": ["node"],
     "tsBuildInfoFile": "build/tsc-node/.tsbuildinfo"
   },
-  "include": ["vite.config.ts", "vite.env.ts", "test"],
+  "include": ["vite.config.ts", "vite.env.ts", "playwright.config.ts", "test", "e2e"],
   "references": [
     {
       "path": "./tsconfig.json"
