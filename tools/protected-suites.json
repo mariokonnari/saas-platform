@@ -115,19 +115,26 @@
       "minTests": 86
     },
     {
-      "name": "the web client: the CSRF header, the error mapping, the gate, the open-redirect rule, the fragment scrub, no token in the console or storage, one request per submit, Referrer-Policy, and the email-link paths (ADR 0013 D1 and D3, note N235)",
+      "name": "the web client: the CSRF header and its replacement after change password, the error mapping, the gate, the open-redirect rule, the fragment scrub for verify and reset and the one-scrub scan, no token in the console or storage, one request per submit, a wrong current password that keeps the session, log out everywhere behind its confirmation, the 429 wait, Referrer-Policy, and the email-link paths (ADR 0013 D1 and D3, notes N235 and N240)",
       "workspace": "apps/web",
       "files": [
         "test/api/client.test.ts",
         "test/navigation/return-to.test.ts",
         "test/verify/fragment-token.test.tsx",
+        "test/verify/one-scrub.test.ts",
         "test/session/gate.test.tsx",
         "test/screens/account.test.tsx",
+        "test/screens/change-password.test.tsx",
+        "test/screens/logout-everywhere.test.tsx",
+        "test/screens/reset.test.tsx",
+        "test/screens/forgot-password.test.tsx",
+        "test/screens/resend.test.tsx",
+        "test/screens/journey.test.tsx",
         "test/forms/submission.test.tsx",
         "test/referrer-policy.test.ts",
         "test/routes.test.ts"
       ],
-      "minTests": 121
+      "minTests": 179
     },
     {
       "name": "apps/web/src uses no browser storage and no console (note N235)",

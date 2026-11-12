@@ -6,6 +6,7 @@ import { Alert } from "../components/alert.js";
 import { Button } from "../components/button.js";
 import { Input } from "../components/input.js";
 import { Link } from "../components/link.js";
+import { emailProblem } from "../forms/email.js";
 import { useSubmission } from "../forms/use-submission.js";
 import { useSession } from "../session/session.js";
 import { Page } from "./page.js";
@@ -26,9 +27,8 @@ function check(name: string, email: string): Problems {
   if (name.trim() === "") problems.name = "Enter your name.";
   else if (name.trim().length > USER_NAME_MAX_LENGTH)
     problems.name = `Use at most ${USER_NAME_MAX_LENGTH} characters.`;
-  if (email.trim() === "") problems.email = "Enter your email address.";
-  else if (!email.includes("@"))
-    problems.email = "Enter an email address, such as name@example.com.";
+  const emailError = emailProblem(email);
+  if (emailError !== undefined) problems.email = emailError;
   return problems;
 }
 

@@ -967,3 +967,107 @@ sequenceDiagram
 
 - **The original text above and every earlier amendment, with its embedded diagrams, are unchanged.**
 - **Caused by:** stop 7a of the auth step (notes N234 to N238 in the brief).
+
+### 2026-11-12: stop 7b built the remaining auth screens; what the build settled
+
+- **Nothing decided above was reversed.** Stop 7b is forgot password, reset, resend verification on the check-your-email page, change password and log out everywhere on the account page, the links between the screens and their polish. The code is in `apps/web/src` (`screens/forgot-password.tsx`, `screens/reset.tsx`, `screens/token-password.tsx`, `screens/check-email.tsx`, `screens/account.tsx`, `forms/email.ts`; changes in `api/`, `session/`, `forms/use-submission.ts` and `routes.tsx`). No dependency was added.
+- **D1 rule 1 for `/reset`: the same code as `/verify`.** `startApp` already took the token out of the fragment on every path (stop 7a); the reset page asks `fragmentTokenFor("/reset")`. Verify and reset are one component with two configurations (D1: "one endpoint shape serves both"), and a scan holds that no file of `apps/web/src` but `verify/fragment-token.ts` reads a fragment or rewrites the address bar, so a second scrub cannot be added and drift.
+- **D3 rule 5 on the client.** The answer of `POST /auth/change-password` is the rotated session's CSRF token, and the client replaces its token with it; the old one belongs to a deleted session and is refused. A `400 invalid_current_password` never signs the page out (only a 401 does).
+- **Log out everywhere answered by a 401 is done, as logout is** (the stop 5a amendment's decision, which the stop 5b amendment applies to logout-all on the server side). It is behind a destructive confirmation (design principles R25).
+- **Every answer the API gives identically gets one sentence.** Forgot password and resend show one result each, worded to be true for a verified, an unverified and an unknown address (the flow table); the forgot result is not the sign-up page, whose "24 hours, choose your password" is not true of a reset link. The invalid-link sentence is generic and each page adds its own way to a new link.
+- **Reset and a signed-in browser.** Reset ends every session of the account, possibly this browser's; the page asks `GET /auth/me` again before it goes to the login page, so it does not keep showing a session the server has ended.
+- **Not changed:** moving focus to the new page after a client-side navigation stays a landing row for stop 8; focus does move to the result of a submit that stays on the page.
+- **Strongest argument against the whole of 7b:** as 7a, it is proven in jsdom against a fake API, so the rotation of the cookie, the address bar and the layout at 390 px are proven only by the owner's hand check and stop 8. Answer: the fake follows the real routes' rules (the old CSRF token refused after a change), and the hand check names each of those steps.
+- **Περίληψη:** χτίστηκαν οι οθόνες forgot, reset, resend, αλλαγή κωδικού και logout παντού· το reset χρησιμοποιεί τον ίδιο κώδικα με το verify για να βγάλει το token από τη διεύθυνση, και ένας έλεγχος απαγορεύει δεύτερο αντίγραφο· μετά την αλλαγή κωδικού ο client κρατά το νέο CSRF token· λάθος τρέχων κωδικός δεν αποσυνδέει· το logout παντού ζητά επιβεβαίωση με εστίαση στο Cancel.
+- **Diagram:** the web client as built, stops 7a and 7b (source: [docs/diagrams/0013-web-client-flow.mmd](../diagrams/0013-web-client-flow.mmd), also embedded in the brief; keep the copies in sync). It supersedes the copy embedded in the stop 7a amendment, which stays as it was (a dated snapshot):
+
+```mermaid
+sequenceDiagram
+    %% ADR 0013, stops 7a and 7b: the web client AS BUILT (2026-11-12; notes N234 to N237 and N239 to N242). How the SPA starts, takes an
+    %% email link's token out of the URL before anything renders (the same code for /verify and /reset), learns the session from the server,
+    %% sends the CSRF token on every write, and replaces it when the session is rotated.
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md (newest amendment) and in docs/project-brief.md. Keep the copies in sync.
+    autonumber
+    actor P as Person
+    participant B as Browser (address bar, history)
+    participant S as startApp (main.tsx)
+    participant R as Router, session and gate
+    participant C as API client (memory only)
+    participant V as Vite dev server or host
+    participant A as API
+
+    P->>B: opens /verify#35;token=... or /reset#35;token=... from an email
+    B->>V: GET /verify or /reset (the fragment is never sent)
+    V-->>B: index.html, Referrer-Policy no-referrer (header and meta)
+    S->>B: fragment-token.ts: read location.hash, keep the token in memory FOR THIS PATH
+    S->>B: history.replaceState: the path, no fragment (the entry is REPLACED, the list does not grow)
+    Note over S,B: Before the router exists and before React inserts anything, for every path. A later fragment-only change is caught by a hashchange listener. No other file of src reads a fragment or rewrites the URL (a scan)
+    S->>R: create the router, render (StrictMode)
+    R->>C: me()
+    C->>V: GET /api/auth/me, credentials same-origin, Accept JSON
+    V->>A: GET /auth/me (prefix removed, Origin and Host kept)
+    alt no session
+        A-->>C: 401
+        C-->>R: null: signed out
+    else a session
+        A-->>C: 200 {user, csrfToken}
+        C->>C: keep csrfToken in memory (never storage, never the URL)
+        C-->>R: the user: signed in
+    end
+    Note over R: The gate: loading shows Loading. Signed out on /account goes to /login?returnTo=the page. Signed in on /login or /sign-up goes to returnTo, only if it is a same-site path, else /account. /verify, /reset, /forgot-password and /check-email are not gated
+
+    P->>R: types a new password on /verify or /reset (one page, two configurations), submits (one request at a time)
+    R->>C: verify or resetPassword {token, password}
+    C->>A: POST /api/auth/verify or /api/auth/reset-password, JSON body
+    alt a password code (400)
+        A-->>R: the field shows the fixed sentence for the code, and the token is kept for another try
+    else invalid_or_expired_token
+        A-->>R: one alert, "This link is not valid or has expired." and the page's way to a new link (sign up again, or ask for a new reset email), and focus moves to it
+    else 429, 503
+        A-->>R: one alert with the fixed sentence (Retry-After in words), focus moves to it
+    else 200
+        R->>R: forget the token. Reset only, if this browser was signed in: ask /auth/me again (reset ended every session)
+        R->>R: go to /login with "Your email address is confirmed" or "Your password is changed ... every device ... logged out". No session is created
+    end
+
+    P->>R: forgot password, or "Nothing arrived?" on /check-email: an address
+    C->>A: POST /api/auth/forgot-password or /api/auth/resend-verification {email}
+    alt 202, the same for every address
+        A-->>R: ONE result sentence, true whether the account is verified, unverified or unknown, and focus moves to it
+    else 429, 503
+        A-->>R: one alert, "Too many attempts. Try again in N minutes." (Retry-After), focus moves to it
+    end
+
+    P->>R: logs in on /login
+    C->>A: POST /api/auth/login {email, password}
+    A-->>C: 200 {user, csrfToken} and Set-Cookie __Host-sid (HttpOnly, Secure, SameSite=Lax, Path=/)
+    C->>C: the NEW csrfToken replaces the old one
+    R->>R: signed in, go to safeReturnTo(returnTo)
+
+    P->>R: Change password on /account: current and new
+    C->>A: POST /api/auth/change-password {currentPassword, newPassword}, X-CSRF-Token
+    alt 200 {csrfToken} and a new __Host-sid
+        C->>C: the NEW csrfToken replaces the old one (the session was rotated: the old token now gets 403)
+        R->>R: "Password changed": every other device logged out, this one stays, and focus moves to it
+    else 400 invalid_current_password (a typo, or a reset in between, note N227)
+        R->>R: one message on the Current password field, focused. Still signed in, the token unchanged
+    else 400 a password code, 429, 503
+        R->>R: the code on the New password field, or one alert
+    else 401 (this session was ended elsewhere)
+        R->>R: signed out, the gate goes to /login
+    end
+
+    P->>R: Log out, or Log out everywhere on /account
+    Note over P,R: Log out everywhere is destructive (design principles R25): a danger button opens an alert dialog, focus starts on Cancel, only its confirm button sends
+    C->>A: POST /api/auth/logout or /api/auth/logout-all, no body, X-CSRF-Token
+    alt 204, or 401 (the session was already gone, note N221)
+        C->>C: forget the CSRF token
+        R->>R: signed out ("You are logged out" or "... on every device, this one included"), the gate goes to /login
+    else 403, 503, network
+        R->>R: an alert: "You are still logged in", focus moves to it
+    end
+    Note over C,A: Any 401 on a session route also tells the session context, which signs the page out. A 400, such as invalid_current_password, never does
+```
+
+- **The original text above and every earlier amendment, with its embedded diagrams, are unchanged.**
+- **Caused by:** stop 7b of the auth step (notes N239 to N242 in the brief).

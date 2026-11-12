@@ -1,6 +1,9 @@
 import {
   authMeResponseSchema,
+  changePasswordResponseSchema,
+  checkEmailResponseSchema,
   CSRF_HEADER,
+  resetPasswordResponseSchema,
   signUpResponseSchema,
   verifyResponseSchema,
   type AuthMeResponse,
@@ -30,6 +33,19 @@ export interface ApiClient {
   login(input: { email: string; password: string }): Promise<Me>;
   /** `POST /auth/logout`. A 401 is treated as done: the session is already gone (the owner's decision, note N221). */
   logout(): Promise<void>;
+  /** `POST /auth/forgot-password`: the same 202 for every address (ADR 0013), so it resolves the same way for all of them. */
+  forgotPassword(input: { email: string }): Promise<void>;
+  /** `POST /auth/resend-verification`: the same 202 for every address. */
+  resendVerification(input: { email: string }): Promise<void>;
+  /** `POST /auth/reset-password`: the new password; the API ends every session of the account and logs nobody in. */
+  resetPassword(input: { token: string; password: string }): Promise<void>;
+  /**
+   * `POST /auth/change-password`. On success the API has rotated THIS session (a new id and a new CSRF token) and ended every other one,
+   * so the CSRF token of the answer REPLACES the one held here: the old one belongs to a session that no longer exists.
+   */
+  changePassword(input: { currentPassword: string; newPassword: string }): Promise<void>;
+  /** `POST /auth/logout-all`. A 401 is done, as for logout: the session is already gone (note N221, the stop 5b amendment). */
+  logoutAll(): Promise<void>;
   /** Called after any 401 on a request that needs a session, so the session context can sign the page out. */
   onUnauthorized(listener: () => void): () => void;
 }
@@ -95,6 +111,16 @@ export function createApiClient(fetchImpl: typeof fetch = (...args) => fetch(...
     return answer.user;
   };
 
+  /** Logout and logout-all: a 204, or the guard's 401 for a session already gone (note N221), both mean "no session"; anything else throws. */
+  async function endSession(path: string): Promise<void> {
+    try {
+      await request({ method: "POST", path });
+    } catch (error) {
+      if (!(error instanceof ApiError && error.kind === "unauthorized")) throw error;
+    }
+    csrfToken = null;
+  }
+
   return {
     async me() {
       try {
@@ -135,12 +161,44 @@ export function createApiClient(fetchImpl: typeof fetch = (...args) => fetch(...
       return remember(answer as AuthMeResponse);
     },
     async logout() {
-      try {
-        await request({ method: "POST", path: "/auth/logout" });
-      } catch (error) {
-        if (!(error instanceof ApiError && error.kind === "unauthorized")) throw error;
-      }
-      csrfToken = null;
+      await endSession("/auth/logout");
+    },
+    async forgotPassword(input) {
+      await request({
+        method: "POST",
+        path: "/auth/forgot-password",
+        body: input,
+        schema: checkEmailResponseSchema,
+      });
+    },
+    async resendVerification(input) {
+      await request({
+        method: "POST",
+        path: "/auth/resend-verification",
+        body: input,
+        schema: checkEmailResponseSchema,
+      });
+    },
+    async resetPassword(input) {
+      await request({
+        method: "POST",
+        path: "/auth/reset-password",
+        body: input,
+        schema: resetPasswordResponseSchema,
+      });
+    },
+    async changePassword(input) {
+      const answer = await request({
+        method: "POST",
+        path: "/auth/change-password",
+        body: input,
+        schema: changePasswordResponseSchema,
+      });
+      // The session was rotated: the old token is dead with the old session, and the next write must carry the new one.
+      csrfToken = (answer as { csrfToken: string }).csrfToken;
+    },
+    async logoutAll() {
+      await endSession("/auth/logout-all");
     },
     onUnauthorized(listener) {
       unauthorizedListeners.add(listener);

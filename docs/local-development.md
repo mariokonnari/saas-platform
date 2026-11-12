@@ -114,26 +114,33 @@ The browser only ever talks to one origin (ADR 0003). Vite forwards `/api/...` t
 
 ```mermaid
 sequenceDiagram
+    %% The development request path, current since auth stop 7a (updated 2026-11-12): the placeholder page and its "API status" line are gone,
+    %% the browser loads the app, and the health check is reached from a terminal through the same proxy. Embedded in docs/local-development.md.
     autonumber
-    participant B as Browser
+    participant B as Browser, or curl in a terminal
     participant V as Vite dev server<br/>127.0.0.1:5180
     participant A as API<br/>127.0.0.1:3100
-    participant S as @saas/shared<br/>healthResponseSchema
+    participant S as @saas/shared<br/>schemas
 
-    B->>V: GET / (the placeholder page, one origin)
-    B->>V: GET /api/health (relative URL, same origin, so cookies stay same-site)
+    B->>V: GET /login, /account, ... (the app, one origin, Referrer-Policy no-referrer)
+    V-->>B: index.html and the app's scripts
+    B->>V: GET /api/auth/me and every other call (relative URL, same origin, so the cookie stays first-party)
     V->>V: proxy rule for /api: remove the prefix, changeOrigin off
-    V->>A: GET /health (Host 127.0.0.1:5180 is kept)
+    V->>A: GET /auth/me (Host and Origin 127.0.0.1:5180 are kept, so the CSRF origin check sees the page's origin)
     A->>A: log the request without its query string
-    A->>S: build the body with the schema
-    A-->>V: 200 {"status":"ok"}, cache-control no-store
-    V-->>B: 200 {"status":"ok"}
-    B->>S: fetchHealth parses the body with the same schema
-    B->>B: the page shows "API status: ok"
+    A->>S: build the body with the shared schema
+    A-->>V: the answer, cache-control no-store under /auth
+    V-->>B: the same answer
+    B->>S: the API client parses a 2xx body with the same schema
 
-    alt the API is down or answers non-2xx
+    B->>V: curl http://127.0.0.1:5180/api/health (from a terminal)
+    V->>A: GET /health
+    A-->>V: 200 {"status":"ok"}
+    V-->>B: 200 {"status":"ok"}
+
+    alt the API is down
         V-->>B: an error status
-        B->>B: fetchHealth rejects, the page shows "API status: unreachable"
+        B->>B: the app shows the fixed sentence of the one error mapping (for /auth/me, the page "Cannot check your session" with Try again)
     end
 
     Note over V,A: Production must do the same: a reverse proxy removes /api, because the API has no /api prefix (ADR 0011 paths start at /organizations/...).
@@ -277,11 +284,11 @@ To see the rows: `docker compose exec postgres psql -U saas_dev -d saas_dev -c "
 
 **Where to look:** terminal 1 (the worker's JSON lines), `docker compose ps`, `docker compose logs mailpit`, `docker compose logs postgres`, and the `pgboss.job` rows (command above).
 
-## Walk the auth journey in a browser (auth stop 7a)
+## Walk the auth journey in a browser (auth stops 7a and 7b)
 
-The screens of stop 7a are sign-up, check your email, verify (choose a password), login, the account page and logout. Forgot password, reset, change password and log out everywhere have no screens yet (stop 7b; use the PowerShell steps of the next section for them). This is the **hand check** of the stop: the tests run in jsdom, which has no real cookie jar, no layout and no address bar a person sees, so only a real browser shows the parts below. Chromium (Chrome or Edge) is the target (ADR 0013 note N190: Safari refuses a `Secure` cookie on plain http).
+The screens of stop 7a are sign-up, check your email, verify (choose a password), login, the account page and logout; stop 7b added forgot password, reset, resend on the check-your-email page, change password and log out everywhere on the account page. This is the **hand check** of stop 7: the tests run in jsdom, which has no real cookie jar, no layout and no address bar a person sees, so only a real browser shows the parts below. Chromium (Chrome or Edge) is the target (ADR 0013 note N190: Safari refuses a `Secure` cookie on plain http).
 
-**Not yet proven: that the browser keeps the `Secure` cookie on `http://127.0.0.1`.** The API always sets `__Host-sid` with `Secure` (`apps/api/src/auth/session.ts`), and this page is plain http. Chromium is expected to accept it, because it treats `127.0.0.1` as a secure context, but nobody has seen it happen in this project: it stays a hypothesis until this hand check or stop 8 (Playwright) shows it. Step 6 says what to look at, and the table at the end says what to do if there is no cookie.
+**Seen in a browser once, not yet automated: the browser keeps the `Secure` cookie on `http://127.0.0.1`.** The API always sets `__Host-sid` with `Secure` (`apps/api/src/auth/session.ts`), and this page is plain http. The owner's hand check of 2026-11-12 (all 19 steps below) saw the cookie after login with `HttpOnly`, `Secure` and `SameSite=Lax` (brief, note N243); stop 8 (Playwright) makes it a test. If a later browser or version refuses it, step 6 says what to look at and the table at the end says what to do.
 
 **Start everything (Windows PowerShell, from the repository root).** Your `.env` must be a copy of `.env.example` (it has `APP_BASE_URL=http://127.0.0.1:5180`, the development `RATE_LIMIT_KEY_SECRET` and the Mailpit settings).
 
@@ -308,9 +315,17 @@ Open **exactly** `http://127.0.0.1:5180`, not `localhost`: the CSRF check compar
 | 8 | Reload the account page. | It shows "Your account" again: the page asked `GET /api/auth/me` (look for it in the Network tab: `200`, and the request carries the cookie). |
 | 9 | Press **Log out**. | One `POST /api/auth/logout` answering `204`; its request headers include `x-csrf-token` (the value is the `csrfToken` of the `/auth/me` or login response). Then the login page with "You are logged out.", and the `__Host-sid` cookie is gone from the Application tab. |
 | 10 | Go to `http://127.0.0.1:5180/account` by hand. | You land on the login page (the gate). Going to `http://127.0.0.1:5180/login?returnTo=https://example.com` and logging in lands on **your account page**, not on example.com. |
-| 11 | Narrow the window to about **390 px** (the device toolbar, Ctrl+Shift+M, "Dimensions: Responsive", width 390), and walk steps 1, 5 and 6 again (ADR 0013 D6). | Nothing scrolls sideways, every label and message wraps inside the page, and the focus ring is visible on each field and button when you move with Tab. |
+| 11 | On the login page, press **Forgot your password?**. Press **Send reset link** with the field empty. | "Reset your password", with one Email field and a "Back to log in" link. The empty field: "Enter your email address." under it, focus on the field, **no request**. |
+| 12 | Enter the address of step 2 and press **Send reset link**. Then do the same with an address that has no account (for example `nobody-1@example.test`). | Each time one `POST /api/auth/forgot-password` answering `202`, and the **same** green "Check your email" message word for word ("If an account uses this address, we sent it an email ... the link works for 1 hour ..."), with focus moved to it. The page cannot tell the two addresses apart, because the API answers the same. Mailpit has one "Reset your password" email for the first address and nothing for the second. |
+| 13 | Open the reset email in Mailpit and click its link; **look at the address bar at once**. | `http://127.0.0.1:5180/reset` with **no `#token=` part**, and "Choose a new password" with the hint "Use 12 to 128 characters". The history (press and hold Back, or `chrome://history`) has no entry with the token. In the Network tab the request for `/reset` carries no token. |
+| 14 | Type a short password and press **Set new password**; then a long, unusual one. Then click the same email link again and set another password. | Short: the red message under the field, focus on it, **no request**. Good: one `POST /api/auth/reset-password` answering `200`, then the login page: "Your password is changed, and every device that was logged in to your account is logged out. Log in with your new password." No `__Host-sid` cookie was set (no automatic login). The link used a second time: one red alert, "This link is not valid or has expired. Ask for a new reset email. A reset link works for 1 hour.", with an **Ask for a new link** link to the forgot page. Mailpit also has "Your password was changed" (no token in it). |
+| 15 | Go to `http://127.0.0.1:5180/check-email`. Under "Nothing arrived?", enter the address of step 2 and press **Send the link again**. Press it again a few times. | First: one `POST /api/auth/resend-verification` answering `202`, and a green message, the same for any address (try an unknown one too); focus moves to it. The address is confirmed already, so Mailpit gets "You already have an account" (a login link, no token). Within a few presses (the limit is 3 per email address an hour, whatever the answer) the answer is `429` with a `Retry-After` header, and the page says "Too many attempts. Try again in N minutes." in red, with focus on it. |
+| 16 | Log in with the new password of step 14 (step 6). Open a **private window** (Ctrl+Shift+N; or a second browser profile) at `http://127.0.0.1:5180/login` and log in there too. Back in the first window, under "Password", type a **wrong** current password and a good new one, and press **Change password**. | One `POST /api/auth/change-password` answering `400`. Under Current password: "This is not your current password. Check it and try again.", focus on that field. You are **still on "Your account"**, logged in: reload, and the page is still there. |
+| 17 | Now the right current password and a new one, **Change password**. Then reload the private window. | `200`, and a green "Password changed" message: every other device is logged out, this one stays logged in, an email was sent. In the Application tab the `__Host-sid` cookie has a **new value**. The response body holds a new `csrfToken`. The private window, reloaded, shows the **login page**: its session was ended. Mailpit: "Your password was changed". |
+| 18 | Log in again in the private window. In the first window press the red **Log out everywhere**; first press **Cancel** (or Escape); then press it again and confirm with the red **Log out everywhere** inside the dialog. Then reload the private window. | A dialog "Log out on every device?" opens with **focus on Cancel** (a ring on it; Enter here closes the dialog). Cancel and Escape close it and send **nothing**. The confirm: one `POST /api/auth/logout-all` answering `204`, whose `x-csrf-token` request header equals the `csrfToken` of the step 17 response (the client replaced the old one), then the login page with "You are logged out on every device, this one included." and no `__Host-sid` cookie. The private window, reloaded: the login page. |
+| 19 | Narrow the window to about **390 px** (the device toolbar, Ctrl+Shift+M, "Dimensions: Responsive", width 390), and walk steps 1, 5, 6, 11, 12, 14, 15 and 16 again, and open the dialog of step 18 (ADR 0013 D6). On the account page, use an address that is long (sign up with something like `a-very-long-address-for-the-wrap-check-1@example.test`). | Nothing scrolls sideways on any page, every label, message and alert wraps inside the page, the long address on the account page breaks inside its line instead of pushing the page wider, the dialog fits the width, and the focus ring is visible on each field, link and button when you move with Tab. |
 
-**What to look at in the developer tools, in one place.** The cookie's attributes (step 6: `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, no `Domain`, the `__Host-` prefix); no `#token=` in the address bar or in any history entry after step 4; no token, no password and no CSRF token in Local or Session storage (step 7); the `x-csrf-token` header on the logout request (step 9); and every response of `/api/auth/...` has `Cache-Control: no-store` (the API's own header). The page itself sends `Referrer-Policy: no-referrer` (the response headers of the document request, and a `<meta name="referrer">` in the page source).
+**What to look at in the developer tools, in one place.** The cookie's attributes (step 6: `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, no `Domain`, the `__Host-` prefix); no `#token=` in the address bar or in any history entry after steps 4 and 13; a new cookie value and a new `csrfToken` after step 17, and that new token on the request of step 18; no token, no password and no CSRF token in Local or Session storage (step 7); the `x-csrf-token` header on the logout request (step 9); and every response of `/api/auth/...` has `Cache-Control: no-store` (the API's own header). The page itself sends `Referrer-Policy: no-referrer` (the response headers of the document request, and a `<meta name="referrer">` in the page source).
 
 **If login sets no cookie** (step 6 shows no `__Host-sid`, and step 8 lands on the login page):
 
@@ -321,11 +336,11 @@ Open **exactly** `http://127.0.0.1:5180`, not `localhost`: the CSRF check compar
 | The cookie is there but `GET /api/auth/me` answers `401` | The request did not carry it: check the request's Cookie header, and that the page is on `127.0.0.1:5180` and not on `localhost`. |
 | A form says "The request was refused" | A `403 csrf_rejected`: the page is not on the origin of `APP_BASE_URL`. |
 
-Write down what you saw at steps 4, 6 and 11 (the cookie's attributes as the tab shows them, and whether the address bar ever showed the token): that is the evidence the brief's open hypothesis is waiting for.
+Write down what you saw at steps 4, 6, 13, 17, 18 and 19 (the cookie's attributes as the tab shows them, whether the address bar ever showed a token, whether the private window was signed out, and the 390 px check): that is the evidence the brief's open hypothesis and the close of stop 7 are waiting for.
 
 ## Try the auth flow without the web app
 
-This drives sign-up, verification, login, logout, forgot password and reset by hand from **Windows PowerShell 5.1**, with no browser. Steps 1 to 7 were run exactly as written on 2026-11-09; steps 8 to 10 on 2026-11-10. Since stop 7a the browser walk-through above covers steps 1 to 7; forgot password and reset (steps 8 to 10) have no screens until stop 7b.
+This drives sign-up, verification, login, logout, forgot password and reset by hand from **Windows PowerShell 5.1**, with no browser. Steps 1 to 7 were run exactly as written on 2026-11-09; steps 8 to 10 on 2026-11-10. Since stop 7a the browser walk-through above covers steps 1 to 7; since stop 7b it also covers forgot password and reset (steps 11 to 14 there), so steps 8 to 10 here are for checking the API alone.
 
 **Before you start.** Your `.env` must have `APP_BASE_URL`, `RATE_LIMIT_KEY_SECRET`, `MAIL_FROM` and the mail settings of `.env.example`, and the role URLs of `.env.example`. Then, in three terminals:
 

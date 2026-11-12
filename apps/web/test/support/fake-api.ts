@@ -1,8 +1,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
 
-// A fake of the auth API for the web tests (auth stop 7a). It answers like the real routes of ADR 0013 (the bodies, the statuses, the
-// error shape of the stop-4 amendment) and RECORDS every request, so a test can read exactly what the client sent: the method, the path,
-// the headers, the body, and the fetch options (credentials, cache, redirect).
+// A fake of the auth API for the web tests (auth stop 7a; stop 7b added forgot, resend, reset, change password and logout-all). It answers
+// like the real routes of ADR 0013 (the bodies, the statuses, the error shape of the stop-4 amendment) and RECORDS every request, so a test
+// can read exactly what the client sent: the method, the path, the headers, the body, and the fetch options (credentials, cache, redirect).
+//
+// The CSRF rule is the real one's (apps/api/src/auth/routes.ts): a session route needs the token of the CURRENT session. Login and change
+// password make a new session with a new token, so after them the old token is refused with 403 csrf_rejected, as the real API refuses it.
 //
 // Every value that stands for a secret (the CSRF token, the verification token, the password) is generated here at run time (CLAUDE.md
 // rule 15): no test file holds one as a literal.
@@ -50,6 +53,7 @@ export interface FakeApi {
     name: string;
     email: string;
     verifyToken: string;
+    resetToken: string;
     password: string | null;
   };
   /** The CSRF token the fake hands out at login and /auth/me, and requires on a session route. */
@@ -69,6 +73,7 @@ export function createFakeApi(): FakeApi {
     name: "Ada Example",
     email: "ada@example.test",
     verifyToken: randomToken(),
+    resetToken: randomToken(),
     password: null as string | null,
   };
 
@@ -105,6 +110,7 @@ export function createFakeApi(): FakeApi {
     csrfToken: api.csrfToken,
   });
   const sessionOk = (r: Recorded) => api.signedIn && r.headers["x-csrf-token"] === api.csrfToken;
+  let resetUsed = false;
 
   function answer(route: string, r: Recorded): Response {
     const body = (r.body ?? {}) as Record<string, unknown>;
@@ -133,6 +139,29 @@ export function createFakeApi(): FakeApi {
         if (!sessionOk(r)) return json(403, errorBody("csrf_rejected"));
         api.signedIn = false;
         return new Response(null, { status: 204 });
+      case "POST /auth/logout-all":
+        if (!api.signedIn) return json(401, errorBody("unauthorized"));
+        if (!sessionOk(r)) return json(403, errorBody("csrf_rejected"));
+        api.signedIn = false;
+        return new Response(null, { status: 204 });
+      case "POST /auth/forgot-password":
+      case "POST /auth/resend-verification":
+        return json(202, { status: "check_email" });
+      case "POST /auth/reset-password":
+        if (body["token"] !== account.resetToken || resetUsed)
+          return json(400, errorBody("invalid_or_expired_token"));
+        resetUsed = true;
+        account.password = String(body["password"]);
+        api.signedIn = false; // every session of the account is deleted
+        return json(200, { status: "password_reset" });
+      case "POST /auth/change-password":
+        if (!api.signedIn) return json(401, errorBody("unauthorized"));
+        if (!sessionOk(r)) return json(403, errorBody("csrf_rejected"));
+        if (account.password === null || body["currentPassword"] !== account.password)
+          return json(400, errorBody("invalid_current_password"));
+        account.password = String(body["newPassword"]);
+        api.csrfToken = randomToken(); // the session is rotated: the old token belongs to a session that no longer exists
+        return json(200, { csrfToken: api.csrfToken });
       default:
         return json(404, errorBody("not_found"));
     }

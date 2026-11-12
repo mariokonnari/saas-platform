@@ -1,5 +1,6 @@
 import {
   INVALID_CREDENTIALS_CODE,
+  INVALID_CURRENT_PASSWORD_CODE,
   INVALID_TOKEN_CODE,
   PASSWORD_MAX_CODE_POINTS,
   PASSWORD_MIN_CODE_POINTS,
@@ -23,6 +24,11 @@ export type ApiErrorKind =
   | "invalid_token"
   /** 400 with one of the password codes (note N221). */
   | "password"
+  /**
+   * 400 invalid_current_password at change-password (stop 5b, note N226): the current password was wrong, OR a reset or another change
+   * replaced the password between the API's check and its write (note N227). The session is NOT ended: the cookie is left alone.
+   */
+  | "invalid_current_password"
   /** 400 with any other code: the body's shape. */
   | "bad_request"
   /** 403 csrf_rejected, or another 403. */
@@ -97,6 +103,8 @@ export async function apiErrorFrom(response: Response): Promise<ApiError> {
   }
   if (status === 400) {
     if (code === INVALID_TOKEN_CODE) return new ApiError({ kind: "invalid_token", status });
+    if (code === INVALID_CURRENT_PASSWORD_CODE)
+      return new ApiError({ kind: "invalid_current_password", status });
     if (isPasswordCode(code)) return new ApiError({ kind: "password", status, passwordCode: code });
     return new ApiError({ kind: "bad_request", status });
   }
@@ -117,6 +125,9 @@ export const PASSWORD_MESSAGES: Readonly<Record<PasswordRejectedCode, string>> =
     "This password cannot be used for this account. Do not use your email address.",
 };
 
+/** Every invalid, expired, reused or wrong-purpose link (ADR 0013: one 400 for all of them). A page adds where to get a new one. */
+export const INVALID_LINK_MESSAGE = "This link is not valid or has expired.";
+
 /** "in 1 minute", "in 45 seconds", or "later" when the API gave no usable number. */
 function waitPhrase(seconds: number | undefined): string {
   if (seconds === undefined) return "later";
@@ -135,9 +146,13 @@ export function messageFor(error: unknown): string {
     case "invalid_credentials":
       return "The email or password is not correct. If you have just signed up, open the link in your email first.";
     case "invalid_token":
-      return "This link is not valid or has expired. Sign up again with the same email to get a new link.";
+      // The next step depends on the page (verify: sign up again; reset: ask for a new reset email), so the page adds it.
+      return INVALID_LINK_MESSAGE;
     case "password":
       return PASSWORD_MESSAGES[error.passwordCode ?? "password_rejected"];
+    case "invalid_current_password":
+      // True in both cases the API gives this code for: a typo, and a password that a reset or another change has just replaced.
+      return "This is not your current password. Check it and try again.";
     case "bad_request":
       return "Check what you entered and try again.";
     case "forbidden":

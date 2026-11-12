@@ -7,23 +7,31 @@ import { Input } from "../components/input.js";
 import { Link } from "../components/link.js";
 import { useSubmission } from "../forms/use-submission.js";
 import { safeReturnTo } from "../navigation/return-to.js";
-import { useSession } from "../session/session.js";
+import { useSession, type LoggedOutFrom } from "../session/session.js";
 import { Page } from "./page.js";
 
 // Log in (auth stop 7a; ADR 0013). One error for every failed login (an unknown address, an unverified account, a wrong password: the API
 // says the same 401, so this page cannot tell them apart and does not try). After a login the page goes to `returnTo` only if it is a
 // same-site path (navigation/return-to.ts), otherwise to the account page.
 
-/** Set by the verify page in the router's state. "Logged out" comes from the session instead (session.tsx says why). */
-const NOTICES: Readonly<Record<string, string>> = {
+/** Set by the verify and reset pages in the router's state. "Logged out" comes from the session instead (session.tsx says why). */
+export type LoginNotice = "verified" | "password_reset";
+const NOTICES: Readonly<Record<LoginNotice, string>> = {
   verified: "Your email address is confirmed. Log in with your new password.",
+  password_reset:
+    "Your password is changed, and every device that was logged in to your account is logged out. Log in with your new password.",
 };
-const LOGGED_OUT = "You are logged out.";
+const LOGGED_OUT: Readonly<Record<LoggedOutFrom, string>> = {
+  here: "You are logged out.",
+  everywhere: "You are logged out on every device, this one included.",
+};
 
 function noticeIn(state: unknown): string | undefined {
   if (typeof state !== "object" || state === null || !("notice" in state)) return undefined;
   const key = (state as { notice: unknown }).notice;
-  return typeof key === "string" ? NOTICES[key] : undefined;
+  return typeof key === "string" && Object.hasOwn(NOTICES, key)
+    ? NOTICES[key as LoginNotice]
+    : undefined;
 }
 
 interface Problems {
@@ -43,7 +51,9 @@ export function LoginPage() {
   const [problems, setProblems] = useState<Problems>({});
   const notice =
     noticeIn(location.state) ??
-    (session.status === "signed-out" && session.loggedOut === true ? LOGGED_OUT : undefined);
+    (session.status === "signed-out" && session.loggedOut !== undefined
+      ? LOGGED_OUT[session.loggedOut]
+      : undefined);
 
   const onSubmit = submission.handle(async () => {
     const found: Problems = {};
@@ -98,6 +108,9 @@ export function LoginPage() {
           </Button>
         </div>
       </form>
+      <p className="text-body">
+        <Link to="/forgot-password">Forgot your password?</Link>
+      </p>
       <p className="text-body">
         New here? <Link to="/sign-up">Create an account</Link>
       </p>

@@ -17,13 +17,16 @@ import type { ApiClient, Me } from "../api/client.js";
 export type Session =
   | { status: "loading" }
   /**
-   * `loggedOut` is true when THIS page logged the person out, so the login page can say "You are logged out". It travels in the session,
-   * not in the router's state: the gate then makes the one redirect (account to login), and no second navigation can race it.
+   * `loggedOut` is set when THIS page logged the person out, so the login page can say so: "here" after Log out, "everywhere" after Log out
+   * everywhere (stop 7b). It travels in the session, not in the router's state: the gate then makes the one redirect (account to login),
+   * and no second navigation can race it.
    */
-  | { status: "signed-out"; loggedOut?: true }
+  | { status: "signed-out"; loggedOut?: LoggedOutFrom }
   | { status: "signed-in"; user: Me }
   /** `/auth/me` failed for another reason (the API is down, or busy): we do not know, so the page says so and offers a retry. */
   | { status: "unknown"; error: unknown };
+
+export type LoggedOutFrom = "here" | "everywhere";
 
 export interface SessionContextValue {
   session: Session;
@@ -32,8 +35,8 @@ export interface SessionContextValue {
   signedIn(user: Me): void;
   /** After a 401 anywhere (the client calls it). */
   signedOut(): void;
-  /** After the person pressed Log out and the API agreed (a 204, or the 401 of a session already gone). */
-  loggedOut(): void;
+  /** After the person pressed Log out (or Log out everywhere) and the API agreed (a 204, or the 401 of a session already gone). */
+  loggedOut(from: LoggedOutFrom): void;
   /** Ask `/auth/me` again (the retry of the `unknown` state). */
   reload(): void;
 }
@@ -61,7 +64,10 @@ export function SessionProvider({ client, children }: { client: ApiClient; child
 
   const signedIn = useCallback((user: Me) => setSession({ status: "signed-in", user }), []);
   const signedOut = useCallback(() => setSession({ status: "signed-out" }), []);
-  const loggedOut = useCallback(() => setSession({ status: "signed-out", loggedOut: true }), []);
+  const loggedOut = useCallback(
+    (from: LoggedOutFrom) => setSession({ status: "signed-out", loggedOut: from }),
+    [],
+  );
   const reload = useCallback(() => {
     setSession({ status: "loading" });
     setAttempt((n) => n + 1);

@@ -1,4 +1,6 @@
-// The token of an email link (auth stop 7a; ADR 0013 D1 rule 1). The link is `/verify#token=...`: a fragment is never sent to a server,
+// The token of an email link (auth stop 7a; ADR 0013 D1 rule 1). The links are `/verify#token=...` and, since stop 7b uses it, the reset
+// link `/reset#token=...`. This is the ONE module that reads a fragment or rewrites the address bar: both pages ask it for the token of
+// their own path (`fragmentTokenFor`), and a scan (test/verify/one-scrub.test.ts) fails if any other file of src does it. A fragment is never sent to a server,
 // so the token is in no access log, proxy log or Referer. What is left is the browser itself: the address bar, the history entry (and so
 // the history list and session restore), and anything that reads `location`. So the token is taken out of the URL BEFORE the app renders:
 // `captureFragmentToken` runs in main.tsx before the router exists, reads the fragment once, keeps the token in this module's memory, and

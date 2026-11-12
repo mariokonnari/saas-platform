@@ -209,3 +209,102 @@ describe("the token never reaches the console, storage or a cookie", () => {
     expect(localStorage.length + sessionStorage.length).toBe(1);
   });
 });
+
+// Stop 7b: the reset link `/reset#token=...` goes through the SAME code (start.tsx calls captureFragmentToken for every path), and the
+// claims are the same as for verify. test/verify/one-scrub.test.ts holds that no other file of src reads a fragment or rewrites the URL.
+describe("the reset link: the same scrub, through the real start", () => {
+  it("gone from location and the history entry before React's first insert, the list did not grow, and the page has it", async () => {
+    const api = createFakeApi();
+    const token = api.account.resetToken;
+    window.history.replaceState(null, "", "/");
+    window.history.pushState(null, "", "/somewhere-before");
+    const lengthBefore = window.history.length;
+
+    await start(`/reset#token=${token}`, api);
+    await screen.findByRole("heading", { level: 1, name: "Choose a new password" });
+
+    expect(hrefAtFirstInsert).toBeDefined();
+    expect(hrefAtFirstInsert).not.toContain(token);
+    expect([window.location.pathname, window.location.hash]).toEqual(["/reset", ""]);
+    expect(window.history.length).toBe(lengthBefore);
+    expect(String(JSON.stringify(window.history.state))).not.toContain(token);
+    expect(document.documentElement.outerHTML).not.toContain(token);
+    expect(fragmentTokenFor(PATHS.reset)).toBe(token);
+    expect(fragmentTokenFor(PATHS.verify)).toBeNull();
+  });
+
+  it("the kept token is the one sent in the POST; success forgets it and goes to login", async () => {
+    const api = createFakeApi();
+    const token = api.account.resetToken;
+    await start(`/reset#token=${token}`, api);
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText(/New password/), randomPassword());
+    await user.click(screen.getByRole("button", { name: "Set new password" }));
+    await screen.findByRole("heading", { level: 1, name: "Log in" });
+    expect((api.to("POST /api/auth/reset-password")[0]?.body as { token: string }).token).toBe(
+      token,
+    );
+    expect(window.location.pathname).toBe("/login");
+    expect(window.location.href).not.toContain(token);
+    expect(fragmentTokenFor(PATHS.reset)).toBeNull();
+  });
+
+  it("a reset token that arrives by a fragment-only change is scrubbed and used too", async () => {
+    const api = createFakeApi();
+    await start("/reset", api);
+    await screen.findByRole("heading", { level: 1, name: "Open the link from your email" });
+    const token = api.account.resetToken;
+    act(() => {
+      window.location.hash = `#token=${token}`;
+    });
+    await screen.findByRole("heading", { level: 1, name: "Choose a new password" });
+    expect(window.location.href).not.toContain(token);
+    expect(String(JSON.stringify(window.history.state))).not.toContain(token);
+  });
+
+  it("through refusals and the success, the console, storage and cookies never hold the reset token or a password", async () => {
+    const calls: unknown[][] = [];
+    for (const method of ["log", "info", "warn", "error", "debug", "trace"] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void calls.push(args));
+    }
+    const api = createFakeApi();
+    const token = api.account.resetToken;
+    const answers = [
+      () => json(400, errorBody("password_too_common")),
+      () => json(429, errorBody("rate_limited"), { "retry-after": "60" }),
+      () => json(400, errorBody("invalid_or_expired_token")),
+    ];
+    let call = 0;
+    api.override("POST /auth/reset-password", () => {
+      const next = answers[call];
+      call += 1;
+      return next === undefined ? json(200, { status: "password_reset" }) : next();
+    });
+    await start(`/reset#token=${token}`, api);
+    const user = userEvent.setup();
+    const field = await screen.findByLabelText(/New password/);
+    const passwords: string[] = [];
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const password = randomPassword();
+      passwords.push(password);
+      await user.clear(field);
+      await user.type(field, password);
+      await user.click(screen.getByRole("button", { name: "Set new password" }));
+      if (attempt < 3)
+        await waitFor(() =>
+          expect(api.to("POST /api/auth/reset-password").length).toBe(attempt + 1),
+        );
+    }
+    await screen.findByRole("heading", { level: 1, name: "Log in" });
+
+    const written = JSON.stringify(
+      calls.map((args) =>
+        args.map((arg) => (arg instanceof Error ? `${arg.message} ${arg.stack}` : String(arg))),
+      ),
+    );
+    expect(written).not.toContain(token);
+    for (const password of passwords) expect(written).not.toContain(password);
+    expect(localStorage.length + sessionStorage.length).toBe(0);
+    expect(document.cookie).not.toContain(token);
+  });
+});

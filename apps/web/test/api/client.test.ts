@@ -304,3 +304,123 @@ describe("one place maps the API's errors", () => {
     expect(retryAfterSeconds("Wed, 11 Nov 2026 10:00:00 GMT")).toBeUndefined();
   });
 });
+
+// Stop 7b: the five new calls, and the two client rules they bring (ADR 0013 D3 rule 5 and the stop 5b amendment).
+describe("forgot, resend, reset, change password and log out everywhere (stop 7b)", () => {
+  it("forgot, resend and reset send their bodies as JSON to their paths, with no CSRF token when signed out", async () => {
+    const api = createFakeApi();
+    const client = createApiClient(api.fetch);
+    const token = api.account.resetToken;
+    const password = randomPassword();
+    await client.forgotPassword({ email: "ada@example.test" });
+    await client.resendVerification({ email: "ada@example.test" });
+    await client.resetPassword({ token, password });
+    expect(api.requests.map((r) => [r.method, r.path, r.body])).toEqual([
+      ["POST", "/api/auth/forgot-password", { email: "ada@example.test" }],
+      ["POST", "/api/auth/resend-verification", { email: "ada@example.test" }],
+      ["POST", "/api/auth/reset-password", { token, password }],
+    ]);
+    for (const r of api.requests) {
+      expect(r.headers["content-type"]).toBe("application/json");
+      expect(r.headers["x-csrf-token"]).toBeUndefined();
+    }
+  });
+
+  it("change password REPLACES the CSRF token: the next write carries the new one and succeeds", async () => {
+    const { api, client } = await signedInClient();
+    const current = randomPassword();
+    api.account.password = current;
+    const before = api.csrfToken;
+    await client.changePassword({ currentPassword: current, newPassword: randomPassword() });
+    const after = api.csrfToken;
+    expect(after).not.toBe(before);
+    expect(api.to("POST /api/auth/change-password")[0]?.headers["x-csrf-token"]).toBe(before);
+    await expect(client.logout()).resolves.toBeUndefined();
+    const [logout] = api.to("POST /api/auth/logout");
+    expect(logout?.headers["x-csrf-token"]).toBe(after);
+    expect(api.signedIn).toBe(false);
+  });
+
+  it("control: after the change, a write with the OLD token is refused (403), so the test above can fail", async () => {
+    const { api, client } = await signedInClient();
+    const current = randomPassword();
+    api.account.password = current;
+    const old = api.csrfToken;
+    await client.changePassword({ currentPassword: current, newPassword: randomPassword() });
+    const response = await api.fetch("/api/auth/logout", {
+      method: "POST",
+      headers: { "x-csrf-token": old },
+    });
+    expect(response.status).toBe(403);
+    expect(api.signedIn).toBe(true);
+  });
+
+  it("a wrong current password is its own kind, and does NOT sign out: no listener call, the token is kept", async () => {
+    const { api, client } = await signedInClient();
+    api.account.password = randomPassword();
+    const before = api.csrfToken;
+    let signedOut = 0;
+    client.onUnauthorized(() => (signedOut += 1));
+    const error = await thrown(
+      client.changePassword({ currentPassword: randomPassword(), newPassword: randomPassword() }),
+    );
+    expect([error.kind, error.status, signedOut]).toEqual(["invalid_current_password", 400, 0]);
+    expect(messageFor(error)).toBe("This is not your current password. Check it and try again.");
+    await client.logout();
+    expect(api.to("POST /api/auth/logout")[0]?.headers["x-csrf-token"]).toBe(before);
+    expect(api.signedIn).toBe(false);
+  });
+
+  it("log out everywhere sends the token with no body; a 204 forgets the token, and a 401 is done too", async () => {
+    const { api, client } = await signedInClient();
+    const token = api.csrfToken;
+    await client.logoutAll();
+    const [call] = api.to("POST /api/auth/logout-all");
+    expect([call?.headers["x-csrf-token"], call?.body, call?.headers["content-type"]]).toEqual([
+      token,
+      undefined,
+      undefined,
+    ]);
+    await client.signUp({ name: "Ada", email: "ada@example.test" });
+    expect(api.to("POST /api/auth/sign-up")[0]?.headers["x-csrf-token"]).toBeUndefined();
+
+    const again = await signedInClient();
+    again.api.override("POST /auth/logout-all", () => json(401, errorBody("unauthorized")));
+    await expect(again.client.logoutAll()).resolves.toBeUndefined();
+  });
+
+  it("control: a 503 on log out everywhere is NOT done: it throws, with its retry sentence", async () => {
+    const { api, client } = await signedInClient();
+    api.override("POST /auth/logout-all", () =>
+      json(503, errorBody("temporarily_unavailable"), { "retry-after": "5" }),
+    );
+    const error = await thrown(client.logoutAll());
+    expect(messageFor(error)).toBe("The service is busy right now. Try again in 5 seconds.");
+  });
+
+  it("a 429 on forgot and on resend gives the wait from Retry-After, the same sentence for both", async () => {
+    const api = createFakeApi();
+    for (const route of ["POST /auth/forgot-password", "POST /auth/resend-verification"]) {
+      api.override(route, () => json(429, errorBody("rate_limited"), { "retry-after": "120" }));
+    }
+    const client = createApiClient(api.fetch);
+    const forgot = await thrown(client.forgotPassword({ email: "ada@example.test" }));
+    const resend = await thrown(client.resendVerification({ email: "ada@example.test" }));
+    expect([messageFor(forgot), messageFor(resend)]).toEqual([
+      "Too many attempts. Try again in 2 minutes.",
+      "Too many attempts. Try again in 2 minutes.",
+    ]);
+  });
+
+  it("the invalid-link sentence is generic: each page adds its own way to a new link", async () => {
+    const api = createFakeApi();
+    const client = createApiClient(api.fetch);
+    const error = await thrown(
+      client.resetPassword({ token: randomToken(), password: randomPassword() }),
+    );
+    expect([error.kind, messageFor(error)]).toEqual([
+      "invalid_token",
+      "This link is not valid or has expired.",
+    ]);
+  });
+});

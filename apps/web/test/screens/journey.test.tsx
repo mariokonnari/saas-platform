@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { act, screen } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { startApp } from "../../src/start.js";
 import { forgetFragmentToken } from "../../src/verify/fragment-token.js";
 import { createFakeApi, randomPassword } from "../support/fake-api.js";
@@ -19,6 +19,7 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
   localStorage.clear();
   sessionStorage.clear();
+  vi.restoreAllMocks();
 });
 
 const page = (title: string) => screen.findByRole("heading", { level: 1, name: title });
@@ -68,6 +69,74 @@ describe("the journey", () => {
 
     expect(localStorage.length + sessionStorage.length).toBe(0);
     for (const secret of [api.account.verifyToken, csrf, password]) {
+      expect(document.cookie).not.toContain(secret);
+      expect(window.location.href).not.toContain(secret);
+      expect(String(JSON.stringify(window.history.state))).not.toContain(secret);
+      expect(document.body.innerHTML).not.toContain(secret);
+    }
+  });
+
+  it("stop 7b: forgot, the reset link, log in, change password, log out everywhere; nothing in the console, storage or URL", async () => {
+    const calls: unknown[][] = [];
+    for (const method of ["log", "info", "warn", "error", "debug", "trace"] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void calls.push(args));
+    }
+    const api = createFakeApi();
+    const user = userEvent.setup();
+    const container = document.createElement("div");
+    document.body.append(container);
+
+    window.history.replaceState(null, "", "/login");
+    await act(async () => {
+      app = startApp(container, api.fetch);
+    });
+    await page("Log in");
+    await user.click(screen.getByRole("link", { name: "Forgot your password?" }));
+    await page("Reset your password");
+    await user.type(screen.getByLabelText(/^Email/), api.account.email);
+    await user.click(screen.getByRole("button", { name: "Send reset link" }));
+    await screen.findByRole("status");
+
+    // The person opens the reset link from the email: a new page load.
+    act(() => app?.stop());
+    container.replaceChildren();
+    window.history.pushState(null, "", `/reset#token=${api.account.resetToken}`);
+    await act(async () => {
+      app = startApp(container, api.fetch);
+    });
+    await page("Choose a new password");
+    expect(window.location.href).not.toContain(api.account.resetToken);
+    const first = randomPassword();
+    await user.type(screen.getByLabelText(/New password/), first);
+    await user.click(screen.getByRole("button", { name: "Set new password" }));
+    await page("Log in");
+
+    await user.type(screen.getByLabelText(/^Email/), api.account.email);
+    await user.type(screen.getByLabelText(/^Password/), first);
+    await user.click(screen.getByRole("button", { name: "Log in" }));
+    await page("Your account");
+    const loginCsrf = api.csrfToken;
+
+    const second = randomPassword();
+    const card = screen.getByRole("group", { name: "Password" });
+    await user.type(within(card).getByLabelText(/^Current password/), first);
+    await user.type(within(card).getByLabelText(/^New password/), second);
+    await user.click(within(card).getByRole("button", { name: "Change password" }));
+    await within(card).findByRole("status");
+    const rotatedCsrf = api.csrfToken;
+    expect(rotatedCsrf).not.toBe(loginCsrf);
+
+    await user.click(screen.getByRole("button", { name: "Log out everywhere" }));
+    const dialog = await screen.findByRole("alertdialog");
+    await user.click(within(dialog).getByRole("button", { name: "Log out everywhere" }));
+    await page("Log in");
+    expect(api.to("POST /api/auth/logout-all")[0]?.headers["x-csrf-token"]).toBe(rotatedCsrf);
+    expect(api.signedIn).toBe(false);
+
+    const written = JSON.stringify(calls.map((args) => args.map(String)));
+    expect(localStorage.length + sessionStorage.length).toBe(0);
+    for (const secret of [api.account.resetToken, loginCsrf, rotatedCsrf, first, second]) {
+      expect(written).not.toContain(secret);
       expect(document.cookie).not.toContain(secret);
       expect(window.location.href).not.toContain(secret);
       expect(String(JSON.stringify(window.history.state))).not.toContain(secret);
