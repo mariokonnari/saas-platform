@@ -13,6 +13,7 @@ import {
   randomToken,
   type FakeApi,
 } from "../support/fake-api.js";
+import { FORM_FLOW_TIMEOUT_MS } from "../support/timeouts.js";
 
 // The verification token in the URL fragment (auth stop 7a; ADR 0013 D1 rule 1), through the REAL start of the app (src/start.tsx, the
 // function main.tsx calls) and jsdom's real location and history. The claims: the token leaves the address bar and the current history
@@ -85,20 +86,24 @@ describe("the token leaves the URL before anything renders", () => {
     expect(document.documentElement.outerHTML).not.toContain(token);
   });
 
-  it("the token kept in memory is the one sent in the POST, and success goes to the login page", async () => {
-    const api = createFakeApi();
-    const token = api.account.verifyToken;
-    await start(`/verify#token=${token}`, api);
-    const user = userEvent.setup();
-    await user.type(await screen.findByLabelText(/New password/), randomPassword());
-    await user.click(screen.getByRole("button", { name: "Set password" }));
-    await screen.findByRole("heading", { level: 1, name: "Log in" });
-    expect((api.to("POST /api/auth/verify")[0]?.body as { token: string }).token).toBe(token);
-    expect(window.location.pathname).toBe("/login");
-    expect(window.location.href).not.toContain(token);
-    expect(fragmentTokenFor(PATHS.verify)).toBeNull();
-    expect(screen.getByRole("status").textContent).toContain("Your email address is confirmed");
-  });
+  it(
+    "the token kept in memory is the one sent in the POST, and success goes to the login page",
+    { timeout: FORM_FLOW_TIMEOUT_MS },
+    async () => {
+      const api = createFakeApi();
+      const token = api.account.verifyToken;
+      await start(`/verify#token=${token}`, api);
+      const user = userEvent.setup();
+      await user.type(await screen.findByLabelText(/New password/), randomPassword());
+      await user.click(screen.getByRole("button", { name: "Set password" }));
+      await screen.findByRole("heading", { level: 1, name: "Log in" });
+      expect((api.to("POST /api/auth/verify")[0]?.body as { token: string }).token).toBe(token);
+      expect(window.location.pathname).toBe("/login");
+      expect(window.location.href).not.toContain(token);
+      expect(fragmentTokenFor(PATHS.verify)).toBeNull();
+      expect(screen.getByRole("status").textContent).toContain("Your email address is confirmed");
+    },
+  );
 
   it("baseline: jsdom's location shows a fragment token until something removes it", () => {
     const token = randomToken();
@@ -151,50 +156,54 @@ describe("the token leaves the URL before anything renders", () => {
 });
 
 describe("the token never reaches the console, storage or a cookie", () => {
-  it("through refusals and the success, nothing written to the console holds the token or the password", async () => {
-    const calls: unknown[][] = [];
-    for (const method of ["log", "info", "warn", "error", "debug", "trace"] as const) {
-      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void calls.push(args));
-    }
-    const api = createFakeApi();
-    const token = api.account.verifyToken;
-    const answers = [
-      () => json(400, errorBody("password_too_common")),
-      () => json(503, errorBody("temporarily_unavailable"), { "retry-after": "5" }),
-      () => json(400, errorBody("invalid_or_expired_token")),
-    ];
-    let call = 0;
-    // Three refusals, then the success.
-    api.override("POST /auth/verify", () => {
-      const next = answers[call];
-      call += 1;
-      return next === undefined ? json(200, { status: "verified" }) : next();
-    });
-    await start(`/verify#token=${token}`, api);
-    const user = userEvent.setup();
-    const field = await screen.findByLabelText(/New password/);
-    const passwords: string[] = [];
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      const password = randomPassword();
-      passwords.push(password);
-      await user.clear(field);
-      await user.type(field, password);
-      await user.click(screen.getByRole("button", { name: "Set password" }));
-      if (attempt < 3)
-        await waitFor(() => expect(api.to("POST /api/auth/verify").length).toBe(attempt + 1));
-    }
-    await screen.findByRole("heading", { level: 1, name: "Log in" });
+  it(
+    "through refusals and the success, nothing written to the console holds the token or the password",
+    { timeout: FORM_FLOW_TIMEOUT_MS },
+    async () => {
+      const calls: unknown[][] = [];
+      for (const method of ["log", "info", "warn", "error", "debug", "trace"] as const) {
+        vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void calls.push(args));
+      }
+      const api = createFakeApi();
+      const token = api.account.verifyToken;
+      const answers = [
+        () => json(400, errorBody("password_too_common")),
+        () => json(503, errorBody("temporarily_unavailable"), { "retry-after": "5" }),
+        () => json(400, errorBody("invalid_or_expired_token")),
+      ];
+      let call = 0;
+      // Three refusals, then the success.
+      api.override("POST /auth/verify", () => {
+        const next = answers[call];
+        call += 1;
+        return next === undefined ? json(200, { status: "verified" }) : next();
+      });
+      await start(`/verify#token=${token}`, api);
+      const user = userEvent.setup();
+      const field = await screen.findByLabelText(/New password/);
+      const passwords: string[] = [];
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const password = randomPassword();
+        passwords.push(password);
+        await user.clear(field);
+        await user.type(field, password);
+        await user.click(screen.getByRole("button", { name: "Set password" }));
+        if (attempt < 3)
+          await waitFor(() => expect(api.to("POST /api/auth/verify").length).toBe(attempt + 1));
+      }
+      await screen.findByRole("heading", { level: 1, name: "Log in" });
 
-    const written = JSON.stringify(
-      calls.map((args) =>
-        args.map((arg) => (arg instanceof Error ? `${arg.message} ${arg.stack}` : String(arg))),
-      ),
-    );
-    expect(written).not.toContain(token);
-    for (const password of passwords) expect(written).not.toContain(password);
-    expect(localStorage.length + sessionStorage.length).toBe(0);
-    expect(document.cookie).not.toContain(token);
-  });
+      const written = JSON.stringify(
+        calls.map((args) =>
+          args.map((arg) => (arg instanceof Error ? `${arg.message} ${arg.stack}` : String(arg))),
+        ),
+      );
+      expect(written).not.toContain(token);
+      for (const password of passwords) expect(written).not.toContain(password);
+      expect(localStorage.length + sessionStorage.length).toBe(0);
+      expect(document.cookie).not.toContain(token);
+    },
+  );
 
   it("control: the console spy does see a value that is logged", () => {
     const calls: unknown[][] = [];
@@ -233,21 +242,25 @@ describe("the reset link: the same scrub, through the real start", () => {
     expect(fragmentTokenFor(PATHS.verify)).toBeNull();
   });
 
-  it("the kept token is the one sent in the POST; success forgets it and goes to login", async () => {
-    const api = createFakeApi();
-    const token = api.account.resetToken;
-    await start(`/reset#token=${token}`, api);
-    const user = userEvent.setup();
-    await user.type(await screen.findByLabelText(/New password/), randomPassword());
-    await user.click(screen.getByRole("button", { name: "Set new password" }));
-    await screen.findByRole("heading", { level: 1, name: "Log in" });
-    expect((api.to("POST /api/auth/reset-password")[0]?.body as { token: string }).token).toBe(
-      token,
-    );
-    expect(window.location.pathname).toBe("/login");
-    expect(window.location.href).not.toContain(token);
-    expect(fragmentTokenFor(PATHS.reset)).toBeNull();
-  });
+  it(
+    "the kept token is the one sent in the POST; success forgets it and goes to login",
+    { timeout: FORM_FLOW_TIMEOUT_MS },
+    async () => {
+      const api = createFakeApi();
+      const token = api.account.resetToken;
+      await start(`/reset#token=${token}`, api);
+      const user = userEvent.setup();
+      await user.type(await screen.findByLabelText(/New password/), randomPassword());
+      await user.click(screen.getByRole("button", { name: "Set new password" }));
+      await screen.findByRole("heading", { level: 1, name: "Log in" });
+      expect((api.to("POST /api/auth/reset-password")[0]?.body as { token: string }).token).toBe(
+        token,
+      );
+      expect(window.location.pathname).toBe("/login");
+      expect(window.location.href).not.toContain(token);
+      expect(fragmentTokenFor(PATHS.reset)).toBeNull();
+    },
+  );
 
   it("a reset token that arrives by a fragment-only change is scrubbed and used too", async () => {
     const api = createFakeApi();
@@ -262,49 +275,53 @@ describe("the reset link: the same scrub, through the real start", () => {
     expect(String(JSON.stringify(window.history.state))).not.toContain(token);
   });
 
-  it("through refusals and the success, the console, storage and cookies never hold the reset token or a password", async () => {
-    const calls: unknown[][] = [];
-    for (const method of ["log", "info", "warn", "error", "debug", "trace"] as const) {
-      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void calls.push(args));
-    }
-    const api = createFakeApi();
-    const token = api.account.resetToken;
-    const answers = [
-      () => json(400, errorBody("password_too_common")),
-      () => json(429, errorBody("rate_limited"), { "retry-after": "60" }),
-      () => json(400, errorBody("invalid_or_expired_token")),
-    ];
-    let call = 0;
-    api.override("POST /auth/reset-password", () => {
-      const next = answers[call];
-      call += 1;
-      return next === undefined ? json(200, { status: "password_reset" }) : next();
-    });
-    await start(`/reset#token=${token}`, api);
-    const user = userEvent.setup();
-    const field = await screen.findByLabelText(/New password/);
-    const passwords: string[] = [];
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      const password = randomPassword();
-      passwords.push(password);
-      await user.clear(field);
-      await user.type(field, password);
-      await user.click(screen.getByRole("button", { name: "Set new password" }));
-      if (attempt < 3)
-        await waitFor(() =>
-          expect(api.to("POST /api/auth/reset-password").length).toBe(attempt + 1),
-        );
-    }
-    await screen.findByRole("heading", { level: 1, name: "Log in" });
+  it(
+    "through refusals and the success, the console, storage and cookies never hold the reset token or a password",
+    { timeout: FORM_FLOW_TIMEOUT_MS },
+    async () => {
+      const calls: unknown[][] = [];
+      for (const method of ["log", "info", "warn", "error", "debug", "trace"] as const) {
+        vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void calls.push(args));
+      }
+      const api = createFakeApi();
+      const token = api.account.resetToken;
+      const answers = [
+        () => json(400, errorBody("password_too_common")),
+        () => json(429, errorBody("rate_limited"), { "retry-after": "60" }),
+        () => json(400, errorBody("invalid_or_expired_token")),
+      ];
+      let call = 0;
+      api.override("POST /auth/reset-password", () => {
+        const next = answers[call];
+        call += 1;
+        return next === undefined ? json(200, { status: "password_reset" }) : next();
+      });
+      await start(`/reset#token=${token}`, api);
+      const user = userEvent.setup();
+      const field = await screen.findByLabelText(/New password/);
+      const passwords: string[] = [];
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const password = randomPassword();
+        passwords.push(password);
+        await user.clear(field);
+        await user.type(field, password);
+        await user.click(screen.getByRole("button", { name: "Set new password" }));
+        if (attempt < 3)
+          await waitFor(() =>
+            expect(api.to("POST /api/auth/reset-password").length).toBe(attempt + 1),
+          );
+      }
+      await screen.findByRole("heading", { level: 1, name: "Log in" });
 
-    const written = JSON.stringify(
-      calls.map((args) =>
-        args.map((arg) => (arg instanceof Error ? `${arg.message} ${arg.stack}` : String(arg))),
-      ),
-    );
-    expect(written).not.toContain(token);
-    for (const password of passwords) expect(written).not.toContain(password);
-    expect(localStorage.length + sessionStorage.length).toBe(0);
-    expect(document.cookie).not.toContain(token);
-  });
+      const written = JSON.stringify(
+        calls.map((args) =>
+          args.map((arg) => (arg instanceof Error ? `${arg.message} ${arg.stack}` : String(arg))),
+        ),
+      );
+      expect(written).not.toContain(token);
+      for (const password of passwords) expect(written).not.toContain(password);
+      expect(localStorage.length + sessionStorage.length).toBe(0);
+      expect(document.cookie).not.toContain(token);
+    },
+  );
 });

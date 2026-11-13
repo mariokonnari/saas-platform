@@ -6,6 +6,8 @@ import path from "node:path";
 //
 // The per-step rule of the CI workflow (note N177: each step gets only the credentials it needs) applied to the suite's own processes:
 //   the database step  ADMIN and the three role URLs (it makes the database; nothing else ever sees ADMIN, MIGRATION or ERASURE);
+//   Playwright itself  none: the global setup takes the four URLs out of the runner's environment before any test worker starts
+//                      (takeDatabaseUrls, auth stop 8b, note N252), so the workers it forks inherit none of them;
 //   the API            the RUNTIME URL of the suite's database, its port, the app origin, a rate-limit key made for this run;
 //   the worker         the same RUNTIME URL, the app origin, and the SMTP address of Mailpit;
 //   the web dev server where to listen and where the API is; no database URL and no secret.
@@ -95,6 +97,24 @@ export function databaseStepEnv(source: Source = process.env): Record<string, st
     if (value !== undefined) env[name] = value;
   }
   return env;
+}
+
+/**
+ * Takes the four database URLs OUT of an environment and returns them (the owner's decision A, auth stop 8b, note N252). The global
+ * setup calls it on the runner's `process.env` as its first statement: Playwright starts its test workers after the global setup, with
+ * the runner's environment of that moment, so no worker (and no spec) holds a database URL. The setup keeps the returned copy for its
+ * database step, at the start and in the teardown. A URL the shell does not have is not added: the CLI then reads `.env`, as before.
+ */
+export function takeDatabaseUrls(
+  source: Record<string, string | undefined> = process.env,
+): Record<string, string> {
+  const taken: Record<string, string> = {};
+  for (const name of DATABASE_VARIABLES) {
+    const value = source[name];
+    if (value !== undefined) taken[name] = value;
+    delete source[name];
+  }
+  return taken;
 }
 
 /** A rate-limit key for one run: random, so no file holds it (rule 15), and never the development value. */

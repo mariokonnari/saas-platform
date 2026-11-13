@@ -1132,3 +1132,59 @@ sequenceDiagram
 
 - **The original text above and every earlier amendment, with its embedded diagrams, are unchanged.**
 - **Caused by:** stop 8a of the auth step (notes N244 to N247 in the brief).
+
+### 2026-11-13: stop 8b built the e2e CI job; a sentence of the stop 8a amendment corrected
+
+- **D6 is complete.** The `e2e` job of `.github/workflows/ci.yml` runs the browser suite on every pull request and every push to `main`: its own job, no job-level condition, the same PostgreSQL service as the other jobs and Mailpit at the tag of `compose.yaml`, the production build made with no credential, then the suite with the four fake database URLs in its step only. **The browser is cached** (D6): `actions/cache` (v6.1.0, pinned by commit) keeps `~/.cache/ms-playwright` under the exact `playwright-core` version of the lockfile and no fallback key, and Playwright reads only the folder of the revision its own `browsers.json` names, so a cache cannot hand it another build; it does not check the bytes either (a landing row of the security hardening step). **Evidence on failure only:** `actions/upload-artifact` (v7.0.2, pinned by commit) under `if: failure()`, the only condition in the workflow, keeps `reports/e2e/` for 7 days. A trace holds only values of that run's own database, which the teardown drops, on a runner that is thrown away (notes N248 to N250).
+- **Correction (the owner's decision A).** The stop 8a amendment above says "only the database step sees the admin and migration URLs". That held for the processes the suite starts (the API, the worker and Vite begin from an empty environment) and **not** for Playwright's own processes: the control of stop 8b showed a test worker holding `ADMIN_DATABASE_URL`. **Now:** the global setup's first statement takes the four URLs out of the runner's environment (`takeDatabaseUrls` in `apps/web/e2e/support/stack-env.ts`) and keeps a copy for the database step, at the start and in the teardown. Playwright starts its test workers after the global setup, so a worker inherits none of them. The runner itself holds them from its start until that statement. **Proven:** `e2e/environment.spec.ts` asserts in a real worker that none of the four is set, and that `E2E_RUN_TAG`, which the setup sets last, is (so it reads the environment taken after the setup). With the deletion removed, that test fails, naming all four. Three Vitest tests hold the function and the order in the setup. **No spec needs a database URL;** if one ever does, this rule has to be revisited, not bypassed. **Strongest argument against:** the environment lives for minutes on a runner that is thrown away, and the fix relies on when Playwright forks its workers; the browser test is what notices if a Playwright release changes that.
+- **ADR 0008 rule 4, as built:** the suite is in a separate job and it is not where security rules are proven: each property it checks in the browser is also proven by Vitest or by the API tests. Whether the four checks block a merge is a repository setting, not set yet.
+- **Περίληψη:** το D6 ολοκληρώθηκε με το job `e2e` στο CI (cache του Chromium με κλειδί την ακριβή έκδοση, τεκμήρια μόνο σε αποτυχία, για 7 ημέρες). Διορθώνεται μια φράση της τροποποίησης του stop 8a: τα URLs της βάσης τα έβλεπαν και τα processes του ίδιου του Playwright. Τώρα το global setup τα αφαιρεί πρώτο από το environment, και ένα test σε πραγματικό worker αποδεικνύει ότι δεν υπάρχει κανένα από τα τέσσερα.
+- **Diagram:** one run of the suite, as it is now (source: [docs/diagrams/0013-e2e-run-sequence.mmd](../diagrams/0013-e2e-run-sequence.mmd), also embedded in the brief; keep the copies in sync; the copy in the stop 8a amendment is a dated snapshot):
+
+```mermaid
+sequenceDiagram
+    %% ADR 0013, stops 8a and 8b: one run of the real-browser suite, AS BUILT (2026-11-12, updated 2026-11-13; notes N244 to N247 and N252). What starts, what each process is
+    %% given, what the tests read, and how everything is stopped, on success and on failure.
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md (the newest amendment, of stop 8b; the stop 8a amendment holds a dated snapshot) and in docs/project-brief.md. Keep the living copies in sync.
+    autonumber
+    participant R as pnpm e2e (tsc -b, then Playwright)
+    participant G as global-setup.ts
+    participant D as e2e-database CLI (packages/db)
+    participant PG as PostgreSQL
+    participant S as API, worker, Vite (node children)
+    participant B as Chromium (one worker)
+    participant M as Mailpit
+
+    R->>G: after pnpm build, before the first test (in CI: the step's env holds the four database URLs)
+    G->>G: FIRST, take the four database URLs out of the runner's process.env, keep a copy for the database step only
+    G->>M: GET /api/v1/info (bounded wait)
+    G->>D: create, with that copy (the ONLY process that gets the admin and migration URLs)
+    D->>PG: sweep stale suite databases, empty database, roles as ops bootstrap, the REAL ops migrate, clone saas_test_run_random
+    D-->>G: one JSON line: run id and the clone's RUNTIME URL
+    G->>G: refuse any name that is not a suite clone (never saas_dev)
+    G->>S: API on 127.0.0.1:3190 (runtime URL, APP_BASE_URL 127.0.0.1:5190, a key made for this run), wait for /health
+    G->>S: worker (runtime URL, Mailpit SMTP), wait for "worker started"
+    G->>G: refuse a missing or stale production build (apps/web/dist, made by pnpm build: tsc -b, then vite build)
+    G->>S: vite preview of that build on 127.0.0.1:5190 proxying /api, wait for the page and the proxied /health
+    G->>S: a Vite dev server on 127.0.0.1:5191 for /design only (not in the build), wait for the page and its entry module
+    Note over G,S: Each child starts from an EMPTY environment plus PATH and the OS variables, and is node itself (no pnpm or shell wrapper)
+    alt any start fails
+        G->>S: stop what started
+        G->>D: drop the run
+        G-->>R: the error with the end of each log, and no test runs
+    end
+    Note over R,B: Playwright starts its test worker after the global setup, from the runner's environment of that moment: no database URL (environment.spec.ts)
+    loop journey, accessibility at 390 and 760 px, focus, controls, the worker's environment (no retries)
+        B->>S: the screens of the build, through the preview proxy, at 127.0.0.1:5190 (and /design at 5191)
+        B->>M: search by the run's own address, bounded expect.poll
+        Note over B: cookie fields from the browser context, history entries from the DevTools protocol, axe, layout, focus ring
+    end
+    R->>G: the returned teardown, also after a failed test
+    G->>S: stop the API and the worker first, then both Vite servers (SIGTERM on Linux, kill on Windows, bounded)
+    G->>D: drop the run (the clone and its template), with the same copy
+    G->>M: delete the messages to this run's addresses, and no others
+    Note over R: every run writes to its own folder reports/e2e/runs/time-random (artifacts, logs, results.json), never deleted by a later run, and a run that does not pass prints it
+```
+
+- **The original text above and every earlier amendment, with its embedded diagrams, are unchanged.**
+- **Caused by:** stop 8b of the auth step (notes N248 to N252 in the brief).

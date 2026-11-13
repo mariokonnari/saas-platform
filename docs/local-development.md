@@ -342,7 +342,7 @@ Write down what you saw at steps 4, 6, 13, 17, 18 and 19 (the cookie's attribute
 
 The real-browser suite (Playwright with Chromium, `apps/web/e2e`) walks the whole auth journey of the table above by itself, runs axe with colour contrast on every auth screen at 390 and 760 px, checks for a horizontal scroll and for a visible focus ring, and checks that focus moves to the new page's heading after a page change. It drives the **real** API, worker, database and Mailpit, and the **production build** of the web app (served by `vite preview` with the same `/api` proxy as the dev server); only the dev-only `/design` page is checked on a dev server, because it is not in the build. Nothing is faked.
 
-**It is not part of `pnpm test`,** on purpose: it needs a browser binary, two free ports and Mailpit, it takes about two minutes, and ADR 0008 rule 4 keeps it in a job of its own in CI (stop 8b), so a flaky browser cannot hide a red security suite. Its own support code (what each process receives, the link reader, the "no fixed sleeps" scan) is tested by `apps/web/test/e2e-support.test.ts`, and its database CLI by `packages/db/test/e2e-database.test.ts`, which are part of `pnpm test`.
+**It is not part of `pnpm test`,** on purpose: it needs a browser binary, two free ports and Mailpit, it takes about two minutes, and ADR 0008 rule 4 keeps it in a job of its own in CI (the `e2e` job, auth stop 8b; see Continuous integration below), so a flaky browser cannot hide a red security suite. Its own support code (what each process receives, the link reader, the "no fixed sleeps" scan) is tested by `apps/web/test/e2e-support.test.ts`, and its database CLI by `packages/db/test/e2e-database.test.ts`, which are part of `pnpm test`.
 
 **Once per machine, the browser** (Chromium of the pinned `@playwright/test` 1.64.1: Chrome for Testing 156.0.8078.4, revision 1248, downloaded from Microsoft's CDN into `%LOCALAPPDATA%\ms-playwright`; a revision already there is reused):
 
@@ -362,18 +362,19 @@ The suite reads `ADMIN_DATABASE_URL` and the three role URLs from your environme
 **What you see.** No window opens (headless). After about 20 seconds of setup, one line per test, for example:
 
 ```text
-Running 35 tests using 1 worker
+Running 36 tests using 1 worker
   ok  1 [chromium] › e2e\accessibility.spec.ts:112:7 › at 390 px › sign-up: axe with colour contrast, no horizontal scroll, a focus ring on every Tab stop (3.0s)
   ...
-  ok 35 [chromium] › e2e\journey.spec.ts:103:1 › the auth journey: sign up, verify, log in, the cookie, change password, forgot and reset, log out, log out everywhere (21.6s)
+  ok 36 [chromium] › e2e\journey.spec.ts:103:1 › the auth journey: sign up, verify, log in, the cookie, change password, forgot and reset, log out, log out everywhere (21.6s)
 
-  35 passed (2.1m)
+  36 passed (2.1m)
 ```
 
 and exit code 0. A failure prints the step and the assertion, and keeps a **trace and a screenshot of that test only**. **Every run has an evidence folder of its own**, `reports/e2e/runs/<UTC time>-<random>/` (git-ignored, like all of `reports/`): `artifacts/` (the trace, the screenshot and `error-context.md` of each failed test), `logs/` (`api.log`, `worker.log` and `web.log` of that run) and `results.json`. A run that does not pass ends with "This run did not pass ... Its evidence is kept in <the folder>"; `reports/e2e/last-run.txt` names the latest folder whatever the result. No later run writes to or deletes an earlier run's folder, so delete old ones yourself when you no longer need them. Open a trace with `pnpm --filter "@saas/web" exec playwright show-trace <the trace.zip path it prints>`. (Before this, every run emptied one shared folder, and one failure of this stop lost its trace that way: brief, note N247.)
 
 **What it starts, and how it is stopped.** `apps/web/e2e/support/global-setup.ts`, in this order, each step waiting on a condition with a time limit:
 
+0. **First, the database URLs leave its own environment:** the setup keeps a copy of the four for step 1 and its teardown, and deletes them from Playwright's environment, so the test workers Playwright starts afterwards hold none of them (`e2e/environment.spec.ts` checks it in a real worker; auth stop 8b, note N252).
 1. **A database of its own:** `node packages/db/dist/test/support/e2e-database.js create` makes an empty database, sets the roles as `ops bootstrap` does, runs the real `ops migrate`, and clones it (`saas_test_<run>_<random>`). It is never your `saas_dev`, and the suite refuses to start on any other name. Only this step sees the admin and migration URLs.
 2. **The compiled API** on `127.0.0.1:3190`, with that database's runtime URL, `APP_BASE_URL=http://127.0.0.1:5190` and a rate-limit key made for this run.
 3. **The compiled worker**, with the same runtime URL and Mailpit's SMTP port (it sends the suite's emails).
@@ -521,15 +522,14 @@ The lint rules and the guard are proven by fixtures in `tools/` (see `docs/proje
 
 ## Continuous integration
 
-The workflow is [.github/workflows/ci.yml](../.github/workflows/ci.yml); the decisions are in the brief (notes N39 to N46) and the diagram is [docs/diagrams/ci-pipeline.mmd](diagrams/ci-pipeline.mmd). It runs on a push to `main` and on pull requests, with three jobs:
+The workflow is [.github/workflows/ci.yml](../.github/workflows/ci.yml); the decisions are in the brief (notes N39 to N46, and N248 to N250 for `e2e`) and the diagram is [docs/diagrams/ci-pipeline.mmd](diagrams/ci-pipeline.mmd). It runs on a push to `main` and on pull requests, with four jobs:
 
 | Job | What it runs |
 |---|---|
 | `check` | A `postgres:18.6-trixie` service (the tag of `compose.yaml`; the log must show 18.x), then frozen install, `pnpm lint`, `pnpm typecheck`, `pnpm build`, `pnpm test`. The service is published on port 5432, and the four database URLs (fake credentials: the service's own user as the admin, and the three roles) reach only the `pnpm test` step. |
 | `guard` | The same PostgreSQL service as `check` (it runs the same tests), frozen install, `pnpm test` (writes the JSON reports), then `pnpm guard`. Its own job, so a skipped protected test is a red job. |
 | `signals` | The same PostgreSQL service as `check`, frozen install, `pnpm exec tsc -b`, `ops bootstrap` (the four URLs, this step only), `ops migrate` (the migration URL only), then `pnpm signals` (the runtime URL only): a real SIGTERM and SIGINT to the compiled api and worker (the worker starts on the database and exits 0), an unreachable database that must exit 69, and a bad configuration that must exit 78. |
-
-Playwright has no job yet, deliberately: a placeholder job would look like a pass (note N43).
+| `e2e` | The same PostgreSQL service as `check` and a Mailpit service (`axllent/mailpit:v1.31.6`, the tag of `compose.yaml`, on 1025 and 8025), frozen install, the Chromium of the lockfile's `playwright-core` version from the cache (key: that exact version, no fallback key) or downloaded, `playwright install --with-deps chromium` (the system libraries, every run), `pnpm build` (no credential), then `pnpm --filter @saas/web run e2e` (the four URLs, this step only): the two halves of `pnpm e2e`. **Only when the job failed**, the evidence folder `reports/e2e/` is uploaded as the artifact `e2e-evidence-attempt-<n>`, kept 7 days: open the run's Summary page on GitHub, download it, and read `last-run.txt`, then the run folder's `artifacts/` (open a `trace.zip` with `pnpm --filter @saas/web exec playwright show-trace <file>`), `logs/` and `results.json`. |
 
 **Run the signals check on Windows, in a Linux container.** The worker needs a migrated PostgreSQL, so the command below is not enough on its own any more: start a throwaway `postgres:18.6-trixie` on a private Docker network, run `pnpm --filter @saas/ops bootstrap` and `pnpm --filter @saas/ops migrate` in the container with the four URLs pointing at it (the sequence of the `signals` job, note N178), and pass `RUNTIME_DATABASE_URL` to `pnpm signals`. The command below shows the container and the copy only. It mounts the repository read-only and works on a **copy** inside the container, so nothing can write to your `node_modules` (a Linux container must never share it: the native binaries are platform-specific). Docker Desktop must be running.
 
@@ -537,9 +537,9 @@ Playwright has no job yet, deliberately: a placeholder job would look like a pas
 docker run --rm -e CI=true -v "${PWD}:/src:ro" node:24.22.0-trixie-slim sh -c 'mkdir /work && cd /src && tar --exclude=node_modules --exclude=dist --exclude=build --exclude=reports --exclude=.git --exclude=.env -cf - . | tar -C /work -xf - && cd /work && npm install -g pnpm@12.14.0 > /dev/null 2>&1 && pnpm install --frozen-lockfile > /dev/null && pnpm signals'
 ```
 
-Replace `pnpm signals` with `pnpm lint && pnpm typecheck && pnpm build && pnpm test && pnpm guard && pnpm signals` to run everything the three jobs run. PowerShell prints the container's output in red; that is only how it shows standard error. Run the command from the repository root in PowerShell: in Git Bash the `${PWD}` would be read by the shell.
+Replace `pnpm signals` with `pnpm lint && pnpm typecheck && pnpm build && pnpm test && pnpm guard && pnpm signals` to run everything `check`, `guard` and `signals` run (the `e2e` job needs Mailpit and a browser as well: see the browser suite section above). PowerShell prints the container's output in red; that is only how it shows standard error. Run the command from the repository root in PowerShell: in Git Bash the `${PWD}` would be read by the shell.
 
-**Repository settings are not changed by this repository.** For a red job to block a merge, the three checks (`check`, `guard`, `signals`) must be made required in the GitHub settings, which is the owner's to do. There is no Dependabot, so the action pins in the workflow are updated by hand (the procedure is in the brief, under the table of pinned actions in the b5 section).
+**Repository settings are not changed by this repository.** For a red job to block a merge, the four checks (`check`, `guard`, `signals`, `e2e`) must be made required in the GitHub settings, which is the owner's to do. There is no Dependabot, so the action pins in the workflow are updated by hand (the procedure is in the brief, under the table of pinned actions in the b5 section).
 
 ## Adding a dependency: the 14-day rule
 

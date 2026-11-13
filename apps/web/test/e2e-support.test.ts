@@ -14,6 +14,7 @@ import {
   RUN_DIR_VARIABLE,
   runDir,
   runFolderName,
+  takeDatabaseUrls,
   webEnv,
   webOrigin,
   workerEnv,
@@ -77,7 +78,7 @@ describe("what each process of the browser suite is given", () => {
     expect(web).toMatchObject({ WEB_PORT: "5190", API_PORT: "3190" });
   });
 
-  it("only the database step sees the four database URLs, and no other variable of the shell", () => {
+  it("of the processes the suite starts, only the database step gets the four database URLs, and no other variable of the shell", () => {
     const env = databaseStepEnv(shell);
     expect(Object.keys(env).sort()).toEqual(
       [
@@ -108,6 +109,55 @@ describe("what each process of the browser suite is given", () => {
   it("ports come from E2E_API_PORT and E2E_WEB_PORT, and a bad one stops the run", () => {
     expect(webOrigin(portsFrom({ E2E_WEB_PORT: "5300" }))).toBe("http://127.0.0.1:5300");
     expect(() => portsFrom({ E2E_API_PORT: "70000" })).toThrow("E2E_API_PORT");
+  });
+});
+
+describe("the database URLs leave Playwright's environment before its test workers start (decision A, note N252)", () => {
+  // Rule 15: the passwords in these URLs are made at run time.
+  const urls = () => ({
+    ADMIN_DATABASE_URL: `postgres://admin:${token()}@h/db`,
+    RUNTIME_DATABASE_URL: `postgres://saas_runtime:${token()}@h/db`,
+    MIGRATION_DATABASE_URL: `postgres://saas_migration:${token()}@h/db`,
+    ERASURE_DATABASE_URL: `postgres://saas_erasure:${token()}@h/db`,
+  });
+
+  it("takeDatabaseUrls returns the four and removes them from the environment it was given, and nothing else", () => {
+    const four = urls();
+    const environment: Record<string, string | undefined> = {
+      ...four,
+      PATH: "/usr/bin",
+      E2E_RUN_DIR: "x",
+    };
+    const taken = takeDatabaseUrls(environment);
+    expect(taken).toEqual(four);
+    expect(environment).toEqual({ PATH: "/usr/bin", E2E_RUN_DIR: "x" });
+    expect(Object.keys(environment).filter((name) => name.endsWith("_DATABASE_URL"))).toEqual([]);
+  });
+
+  it("a URL the shell does not have is not added (the CLI then reads .env, as before)", () => {
+    const environment: Record<string, string | undefined> = { PATH: "/usr/bin" };
+    expect(takeDatabaseUrls(environment)).toEqual({});
+    expect(environment).toEqual({ PATH: "/usr/bin" });
+  });
+
+  it("the global setup takes them as its first statement, and every database step uses its own copy, never process.env", () => {
+    const setup = readFileSync(path.join(e2eRoot, "support", "global-setup.ts"), "utf8");
+    const body = setup.slice(setup.indexOf("export default async function globalSetup("));
+    const firstStatement = body
+      .split("\n")
+      .slice(1)
+      .find((line) => line.trim() !== "" && !line.trim().startsWith("//"));
+    expect(firstStatement?.trim()).toBe(
+      "const databaseEnv = databaseStepEnv({ ...osEnv(), ...takeDatabaseUrls() });",
+    );
+    const calls = [...setup.matchAll(/databaseStep\(\[[^\]]*\](, [a-zA-Z]+)?\)/g)].map(
+      (match) => match[0],
+    );
+    expect(calls).toEqual([
+      'databaseStep(["drop", runId], databaseEnv)',
+      'databaseStep(["create"], databaseEnv)',
+    ]);
+    expect(setup).not.toMatch(/databaseStepEnv\(\)/);
   });
 });
 

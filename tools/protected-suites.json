@@ -143,10 +143,10 @@
       "minTests": 23
     },
     {
-      "name": "the browser suite: what each of its processes is given, the guard against the developer database, the emailed-link reader, no fixed sleeps, and a folder of its own for every run (ADR 0013 D6, note N245)",
+      "name": "the browser suite: what each of its processes is given, the guard against the developer database, the emailed-link reader, no fixed sleeps, a folder of its own for every run, and the database URLs taken out of Playwright's environment (ADR 0013 D6, notes N245 and N252)",
       "workspace": "apps/web",
       "files": ["test/e2e-support.test.ts"],
-      "minTests": 22
+      "minTests": 25
     },
     {
       "name": "the browser suite database: its own migrated clone, only the runtime URL handed out, and a drop that refuses anything but a run id (ADR 0008 rules 6 and 7, note N245)",

@@ -15,6 +15,7 @@ import {
   designOrigin,
   portsFrom,
   runDir,
+  takeDatabaseUrls,
   webEnv,
   webOrigin,
   workerEnv,
@@ -97,10 +98,11 @@ function requireBuilt(): void {
   }
 }
 
-function databaseStep(args: string[]): Record<string, unknown> {
+/** Runs the database CLI with the environment the setup built from the URLs it took (never the runner's process.env, which no longer has them). */
+function databaseStep(args: string[], env: Record<string, string>): Record<string, unknown> {
   const run = spawnSync(process.execPath, [DATABASE_CLI, ...args], {
     cwd: repoRoot,
-    env: databaseStepEnv(),
+    env,
     encoding: "utf8",
     timeout: 180_000,
   });
@@ -121,6 +123,9 @@ function logTail(child: Child, lines = 30): string {
 }
 
 export default async function globalSetup(): Promise<() => Promise<void>> {
+  // First, before anything can fail or start: the four database URLs leave the runner's environment, so the test workers Playwright
+  // starts after this function inherit none of them (note N252). Only the database step gets them, from this copy.
+  const databaseEnv = databaseStepEnv({ ...osEnv(), ...takeDatabaseUrls() });
   requireBuilt();
   requireCurrentBuild();
   const ports = portsFrom();
@@ -147,7 +152,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     }
     if (runId !== undefined) {
       try {
-        databaseStep(["drop", runId]);
+        databaseStep(["drop", runId], databaseEnv);
       } catch (error) {
         problems.push(String(error));
       }
@@ -164,7 +169,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       timeoutMs: 10_000,
     });
 
-    const database = databaseStep(["create"]);
+    const database = databaseStep(["create"], databaseEnv);
     runId = String(database["runId"]);
     const runtimeUrl = String(database["runtimeUrl"]);
     assertSuiteDatabase(runtimeUrl);

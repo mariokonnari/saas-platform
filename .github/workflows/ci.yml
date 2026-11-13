@@ -5,9 +5,11 @@
 # - Every action is pinned to a full commit SHA, with the version in a trailing comment. Only
 #   first-party actions are used, and a new one needs the owner's approval.
 # - Read-only repository contents, no secrets, no pull_request_target.
-# - No job has a skip condition: a skipped job looks like a pass.
+# - No job has a skip condition: a skipped job looks like a pass. The one `if:` in the file is
+#   `if: failure()` on the e2e job's evidence upload, which can only add a step to a failed job.
 # - Node comes from .node-version and pnpm from the "packageManager" field of package.json.
 # - Installs use --frozen-lockfile. pnpm's release-age safeguard is left as configured, never bypassed.
+# - No dependency cache. The one cache is the e2e job's Chromium, which is not a package.
 
 name: CI
 
@@ -218,8 +220,110 @@ jobs:
         env:
           RUNTIME_DATABASE_URL: postgres://saas_runtime:ci-runtime-not-a-secret@127.0.0.1:5432/ci
 
-  # PLAYWRIGHT: not implemented, deliberately not a job. ADR 0008 puts a small Playwright smoke suite
-  # in its own job, required for merge but isolated from the security suites, once the UI has real
-  # flows (after the design foundation and the auth step). It will go here, as a fourth job named
-  # "e2e", after "signals". It must never carry an `if:` or any other skip condition, because a
-  # skipped job looks like a pass: until it exists, nothing stands in for it (note N43).
+  # The real-browser suite (ADR 0008 rule 4, ADR 0013 D6, auth stop 8b): its own job, no skip
+  # condition. It runs the two commands of the root `pnpm e2e` as two steps, so the build gets no
+  # credential: `pnpm build` (tsc -b, then vite build: the production build the suite serves), then
+  # the suite of apps/web, whose global setup makes its own database, starts the compiled API and
+  # worker, vite preview of the build and a dev server for /design (apps/web/e2e/support).
+  # Services: the same PostgreSQL as check, and Mailpit at the tag of compose.yaml; both published on
+  # the runner, where the suite reads them at its defaults (127.0.0.1:5432, 1025 and 8025).
+  # Credentials: the four database URLs, in the suite's step only. Inside that step the suite's
+  # database CLI uses them; the API, the worker and Vite start from an empty environment and get the
+  # clone's runtime URL at most (stack-env.ts). Playwright's runner holds the four until its global
+  # setup takes them out of its environment, first thing, so its test workers hold none (note N252).
+  # The browser: Chromium of the playwright-core version in pnpm-lock.yaml, cached under that exact
+  # version and no other key (no restore-keys); playwright looks only for the revision its own
+  # browsers.json names, so a cache cannot hand it another build. Its integrity is not checked
+  # (no checksum in playwright-core 1.64.1; a landing row of the security hardening step).
+  # On failure only, the run's evidence folder (traces, screenshots, the server logs, results.json)
+  # is uploaded for 7 days: what is in it is valid only for this run's database, which the teardown
+  # drops, on a runner that is thrown away (note N249 of the brief).
+  e2e:
+    name: e2e
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:18.6-trixie
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci-only-not-a-secret
+          POSTGRES_DB: ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      mailpit:
+        image: axllent/mailpit:v1.31.6
+        # SMTP for the worker, the HTTP API for the tests.
+        ports:
+          - 1025:1025
+          - 8025:8025
+        options: >-
+          --health-cmd "/mailpit readyz"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm (the version in package.json "packageManager")
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up Node (the version in .node-version)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Read the playwright-core version of the lockfile (the browser cache key)
+        id: playwright
+        run: |
+          versions="$(sed -nE 's/^  playwright-core@([0-9]+\.[0-9]+\.[0-9]+):.*$/\1/p' pnpm-lock.yaml | sort -u)"
+          if [ "$(printf '%s\n' "$versions" | grep -c .)" != 1 ]; then
+            echo "expected exactly one playwright-core version in pnpm-lock.yaml, found: '$versions'"
+            exit 1
+          fi
+          echo "playwright-core $versions"
+          echo "version=$versions" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the Chromium of that exact version, or save it after a green job
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+
+      - name: Install Chromium and its system libraries (no download when the cache had it)
+        run: pnpm --filter @saas/web exec playwright install --with-deps chromium
+
+      - name: Build (the production build the suite serves)
+        run: pnpm build
+
+      - name: Run the browser suite against the build
+        run: pnpm --filter @saas/web run e2e
+        env:
+          # The suite's database step makes its own database with these (the harness's path: the
+          # roles as ops bootstrap sets them, the real ops migrate, a clone). Fake values, no secret.
+          ADMIN_DATABASE_URL: postgres://ci:ci-only-not-a-secret@127.0.0.1:5432/ci
+          RUNTIME_DATABASE_URL: postgres://saas_runtime:ci-runtime-not-a-secret@127.0.0.1:5432/ci
+          MIGRATION_DATABASE_URL: postgres://saas_migration:ci-migration-not-a-secret@127.0.0.1:5432/ci
+          ERASURE_DATABASE_URL: postgres://saas_erasure:ci-erasure-not-a-secret@127.0.0.1:5432/ci
+
+      # The only `if:` of the workflow: it adds this step to a failed job and can never skip or pass one.
+      - name: Upload the run's evidence folder (only when the job failed)
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-evidence-attempt-${{ github.run_attempt }}
+          path: reports/e2e/
+          if-no-files-found: warn
+          retention-days: 7
