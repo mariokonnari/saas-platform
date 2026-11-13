@@ -378,3 +378,49 @@ erDiagram
 - **Caused by:** the audit foundation plan, approved by the owner on 2026-11-13 (notes N255 to N258).
 - **The original text above is unchanged.**
 - **Περίληψη:** οι πίνακες μπαίνουν σε ξεχωριστό schema `audit`· τα ids είναι uuid v4 (η N10 απαγορεύει το `uuidv7()`) και η ταξινόμηση γίνεται με `(occurred_at, id)`· ο runtime ρόλος δεν μπορεί να ορίσει `id` ή `occurred_at`· triggers αρνούνται κάθε αλλαγή, εκτός από το DELETE του ρόλου erasure στα subjects· η συντήρηση των partitions είναι εντολή `ops`, όχι job· τα snapshots τα διαβάζει ο writer από τους `users`. Το drop ή detach και το foreign key περιμένουν το S11.
+
+### 2026-11-13: S11 settles the partition behaviour; retention is detach-then-drop (the owner's option A); A7 applied; A8 raised and settled (notes N259 and N260)
+
+- **Original rule superseded:** "Retention": "the maintenance command ... **drops** partitions older than the retention period. Dropping a partition is table-level DDL under the table owner", and "Resolving a DEFAULT-partition alarm uses no `DELETE`: detach the default partition, create the missing partition, `INSERT ... SELECT` the detached rows back through the parent, and drop the detached table". Both are replaced by the rules below. Still in force: no `DELETE`, the retention periods, the DEFAULT partition as a safety net and an alarm, the headroom check.
+- **What changed (the owner's option A, 2026-11-13):**
+  1. **The composite foreign key stays.** S11 shows it works between the two partitioned tables: a subject that names another organization or another `occurred_at` than its event is refused (23503); a key without `organization_id` (the control) accepts the other organization's subject.
+  2. **Retention, subjects before logs, always.** An `audit_subjects` partition is dropped directly (nothing references it). An `audit_logs` partition is removed by **`DETACH PARTITION` then `DROP TABLE`, in one explicit transaction**. Evidence: a plain `DROP` of an `audit_logs` partition is refused (2BP01, "other objects depend on it") **even when no row references it**, because the foreign key holds one constraint per referenced partition; `DETACH` is refused (23503) while any subject row references the partition, also from a detached subjects table, which keeps its own copy of the key. That refusal is a built-in check: logs retention cannot run ahead of subjects retention. A failure after the `DETACH` and before the `DROP` changes nothing.
+  3. **The DEFAULT repair** runs in **one explicit transaction**: copy both DEFAULT partitions into `TEMPORARY ... ON COMMIT DROP` tables (session-private, never a plain table in any schema), detach and drop the subjects DEFAULT partition and then the logs DEFAULT partition, create the missed month partitions and new DEFAULT partitions, and insert the rows back through the parents. No `DELETE`. A failure after its first statement changes nothing and leaves no copy; after a commit no copy exists in any schema. **Finding:** the migration role as `ops bootstrap` creates it has no `TEMPORARY` privilege on the database (refused, 42501), so the repair needs that grant; the S11 test gives it on its clone only, and the decision is the owner's (note N259).
+  4. **Candidate amendment A7, applied.** Creating, detaching and dropping a partition wait on any open insert, and DDL on `audit_logs` also waits on an insert into `audit_subjects`, so the order subjects-then-logs is also the lock order. `lock_timeout` is set with **`SET LOCAL` inside the explicit transaction**, never in one query with other statements: a `SET` sent together with a failing statement is rolled back with it, and a command written that way waits forever (it happened in the exploratory probe). A timeout (55P03) changes nothing. `DETACH ... CONCURRENTLY` is refused while a DEFAULT partition exists (55000), so it is not used. A statement-level `TRUNCATE` trigger is not cloned to partitions, so each partition gets its own; an `audit_logs` partition is refused `TRUNCATE` anyway by the foreign key (0A000).
+  5. **Candidate amendment A8, raised and settled by option A:** the drop of a referenced partition failed as worded, and the answer is the retention mechanism above, not a change of the key.
+  6. **Also shown:** privileges are checked on the parent only. The runtime role cannot read a partition directly (42501), so partitions need no grants; and `TRUNCATE` granted on a parent empties every partition, so the trigger, not a missing grant on a partition, is what refuses it.
+- **Evidence:** `packages/db/test/audit-partitioning.test.ts` (S11, 23 tests on a clone of the real template, each result written next to its SQL, each guarantee with a control), and the mutation proofs of note N261.
+- **Diagram:** retention and the repair as decided (a dated snapshot; the living source is [docs/diagrams/audit-retention-sequence.mmd](../diagrams/audit-retention-sequence.mmd)):
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Ops as ops audit-partitions (migration role)
+    participant DB as PostgreSQL
+
+    Note over Ops,DB: Retention: subjects before logs, never DELETE
+    Ops->>DB: BEGIN, SET LOCAL lock_timeout
+    Ops->>DB: DROP TABLE audit_subjects_YYYYMM (older than 12 months, nothing references it)
+    Ops->>DB: COMMIT
+    Ops->>DB: BEGIN, SET LOCAL lock_timeout
+    Ops->>DB: ALTER TABLE audit_logs DETACH PARTITION audit_logs_YYYYMM (older than 24 months)
+    Note right of DB: a plain DROP is refused (2BP01): the foreign key holds one constraint per referenced partition.<br/>DETACH is refused (23503) while any subject row still references it: the built-in check
+    Ops->>DB: DROP TABLE audit_logs_YYYYMM
+    alt any statement fails, or the lock wait passes lock_timeout (55P03)
+        Ops->>DB: ROLLBACK, nothing changed
+    else
+        Ops->>DB: COMMIT
+    end
+
+    Note over Ops,DB: The DEFAULT repair (a row landed in a DEFAULT partition): one transaction, no DELETE
+    Ops->>DB: BEGIN, SET LOCAL lock_timeout
+    Ops->>DB: CREATE TEMPORARY TABLE ... ON COMMIT DROP AS SELECT * FROM each DEFAULT partition
+    Ops->>DB: DETACH and DROP audit_subjects_default, then audit_logs_default
+    Ops->>DB: CREATE the missed month partitions and new DEFAULT partitions, with their TRUNCATE triggers
+    Ops->>DB: INSERT the rows back through the parents
+    Ops->>DB: COMMIT, the temporary copies are dropped with it (or ROLLBACK: nothing changed, no copy left)
+```
+
+- **Caused by:** S11, run in the audit foundation's stop 1, and the owner's choice of option A with four conditions (one transaction with a halfway-failure test; temporary copies only; `SET LOCAL lock_timeout` with a timeout test; the 23503 check test), all four tested.
+- **The original text above is unchanged.**
+- **Περίληψη:** το composite foreign key δουλεύει και μένει. Επειδή όμως ένα partition του audit_logs δεν γίνεται drop όσο υπάρχει το key (2BP01), η διατήρηση γίνεται με DETACH και μετά DROP σε ένα transaction, πάντα πρώτα τα subjects. Το DETACH αρνείται (23503) όσο υπάρχουν subjects που το αναφέρουν, άρα λειτουργεί και ως ενσωματωμένος έλεγχος. Η επισκευή του DEFAULT γίνεται σε ένα transaction με προσωρινά αντίγραφα ON COMMIT DROP, που χρειάζονται TEMPORARY για τον migration ρόλο (απόφαση του owner). Το lock_timeout μπαίνει με SET LOCAL. Το A7 εφαρμόστηκε, το A8 έκλεισε με την επιλογή A.
