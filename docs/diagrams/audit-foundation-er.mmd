@@ -1,0 +1,35 @@
+%% The audit foundation: the two tables AS PLANNED on 2026-11-13 (notes N255 to N258), before S11 and before any code.
+%% Schema `audit`, owned by the migration role. Both tables are range-partitioned by month on occurred_at, each with a
+%% DEFAULT partition. Retention: 24 months for audit_logs, 12 for audit_subjects (ADR 0010 demo defaults).
+%% The foreign key between the two partitioned tables is unverified until S11 (assumption 33c, candidate amendment A8).
+erDiagram
+    ORGANIZATIONS ||--o{ AUDIT_LOGS : "owns, ON DELETE RESTRICT"
+    ORGANIZATIONS ||--o{ AUDIT_SUBJECTS : "owns"
+    AUDIT_LOGS ||--o{ AUDIT_SUBJECTS : "composite FK (organization_id, id, occurred_at)"
+
+    ORGANIZATIONS {
+        uuid id PK "public.organizations, the tenant root"
+    }
+    AUDIT_LOGS {
+        uuid id PK "gen_random_uuid(), v4 (note N10); PK is (id, occurred_at)"
+        timestamptz occurred_at PK "now(), partition key; not in the runtime INSERT grant"
+        uuid organization_id FK "NOT NULL"
+        text action "entity.action, format CHECK; the set is the registry's"
+        text actor_type "user or system"
+        uuid actor_user_id "user actors only, no foreign key"
+        text actor_label "system actors only, short slug"
+        text actor_role "one of ROLES, or null for a system actor"
+        text target_type "format CHECK"
+        uuid target_id "nullable"
+        jsonb metadata "an object, at most 2 KB, strict per-action schema"
+        uuid correlation_id "the request id or the job id"
+    }
+    AUDIT_SUBJECTS {
+        uuid audit_log_id PK "with subject_kind and occurred_at"
+        timestamptz occurred_at FK "equals the event's, through the composite FK"
+        uuid organization_id FK "NOT NULL"
+        text subject_kind PK "actor or target"
+        uuid subject_user_id "null for an invitee; indexed for the erasure lookup"
+        text email "personal data, erasable"
+        text display_name "personal data, erasable"
+    }

@@ -48,7 +48,7 @@ Read `docs/project-brief.md` for scope.
 
 ## Instructions and recorded facts
 
-16. **When an instruction states a fact about the repository, a role, a privilege or an earlier decision, check it against the brief's notes and the ADRs before building on it; if it contradicts a recorded note, say so first and do not act on the sentence. Record the contradiction as a note.** Recorded as a decision note in the brief (N161).
+16. **When an instruction states a fact about the repository, a role, a privilege or an earlier decision, check it against the brief's notes and the ADRs before building on it; if it contradicts a recorded note, say so first and do not act on the sentence. Record the contradiction as a note.** This applies equally to your own plans and proposals, and to the citations in an instruction: check that a cited ADR, rule or note says what the instruction claims before relying on it. Recorded as a decision note in the brief (N161).
 17. A failing test is never dismissed as load or flakiness without evidence. If any test fails in any run, including your own, either investigate the mechanism (read the rows, reproduce it, decide whether the claim or the test is wrong) or record it as an open observation in the brief with the exact output, the command and the date, and say so in the first lines of the report. 'It passed on re-run' is not a resolution. Recorded as a decision note in the brief (N182).
 
 ## Conventions

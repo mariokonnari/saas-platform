@@ -325,3 +325,56 @@ sequenceDiagram
 ### 2026-11-02: the evidence for A1 was deleted with the spike and moves to S11 (evidence relocation)
 
 - The evidence cited in the amendment of 2026-10-23 (`packages/db/test/migrations.test.ts`, "a hand-written PARTITION BY table survives drizzle-kit", and its stand-in table) was deleted with the database spike in data-foundation sub-step 4, so the claim has no running test until the first sub-step of the audit foundation (S11) re-proves it on the real audit tables; where to read the deleted test is in the Evidence relocation table of the project brief (note N134) (`main` at `91122cd` still has every deleted file (`git show 91122cd:<path>`)); the original text above is unchanged.
+
+### 2026-11-13: the audit foundation's decisions, before any code (notes N255 to N258)
+
+- **Original rules refined:** "Roles and privileges" (the erasure role's row, and what the runtime role may insert), rule 2 (the trigger), "Confirmed defaults" ("an ordered id"), "Retention" ("Partitions are created several months ahead during deploy migrations"), and rules 4 and 16 (when the writer for system actors is built). The owner's decisions D1 to D10 of the audit foundation plan; each has its strongest argument against in note N257.
+- **What changed:**
+  1. **A dedicated schema.** Both tables live in schema `audit`, owned by the migration role. The runtime and erasure roles get `USAGE` on it; `public` stays closed to the erasure role (brief note N90). The ADR 0001 classification declares each table of `audit` on its own line, and a schema-wide "infrastructure" declaration is refused for it (note N131 (c)).
+  2. **Ids are uuid v4 (`gen_random_uuid()`), not an ordered id.** Brief note N10 allows no PostgreSQL-18-only feature, such as `uuidv7()`, and the data foundation's ids are v4. Reads are ordered by `(occurred_at, id)`, and `occurred_at` is already in the primary key. The late-commit gap of keyset pagination ("Known gaps") is unchanged.
+  3. **The runtime role's `INSERT` on `audit_logs` is limited to a column list without `id` and `occurred_at`,** so the event's id and time come only from the database, and a caller cannot backdate an event into a partition about to be dropped. `SELECT` stays (rule 1).
+  4. **The triggers.** On `audit_logs`, as rule 2: `UPDATE`, `DELETE` and `TRUNCATE` are refused for every role, the owner included. On `audit_subjects`, `UPDATE` and `TRUNCATE` are refused for every role, and `DELETE` for every role except the erasure role, named in the trigger and compared by a test with the names `ops bootstrap` creates. A statement-level `TRUNCATE` trigger is created on every partition, because statement triggers are not cloned to partitions (assumption 34). The owner can still disable a trigger ("Known gaps"; register row 3).
+  5. **Partition maintenance** is the `apps/ops` command `ops audit-partitions`, under the migration role, and `ops migrate` runs its create-ahead part on every deploy. The hand-written migration creates the parents, the DEFAULT partitions, the triggers and the grants, and no dated partition, because dates written into a migration go stale. It is not an application job (the worker's runtime role has no DDL). It is register row 2, not cross-organization maintenance, so the reserved ADR 0012 is not needed. Scheduling it between deploys is a landing row of the hosting step. Defaults: 6 months ahead, an alarm under 3, retention 24 months for `audit_logs` and 12 for `audit_subjects` (unchanged demo defaults).
+  6. **Snapshots are read by the writer.** The caller passes ids only; the writer reads the actor's and a target user's email and display name from `users` in the caller's transaction and writes the `audit_subjects` rows itself, so a caller cannot write a forged snapshot.
+  7. **Project events are audited in this step:** `projects.create`, `rename` and `remove` take the required audit argument ("Compile-time guard").
+  8. **System actors:** the columns and their CHECK constraint are built in this step; the writer for system actors lands with the first tenant job and with the Stripe step (a landing row), because nothing would call it before.
+- **Unchanged:** rule 17 (authentication events stay outside this log; the design of a separate security-events table is a landing row of the hardening or polish step, the owner's decision D2), the retention periods, and the erasure rules. **Not decided here, waiting for S11 (the audit foundation's stop 1):** whether an expired partition is dropped or detached and then dropped, the lock handling of candidate amendment A7, and the foreign key between the two partitioned tables (candidate amendment A8). If S11 fails on the foreign key or on the drop, the fallback goes to the owner before it is written here.
+- **Diagram:** the tables as planned (a dated snapshot, never edited; the living source is [docs/diagrams/audit-foundation-er.mmd](../diagrams/audit-foundation-er.mmd)):
+
+```mermaid
+erDiagram
+    ORGANIZATIONS ||--o{ AUDIT_LOGS : "owns, ON DELETE RESTRICT"
+    ORGANIZATIONS ||--o{ AUDIT_SUBJECTS : "owns"
+    AUDIT_LOGS ||--o{ AUDIT_SUBJECTS : "composite FK (organization_id, id, occurred_at)"
+
+    ORGANIZATIONS {
+        uuid id PK "public.organizations, the tenant root"
+    }
+    AUDIT_LOGS {
+        uuid id PK "gen_random_uuid(), v4 (note N10); PK is (id, occurred_at)"
+        timestamptz occurred_at PK "now(), partition key; not in the runtime INSERT grant"
+        uuid organization_id FK "NOT NULL"
+        text action "entity.action, format CHECK; the set is the registry's"
+        text actor_type "user or system"
+        uuid actor_user_id "user actors only, no foreign key"
+        text actor_label "system actors only, short slug"
+        text actor_role "one of ROLES, or null for a system actor"
+        text target_type "format CHECK"
+        uuid target_id "nullable"
+        jsonb metadata "an object, at most 2 KB, strict per-action schema"
+        uuid correlation_id "the request id or the job id"
+    }
+    AUDIT_SUBJECTS {
+        uuid audit_log_id PK "with subject_kind and occurred_at"
+        timestamptz occurred_at FK "equals the event's, through the composite FK"
+        uuid organization_id FK "NOT NULL"
+        text subject_kind PK "actor or target"
+        uuid subject_user_id "null for an invitee; indexed for the erasure lookup"
+        text email "personal data, erasable"
+        text display_name "personal data, erasable"
+    }
+```
+
+- **Caused by:** the audit foundation plan, approved by the owner on 2026-11-13 (notes N255 to N258).
+- **The original text above is unchanged.**
+- **Περίληψη:** οι πίνακες μπαίνουν σε ξεχωριστό schema `audit`· τα ids είναι uuid v4 (η N10 απαγορεύει το `uuidv7()`) και η ταξινόμηση γίνεται με `(occurred_at, id)`· ο runtime ρόλος δεν μπορεί να ορίσει `id` ή `occurred_at`· triggers αρνούνται κάθε αλλαγή, εκτός από το DELETE του ρόλου erasure στα subjects· η συντήρηση των partitions είναι εντολή `ops`, όχι job· τα snapshots τα διαβάζει ο writer από τους `users`. Το drop ή detach και το foreign key περιμένουν το S11.
