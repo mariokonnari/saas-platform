@@ -14,7 +14,18 @@ import { adminUrl, urlForDatabase } from "./database.js";
 // branch switch) is newer than its output forever, because `tsc -b` re-emits only what changed and so no
 // build can fix it. `tsc -b` compares the inputs with `.tsbuildinfo`, which is the rule `pnpm build` satisfies.
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
+// The repository root: the first folder above this file that holds pnpm-workspace.yaml, as database.ts finds it. A fixed "../../../.."
+// was right from test/support only; the browser suite runs the COMPILED copy in dist/test/support (auth stop 8a, e2e-database.ts).
+function findRepoRoot(): string {
+  let dir = path.dirname(fileURLToPath(import.meta.url));
+  while (!existsSync(path.join(dir, "pnpm-workspace.yaml"))) {
+    const parent = path.dirname(dir);
+    if (parent === dir) throw new Error(`pnpm-workspace.yaml not found above ${import.meta.url}`);
+    dir = parent;
+  }
+  return dir;
+}
+const repoRoot = findRepoRoot();
 export const OPS_ENTRY = path.join(repoRoot, "apps", "ops", "dist", "src", "main.js");
 const OPS_TSCONFIG = path.join(repoRoot, "apps", "ops", "tsconfig.json");
 const TSC = path.join(repoRoot, "node_modules", "typescript", "bin", "tsc");

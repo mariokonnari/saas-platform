@@ -30,7 +30,7 @@ Read `docs/project-brief.md` for scope.
    - **ER diagram** for data models.
    - **Sequence diagram** for flows (login, invite acceptance, Stripe webhooks, password reset, etc.).
    - **Flowchart** for decisions.
-10. **When the implementation changes, update the diagram** in the same step. A stale diagram is a bug.
+10. **When the implementation changes, update the diagram** in the same step. A stale diagram is a bug. A diagram embedded in an ADR or in an ADR amendment is a dated snapshot and is never edited; the current diagram lives in its .mmd source, in the brief and in the newest amendment. Rule 10 applies to living documentation, not to those snapshots.
 
 ## Frontend
 

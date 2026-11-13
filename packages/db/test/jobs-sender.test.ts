@@ -137,11 +137,15 @@ describe("the sender is started by the first enqueue, runs as the runtime role w
       const count = async (table: string) =>
         (await owner.query(`SELECT count(*)::int AS n FROM pgboss.${table}`)).rows[0]!.n as number;
       const instancesBefore = await count("instance");
+      // Since auth stop 6 the template holds one schedule (auth.cleanup, written by ops migrate): compare before and after too. Whether
+      // the sender RUNS the scheduler is shown by auth-cleanup-schedule.test.ts (no scheduler queue appears).
+      const schedulesBefore = await count("schedule");
+      expect(schedulesBefore).toBe(1);
       const app = open();
       try {
         await enqueueEmail(app.database);
         expect(await count("instance")).toBe(instancesBefore);
-        expect(await count("schedule")).toBe(0);
+        expect(await count("schedule")).toBe(schedulesBefore);
       } finally {
         await app.close();
       }

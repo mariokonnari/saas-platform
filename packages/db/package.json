@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
+    "timing:enumeration": "vitest run --config vitest.timing.config.ts",
     "generate": "drizzle-kit generate --config drizzle.config.ts"
   },
   "exports": {

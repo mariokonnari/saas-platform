@@ -12,3 +12,15 @@ engineStrict: true
 # and a visible change to tools/test/pnpm-policy.test.ts.
 allowBuilds:
   esbuild: false
+# Minimum release age: no dependency version, direct or transitive, may be installed or sit in the
+# lockfile until it is 14 days old (20160 minutes). Decision note N204 and ADR 0013 (amendment of
+# 2026-11-08). It is strict: an install fails when no version in a range is old enough, and a frozen
+# install fails on a lockfile entry younger than the limit. Both values are pinned by
+# tools/test/pnpm-policy.test.ts.
+minimumReleaseAge: 20160
+minimumReleaseAgeStrict: true
+# The exclusion list is EMPTY and stays empty unless an entry is added in a pull request with the
+# comment block that tools/test/pnpm-policy.test.ts requires directly above it: the reason, the date
+# added and the condition for removal. The emergency path for an urgent security fix is such an
+# entry, and the list is reviewed at every milestone.
+# minimumReleaseAgeExclude:

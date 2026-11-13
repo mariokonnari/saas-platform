@@ -11,7 +11,7 @@ import { stripComments } from "./db-scoped-layer.js";
 // elsewhere, and a `max` that is computed in a way that merely looks the same.
 
 /** The text between the parentheses of the first call of `name`, balanced, or undefined. Comments are already removed. */
-function callArguments(code: string, name: string): string | undefined {
+export function callArguments(code: string, name: string): string | undefined {
   const start = new RegExp(`(?<![\\w$.])${name}\\s*\\(`).exec(code);
   if (start === null) return undefined;
   let depth = 1;

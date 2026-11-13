@@ -75,8 +75,8 @@ export interface JobWorkerOptions<R extends QueueRegistry = JobQueues> {
   database: Database;
   handlers: JobHandlers<R>;
   /**
-   * Whether this process runs pg-boss's cron scheduler. The registry's `cron` field is not read by anything yet: a schedule
-   * is registered by hand (the tests do) until the first real recurring job (note N171).
+   * Whether this process runs pg-boss's cron scheduler, which turns the rows of pgboss.schedule into jobs. The rows are written by
+   * `ensureQueues` from the registry's `cron` field (ADR 0013 D5). Every production worker passes true (note N229); the tests pass both.
    */
   schedule: boolean;
   log: JobLog;

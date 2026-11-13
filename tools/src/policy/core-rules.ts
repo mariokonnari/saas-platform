@@ -100,7 +100,7 @@ export function coreManifestProblems(manifest: {
   );
 }
 
-function listTs(repoRoot: string, dir: string): string[] {
+export function listTs(repoRoot: string, dir: string): string[] {
   return readdirSync(path.join(repoRoot, dir), { withFileTypes: true }).flatMap((entry) =>
     entry.isDirectory()
       ? entry.name === "node_modules" || entry.name === "dist"
@@ -135,4 +135,37 @@ export function scanCore(repoRoot: string): CoreFinding[] {
     ...files.isolation.flatMap((file) => scanCoreIsolation(file, read(file))),
     ...files.console.flatMap((file) => scanConsole(file, read(file))),
   ];
+}
+
+/**
+ * The password length bounds are defined once, in packages/shared (auth stop 3a, item 7, note N212). What is wrong if packages/core
+ * defines a number of its own again: a constant of that name in any file of `src`, or the literals 12 or 128 in the policy, which
+ * must read the shared constants. What a text scan cannot see: the number under another name, or computed (`6 * 2`).
+ */
+export function passwordBoundsProblems(
+  files: readonly { file: string; source: string }[],
+): string[] {
+  const problems: string[] = [];
+  for (const { file, source } of files) {
+    const code = stripComments(source);
+    if (/\b(?:const|let|var)\s+PASSWORD_M(?:IN|AX)_CODE_POINTS\b/.test(code)) {
+      problems.push(`${file} defines a password length bound of its own`);
+    }
+    if (file.endsWith("/password/policy.ts")) {
+      if (/(?<![\w.])(?:12|128)(?![\w.])/.test(code)) {
+        problems.push(`${file} writes a password length bound as a number`);
+      }
+      if (!/\bPASSWORD_MIN_CODE_POINTS\b[^;]*\bfrom\s*["']@saas\/shared["']/.test(code)) {
+        problems.push(`${file} does not import the length bounds from @saas/shared`);
+      }
+    }
+  }
+  return problems;
+}
+
+/** The source files of packages/core, for `passwordBoundsProblems`. Tests are left out: a test may write the numbers. */
+export function coreSourceFiles(repoRoot: string): { file: string; source: string }[] {
+  return listTs(repoRoot, "packages/core/src")
+    .filter((file) => !/\.test\.tsx?$/.test(file))
+    .map((file) => ({ file, source: readFileSync(path.join(repoRoot, file), "utf8") }));
 }

@@ -3,6 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- ADR 0013 D1 rule 2: no page of the app sends a Referer. The hosting step adds the same response header. -->
+    <meta name="referrer" content="no-referrer" />
     <title>SaaS platform</title>
   </head>
   <body>

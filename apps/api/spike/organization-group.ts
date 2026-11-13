@@ -75,7 +75,7 @@ export function registerOrganizationRoutes(
     // uncaught exception (the process dies), while here it makes app.ready() reject, which a test can see.
     async (group) => {
       group.addHook("onRoute", (options) => {
-        if (options.config?.policy?.kind !== "organization") {
+        if (options.config?.spikePolicy?.kind !== "organization") {
           throw new Error(
             `Route ${String(options.method)} ${options.url} is in the organization group but has no organization policy`,
           );

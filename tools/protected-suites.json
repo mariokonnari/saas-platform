@@ -53,6 +53,106 @@
       "workspace": "packages/db",
       "files": ["test/worker-startup.test.ts", "test/pgboss-public-execute.test.ts"],
       "minTests": 8
+    },
+    {
+      "name": "the CSRF matrix through the real API on a real database (ADR 0013 D3, note N216)",
+      "workspace": "packages/db",
+      "files": ["test/api-csrf.test.ts"],
+      "minTests": 26
+    },
+    {
+      "name": "the session cookie and lookup through the real API on a real database (ADR 0003, ADR 0013, note N216)",
+      "workspace": "packages/db",
+      "files": ["test/api-session.test.ts"],
+      "minTests": 26
+    },
+    {
+      "name": "the verification route: single use, every invalid token one answer, the password rules and the rollback (ADR 0013 D1, note N221)",
+      "workspace": "packages/db",
+      "files": ["test/api-auth-verify.test.ts"],
+      "minTests": 30
+    },
+    {
+      "name": "login and logout: one 401 and one derivation on every path, fixation, the rehash, the 503 and the limits (ADR 0013, note N221)",
+      "workspace": "packages/db",
+      "files": ["test/api-auth-login.test.ts"],
+      "minTests": 36
+    },
+    {
+      "name": "the whole sign-up path with the real worker: no token or address in a payload, a row or a log line (ADR 0005, ADR 0013, note N221)",
+      "workspace": "packages/db",
+      "files": ["test/api-auth-flow.test.ts"],
+      "minTests": 28
+    },
+    {
+      "name": "the lock order of the auth layer: no deadlock in either order, and one winner for one token; reset against forgot and against change password (ADR 0013, notes N224 and N227)",
+      "workspace": "packages/db",
+      "files": ["test/api-auth-races.test.ts"],
+      "minTests": 12
+    },
+    {
+      "name": "forgot, resend and reset: one answer for every account and every invalid token, the policy first, the rollback, the limits (ADR 0013, note N227)",
+      "workspace": "packages/db",
+      "files": ["test/api-auth-reset.test.ts"],
+      "minTests": 51
+    },
+    {
+      "name": "change password and log out everywhere: rotation, revocation, the per-user limit and the forced writes between the check and the update (ADR 0003, ADR 0013, notes N226 and N227)",
+      "workspace": "packages/db",
+      "files": ["test/api-auth-password.test.ts"],
+      "minTests": 21
+    },
+    {
+      "name": "no data function lets a value out in an error, and the pending list only shrinks (note N224)",
+      "workspace": "packages/db",
+      "files": ["test/query-functions-guarded.test.ts"],
+      "minTests": 32
+    },
+    {
+      "name": "no password-like literal in a test or support file (CLAUDE.md rule 15, note N225)",
+      "workspace": "tools",
+      "files": ["test/test-secret-literals.test.ts"],
+      "minTests": 86
+    },
+    {
+      "name": "the web client: the CSRF header and its replacement after change password, the error mapping, the gate, the open-redirect rule, the fragment scrub for verify and reset and the one-scrub scan, no token in the console or storage, one request per submit, a wrong current password that keeps the session, log out everywhere behind its confirmation, the 429 wait, Referrer-Policy, and the email-link paths (ADR 0013 D1 and D3, notes N235 and N240)",
+      "workspace": "apps/web",
+      "files": [
+        "test/api/client.test.ts",
+        "test/navigation/return-to.test.ts",
+        "test/verify/fragment-token.test.tsx",
+        "test/verify/one-scrub.test.ts",
+        "test/session/gate.test.tsx",
+        "test/screens/account.test.tsx",
+        "test/screens/change-password.test.tsx",
+        "test/screens/logout-everywhere.test.tsx",
+        "test/screens/reset.test.tsx",
+        "test/screens/forgot-password.test.tsx",
+        "test/screens/resend.test.tsx",
+        "test/screens/journey.test.tsx",
+        "test/forms/submission.test.tsx",
+        "test/referrer-policy.test.ts",
+        "test/routes.test.ts"
+      ],
+      "minTests": 179
+    },
+    {
+      "name": "apps/web/src uses no browser storage and no console (note N235)",
+      "workspace": "tools",
+      "files": ["test/web-browser-storage.test.ts"],
+      "minTests": 23
+    },
+    {
+      "name": "the browser suite: what each of its processes is given, the guard against the developer database, the emailed-link reader, no fixed sleeps, a folder of its own for every run, and the database URLs taken out of Playwright's environment (ADR 0013 D6, notes N245 and N252)",
+      "workspace": "apps/web",
+      "files": ["test/e2e-support.test.ts"],
+      "minTests": 25
+    },
+    {
+      "name": "the browser suite database: its own migrated clone, only the runtime URL handed out, and a drop that refuses anything but a run id (ADR 0008 rules 6 and 7, note N245)",
+      "workspace": "packages/db",
+      "files": ["test/e2e-database.test.ts"],
+      "minTests": 2
     }
   ]
 }

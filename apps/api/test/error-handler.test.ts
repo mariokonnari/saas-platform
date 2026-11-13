@@ -1,6 +1,7 @@
+import { randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildTestApp, SAME_ORIGIN } from "./support/test-app.js";
 import { createLogCapture } from "./log-capture.js";
 
 let app: FastifyInstance;
@@ -11,21 +12,21 @@ afterEach(async () => {
 
 // An error that carries exactly what must not reach a client: a file path, a credential in the
 // message, and a secret property.
-const SECRET_MESSAGE = "connection to db failed: password=hunter2 at /srv/app/db.ts";
+const SECRET_MESSAGE = `connection to db failed: password=${randomBytes(12).toString("hex")} at /srv/app/db.ts`;
 function boom(): never {
-  throw Object.assign(new Error(SECRET_MESSAGE), { token: "tok-SECRET-12345" });
+  throw Object.assign(new Error(SECRET_MESSAGE), { token: randomBytes(8).toString("hex") });
 }
 
 function build() {
   const capture = createLogCapture();
-  app = buildApp({ logLevel: "info", logStream: capture.stream });
+  app = buildTestApp({ logLevel: "info", logStream: capture.stream });
   return capture;
 }
 
 describe("ADR 0007: the global error handler", () => {
   it("answers a thrown error with a generic 500 and no stack, message or internal detail", async () => {
     build();
-    app.get("/boom", async () => boom());
+    app.get("/boom", { config: { policy: "public" } }, async () => boom());
 
     const response = await app.inject({ method: "GET", url: "/boom" });
 
@@ -49,7 +50,7 @@ describe("ADR 0007: the global error handler", () => {
 
   it("writes the full error, with message and stack, to the server log, with its secret property redacted", async () => {
     const capture = build();
-    app.get("/boom", async () => boom());
+    app.get("/boom", { config: { policy: "public" } }, async () => boom());
 
     const response = await app.inject({ method: "GET", url: "/boom" });
     const requestId = (response.json() as { requestId: string }).requestId;
@@ -67,7 +68,7 @@ describe("ADR 0007: the global error handler", () => {
 
   it("keeps the status of a client error but never sends its own message", async () => {
     build();
-    app.get("/forbidden", async () => {
+    app.get("/forbidden", { config: { policy: "public" } }, async () => {
       throw Object.assign(new Error("user 42 may not read invoice 7 of org 9"), {
         statusCode: 403,
       });
@@ -82,7 +83,7 @@ describe("ADR 0007: the global error handler", () => {
 
   it("turns a 5xx status into a generic 500 and does not pass the status through", async () => {
     build();
-    app.get("/unavailable", async () => {
+    app.get("/unavailable", { config: { policy: "public" } }, async () => {
       throw Object.assign(new Error("redis at 10.0.0.5 is down"), { statusCode: 503 });
     });
 
@@ -95,12 +96,12 @@ describe("ADR 0007: the global error handler", () => {
 
   it("answers malformed JSON with a generic 400, not the parser's message", async () => {
     build();
-    app.post("/echo", async (request) => request.body);
+    app.post("/echo", { config: { policy: "public" } }, async (request) => request.body);
 
     const response = await app.inject({
       method: "POST",
       url: "/echo",
-      headers: { "content-type": "application/json" },
+      headers: { ...SAME_ORIGIN, "content-type": "application/json" },
       payload: '{"broken": ',
     });
 

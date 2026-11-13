@@ -14,6 +14,7 @@
     "format:check": "prettier --check .",
     "typecheck": "tsc -b",
     "test": "tsc -b && node -e \"require('node:fs').rmSync('reports/vitest',{recursive:true,force:true})\" && pnpm -r --workspace-concurrency=1 run test",
+    "e2e": "pnpm build && pnpm --filter @saas/web run e2e",
     "guard": "tsc -b && node tools/dist/src/skipped-test-guard/main.js",
     "signals": "tsc -b && node tools/dist/src/signals/main.js",
     "build": "tsc -b && pnpm -r --if-present run build"

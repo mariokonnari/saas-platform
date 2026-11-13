@@ -11,7 +11,7 @@ export type RoutePolicy =
 
 declare module "fastify" {
   interface FastifyContextConfig {
-    policy?: RoutePolicy;
+    spikePolicy?: RoutePolicy;
     /** Set only by registerOrganizationRoutes: the route went through the group that holds the membership hook. */
     viaOrganizationGroup?: boolean;
   }
@@ -60,7 +60,7 @@ export function createRouteRegistry({ throwOnMissingPolicy }: RegistryOptions) {
   return {
     hook(options: RouteOptions): void {
       recorded.push(options);
-      if (throwOnMissingPolicy && !isPolicy(options.config?.policy)) {
+      if (throwOnMissingPolicy && !isPolicy(options.config?.spikePolicy)) {
         throw new Error(`Route ${describeRoute(options)} has no declared policy`);
       }
     },
@@ -70,7 +70,7 @@ export function createRouteRegistry({ throwOnMissingPolicy }: RegistryOptions) {
         methodsOf(options).map((method) => ({
           method,
           url: options.url,
-          policy: isPolicy(options.config?.policy) ? options.config.policy : undefined,
+          policy: isPolicy(options.config?.spikePolicy) ? options.config.spikePolicy : undefined,
           viaOrganizationGroup: options.config?.viaOrganizationGroup === true,
         })),
       );

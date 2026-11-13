@@ -150,6 +150,8 @@ describe("a job runs once and completes (the RUNTIME role)", () => {
         "email.send": async ({ payload, correlationId, attempt }) => {
           seen.push({ userId: payload.userId, correlationId, attempt });
         },
+        // Not part of this test (no job is enqueued on it); the real registry requires a handler for every system queue.
+        "auth.cleanup": async () => undefined,
       };
       const worker = createJobWorker({
         connectionString: clone.url.runtime,
@@ -421,7 +423,8 @@ describe("policy from the registry: concurrency and the pool", () => {
   it("the pool rule: the sum of the concurrency of the queues plus a fixed headroom", () => {
     expect(POOL_HEADROOM).toBeGreaterThanOrEqual(2);
     expect(poolSizeFor(RUNTIME_QUEUES)).toBe(1 + 1 + 1 + 1 + 3 + 1 + POOL_HEADROOM);
-    expect(poolSizeFor(JOB_QUEUES)).toBe(4 + POOL_HEADROOM);
+    // email.send (4) and auth.cleanup (1, auth stop 6).
+    expect(poolSizeFor(JOB_QUEUES)).toBe(4 + 1 + POOL_HEADROOM);
     expect(jobWorkerPoolSize()).toBe(poolSizeFor(JOB_QUEUES));
     // Tenant queues do not count: the worker does not run them.
     expect(poolSizeFor(TEST_JOB_QUEUES)).toBe(1 + 1 + POOL_HEADROOM);

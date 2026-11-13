@@ -99,6 +99,41 @@ describe("what a shipped module may not reach", () => {
   });
 });
 
+// Which files "import something": a line that starts with import or export and reaches `from "..."` before the first
+// semicolon. The first version of this test ended at the bare word `from`, which also matches `Buffer.from(value)` in the
+// first statement after an `export` (auth step, stop 1b: packages/db/src/auth-input.ts has no import at all and was
+// reported as a file whose imports the scan could not read). A real import names its module as a string, so the pattern
+// now requires one. The four tests below are its controls.
+const IMPORTS_SOMETHING = /^\s*(?:import|export)\b[^;]*\bfrom\s*["']/m;
+
+describe("the detector of files that import something", () => {
+  it.each([
+    'import a from "b";',
+    'import {\n  a,\n  b,\n} from "./x.js";',
+    'export { x } from "./y.js";',
+    'export type { T } from "./t.js";',
+    "import type { A } from 'z';",
+  ])("matches a real import or re-export: %j", (text) => {
+    expect(IMPORTS_SOMETHING.test(text)).toBe(true);
+  });
+
+  it.each([
+    "export function f() {\n  return Buffer.from(v);\n}",
+    "export const a = Array.from(x);\n",
+    "// import a from here\nconst b = 1;",
+    "export class E extends Error {}\nconst from = 1;",
+  ])("does not match code that only contains the word from: %j", (text) => {
+    expect(IMPORTS_SOMETHING.test(text)).toBe(false);
+  });
+
+  it("the file that exposed the first version has no import, and the new pattern says so (the real file)", () => {
+    expect(IMPORTS_SOMETHING.test(real("packages/db/src/auth-input.ts"))).toBe(false);
+    expect(
+      /^\s*(?:import|export)\b[^;]*\bfrom\b/m.test(real("packages/db/src/auth-input.ts")),
+    ).toBe(true); // the old pattern's mistake
+  });
+});
+
 describe("the real tree", () => {
   it("is clean", () => {
     expect(scanAllDbSrcImports(repoRoot)).toEqual([]);
@@ -120,9 +155,7 @@ describe("the real tree", () => {
   });
 
   it("every file has its imports found: the scan reads something from each file that imports", () => {
-    const withImports = dbSrcFiles(repoRoot).filter((file) =>
-      /^\s*(?:import|export)\b[^;]*\bfrom\b/m.test(real(file)),
-    );
+    const withImports = dbSrcFiles(repoRoot).filter((file) => IMPORTS_SOMETHING.test(real(file)));
     expect(withImports.length).toBeGreaterThan(10);
     for (const file of withImports)
       expect(importSpecifiers(real(file)).length, file).toBeGreaterThan(0);

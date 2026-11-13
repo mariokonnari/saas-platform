@@ -1,13 +1,27 @@
 import {
+  accountExists,
   MailerError,
   messageIdFor,
+  passwordChanged,
+  passwordReset,
   testEmail,
+  verifyEmail,
   buildLink,
   type Mailer,
   type RenderedEmail,
 } from "@saas/core";
-import { PermanentJobError, type JobHandlers } from "@saas/db";
-import type { EmailTemplate } from "@saas/shared";
+import {
+  cleanupExpiredAuth,
+  PermanentJobError,
+  type JobHandlers,
+  type UnscopedScope,
+} from "@saas/db";
+import {
+  AUTH_CLEANUP_BATCH_SIZE,
+  RATE_LIMIT_CLEANUP_AFTER_SECONDS,
+  type EmailTemplate,
+} from "@saas/shared";
+import { issuePasswordResetToken, issueVerificationToken } from "./email-tokens.js";
 
 /** The part of a logger the handlers need. @saas/core's logger fits. */
 export interface HandlerLog {
@@ -43,14 +57,45 @@ export class MailRejectedError extends PermanentJobError {
   }
 }
 
-function render(
+/** Builds a link from the configured base; a secret travels only in `fragment` (ADR 0013 D1 rule 1). */
+type MakeLink = (path: string, fragment?: Readonly<Record<string, string>>) => string;
+
+/**
+ * Runs inside the handler's one transaction: `verify-email` and `password-reset` store the token's hash here, so nothing is sent for a token
+ * that was not saved. The template decides the purpose: each case calls the function of email-tokens.ts that fixes it.
+ */
+async function prepareMessage(
   template: EmailTemplate,
-  name: string,
-  link: (path: string) => string,
-): RenderedEmail {
+  user: { id: string; name: string },
+  scope: UnscopedScope,
+  link: MakeLink,
+): Promise<RenderedEmail> {
+  const { name } = user;
   switch (template) {
     case "test-email":
       return testEmail({ name, link });
+    case "verify-email": {
+      const token = await issueVerificationToken(scope, user.id);
+      return verifyEmail({ name, link: link("/verify", { token }) });
+    }
+    case "account-exists":
+      return accountExists({
+        name,
+        loginLink: link("/login"),
+        resetLink: link("/forgot-password"),
+      });
+    case "password-reset": {
+      const token = await issuePasswordResetToken(scope, user.id);
+      // `/reset#token=...`, the path of ADR 0013 D1 rule 1 (the owner's decision (3), note N226).
+      return passwordReset({ name, link: link("/reset", { token }) });
+    }
+    case "password-changed":
+      // No token and no link that changes anything (note N226).
+      return passwordChanged({
+        name,
+        loginLink: link("/login"),
+        resetLink: link("/forgot-password"),
+      });
   }
 }
 
@@ -60,9 +105,10 @@ function render(
  * `email.send` (sub-step 6, replacing the TEMPORARY handler of 5a). The payload holds a user id and a template NAME, never an
  * address (ADR 0005 rule 3): the address is read here, through the unscoped scope, and lives only in memory for the send.
  *
- *   1. Read the user. The scope's transaction CLOSES before the send, so a slow mail server never holds a database connection.
- *      A user that is gone is a `RecipientGoneError` (permanent, a distinct class): a dead-letter entry that support can find.
- *   2. Render the template and send, with a Message-ID made from the JOB id. A retry of the same job sends the same Message-ID.
+ *   1. Read the user and, for `verify-email`, store the hash of a new token that replaces any live one (ADR 0005: the retry of a job
+ *      invalidates the link of the earlier attempt). The scope's transaction CLOSES before the send, so a slow mail server never holds a
+ *      database connection. A user that is gone is a `RecipientGoneError` (permanent, a distinct class): a dead-letter entry that support can find.
+ *   2. Send what was rendered, with a Message-ID made from the JOB id. A retry of the same job sends the same Message-ID.
  *   3. A permanent `MailerError` becomes a `MailRejectedError` (a `PermanentJobError`: dead-letter queue, no retries). A transient
  *      one is rethrown and the policy retries it with backoff (5 retries).
  *
@@ -91,20 +137,31 @@ export function createHandlers({
         attempt,
       };
 
-      const user = await context.unscoped((scope) => scope.users.findById(payload.userId));
-      if (user === null) {
+      const link: MakeLink = (path, fragment) =>
+        buildLink(
+          baseUrl,
+          path,
+          {},
+          { production, ...(fragment === undefined ? {} : { fragment }) },
+        );
+      const prepared = await context.unscoped(async (scope) => {
+        const user = await scope.users.findById(payload.userId);
+        if (user === null) return null;
+        return {
+          to: user.email,
+          message: await prepareMessage(payload.template, user, scope, link),
+        };
+      });
+      if (prepared === null) {
         log.warn(ids, "email recipient no longer exists");
         throw new RecipientGoneError("the recipient no longer exists");
       }
 
-      const message = render(payload.template, user.name, (path) =>
-        buildLink(baseUrl, path, {}, { production }),
-      );
       signal.throwIfAborted();
       try {
         await mailer.send({
-          to: user.email,
-          ...message,
+          to: prepared.to,
+          ...prepared.message,
           messageId: messageIdFor(jobId, messageIdDomain),
         });
       } catch (error) {
@@ -122,6 +179,32 @@ export function createHandlers({
         throw error.kind === "permanent" ? new MailRejectedError(error) : error;
       }
       log.info(ids, "email sent");
+    },
+
+    // The auth cleanup (stop 6, note N229): bounded batches through the unscoped scope (`cleanupExpiredAuth` in packages/db says how it
+    // holds locks). The one line it writes holds the job's ids and COUNTS only: no row is read into this process, so there is no address,
+    // token or hash to leak. The job's signal (its expiry, or a graceful stop) ends the pass between two batches.
+    "auth.cleanup": async ({ jobId, attempt, correlationId, signal }, context) => {
+      const counts = await cleanupExpiredAuth(context.unscoped, {
+        batchSize: AUTH_CLEANUP_BATCH_SIZE,
+        rateLimitRetainSeconds: RATE_LIMIT_CLEANUP_AFTER_SECONDS,
+        signal,
+      });
+      // The field names avoid the logger's redaction words on purpose ("session" is a whole word, "token" a substring, note N206), so
+      // that a COUNT is not replaced by [REDACTED]: logins are rows of sessions, one-time codes rows of auth_tokens, counters rows of
+      // rate_limits. The redaction stays as it is; these are numbers.
+      log.info(
+        {
+          jobId,
+          correlationId,
+          attempt,
+          deletedLogins: counts.sessions,
+          deletedOneTimeCodes: counts.authTokens,
+          deletedCounters: counts.rateLimits,
+          batches: counts.batches,
+        },
+        "auth cleanup finished",
+      );
     },
   };
 }

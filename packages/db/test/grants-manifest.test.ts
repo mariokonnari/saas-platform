@@ -110,29 +110,64 @@ describe("the manifest says what we intend (checked on the file, not on the data
     }
   });
 
-  it("the four tables: exactly the grants of migration 0002, and no UPDATE on a whole table anywhere in public", () => {
+  it("the eight tables: exactly the grants of migrations 0002 and 0004, and no UPDATE on a whole table in public except rate_limits", () => {
     expect(lineFor("table public.users")).toContain(`grants: ${ROLE_NAMES.runtime}=INSERT,SELECT`);
+    expect(lineFor("table public.user_credentials")).toContain(
+      `grants: ${ROLE_NAMES.runtime}=INSERT,SELECT`,
+    );
+    expect(lineFor("table public.sessions")).toContain(
+      `grants: ${ROLE_NAMES.runtime}=DELETE,INSERT,SELECT`,
+    );
+    expect(lineFor("table public.auth_tokens")).toContain(
+      `grants: ${ROLE_NAMES.runtime}=DELETE,INSERT,SELECT`,
+    );
+    expect(lineFor("table public.rate_limits")).toContain(
+      `grants: ${ROLE_NAMES.runtime}=DELETE,INSERT,SELECT,UPDATE`,
+    );
     expect(lineFor("table public.organizations")).toContain(`grants: ${ROLE_NAMES.runtime}=SELECT`);
     expect(lineFor("table public.memberships")).toContain(`grants: ${ROLE_NAMES.runtime}=SELECT`);
     expect(lineFor("table public.projects")).toContain(
       `grants: ${ROLE_NAMES.runtime}=DELETE,INSERT,SELECT`,
     );
-    for (const line of lines().filter((l) => l.startsWith("table public."))) {
+    // rate_limits is the one table whose every column changes through its single upsert (migration 0004 says why).
+    for (const line of lines().filter(
+      (l) => l.startsWith("table public.") && !l.startsWith("table public.rate_limits "),
+    )) {
       expect(line, line).not.toMatch(/UPDATE|TRUNCATE|TRIGGER|REFERENCES/);
+    }
+    for (const line of lines().filter((l) => l.startsWith("table public."))) {
+      expect(line, line).not.toMatch(/TRUNCATE|TRIGGER|REFERENCES/);
     }
   });
 
-  it("the immutable-column guard: UPDATE on projects only on name and updated_at, and no other column carries a privilege", () => {
+  it("the immutable-column guard: UPDATE only on the listed columns, and no other column carries a privilege", () => {
     const columns = lines().filter((l) => l.startsWith("column "));
     expect(columns.map((l) => l.split(" owner=")[0])).toEqual([
+      "column public.auth_tokens.consumed_at",
       "column public.projects.name",
       "column public.projects.updated_at",
+      "column public.sessions.idle_expires_at",
+      "column public.sessions.last_seen_at",
+      "column public.user_credentials.password_changed_at",
+      "column public.user_credentials.password_hash",
+      "column public.users.email_verified_at",
     ]);
     for (const line of columns)
       expect(line, line).toContain(`grants: ${ROLE_NAMES.runtime}=UPDATE`);
     // The columns that must never change for the runtime role are absent from the list.
-    for (const immutable of ["id", "organization_id", "created_by_user_id", "created_at"]) {
-      expect(manifestText(), immutable).not.toContain(`column public.projects.${immutable} `);
+    const never: Record<string, string[]> = {
+      projects: ["id", "organization_id", "created_by_user_id", "created_at"],
+      users: ["id", "email", "name", "created_at", "updated_at"],
+      sessions: ["id_hash", "user_id", "csrf_token", "created_at", "absolute_expires_at"],
+      auth_tokens: ["token_hash", "user_id", "purpose", "expires_at", "created_at"],
+      user_credentials: ["user_id"],
+    };
+    for (const [table, immutableColumns] of Object.entries(never)) {
+      for (const immutable of immutableColumns) {
+        expect(manifestText(), `${table}.${immutable}`).not.toContain(
+          `column public.${table}.${immutable} `,
+        );
+      }
     }
   });
 
@@ -425,3 +460,85 @@ describe(
     });
   },
 );
+
+// Auth step, stop 1a (ADR 0013): the same comparison on the NEW tables, in both directions, so the access of the auth
+// tables is reviewed by the manifest test like the first four. Each test edits the database or a copy of the manifest.
+describe("the auth tables are in the manifest comparison, in both directions", SLOW, () => {
+  const lineOf = (key: string): string => {
+    const line = lineFor(key);
+    if (line === undefined) throw new Error(`no manifest line for ${key}`);
+    return line;
+  };
+
+  it("a column privilege widened on sessions (UPDATE on user_id) is in the database and not in the manifest", async () => {
+    const clone = await clones.create();
+    await asMigration(clone, (c) =>
+      c.query(`GRANT UPDATE ("user_id") ON public.sessions TO ${ROLE_NAMES.runtime}`),
+    );
+    const diff = compareGrants(manifestText(), await snapshotOf(clone));
+    expect(diff.notInManifest).toEqual([
+      `column public.sessions.user_id owner=${ROLE_NAMES.migration} grants: ${ROLE_NAMES.runtime}=UPDATE`,
+    ]);
+    expect(diff.notInDatabase).toEqual([]);
+    expect(diff.differs).toEqual([]);
+  });
+
+  it("a table widened: DELETE on user_credentials shows as a difference", async () => {
+    const clone = await clones.create();
+    await asMigration(clone, (c) =>
+      c.query(`GRANT DELETE ON public.user_credentials TO ${ROLE_NAMES.runtime}`),
+    );
+    const diff = compareGrants(manifestText(), await snapshotOf(clone));
+    expect(diff.differs).toEqual([
+      {
+        manifest: lineOf("table public.user_credentials"),
+        database: `table public.user_credentials owner=${ROLE_NAMES.migration} grants: ${ROLE_NAMES.runtime}=DELETE,INSERT,SELECT`,
+      },
+    ]);
+    expect(diff.notInManifest).toEqual([]);
+    expect(diff.notInDatabase).toEqual([]);
+  });
+
+  it("a column privilege taken away (UPDATE on auth_tokens.consumed_at) is in the manifest and not in the database", async () => {
+    const clone = await clones.create();
+    await asMigration(clone, (c) =>
+      c.query(`REVOKE UPDATE ("consumed_at") ON public.auth_tokens FROM ${ROLE_NAMES.runtime}`),
+    );
+    const diff = compareGrants(manifestText(), await snapshotOf(clone));
+    expect(diff.notInDatabase).toEqual([lineOf("column public.auth_tokens.consumed_at")]);
+    expect(diff.notInManifest).toEqual([]);
+    expect(diff.differs).toEqual([]);
+  });
+
+  it("an auth table's line removed from a copy of the manifest is in the database and not in the manifest", async () => {
+    const copy = manifestText()
+      .split("\n")
+      .filter((line) => !line.startsWith("table public.rate_limits owner="))
+      .join("\n");
+    const diff = compareGrants(copy, await snapshotOf(await clones.create()));
+    expect(diff.notInManifest).toEqual([lineOf("table public.rate_limits")]);
+    expect(diff.notInDatabase).toEqual([]);
+  });
+
+  it("the erasure role holds nothing on the auth tables, and PUBLIC holds nothing on them (checked in the database, not in the file)", async () => {
+    const clone = await clones.create();
+    const admin = await clone.connect("admin");
+    try {
+      for (const table of ["user_credentials", "sessions", "auth_tokens", "rate_limits", "users"]) {
+        const { rows } = await admin.query(
+          `SELECT has_table_privilege($1, 'public.${table}', 'SELECT') AS erasure_select,
+                  has_any_column_privilege($1, 'public.${table}', 'SELECT,INSERT,UPDATE,REFERENCES') AS erasure_any,
+                  has_table_privilege('public', 'public.${table}', 'SELECT') AS public_select`,
+          [ROLE_NAMES.erasure],
+        );
+        expect(rows[0], table).toEqual({
+          erasure_select: false,
+          erasure_any: false,
+          public_select: false,
+        });
+      }
+    } finally {
+      await admin.end();
+    }
+  });
+});

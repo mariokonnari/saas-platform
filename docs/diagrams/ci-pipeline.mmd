@@ -1,5 +1,5 @@
 flowchart LR
-    %% The pipeline of .github/workflows/ci.yml (b5, and sub-step D of the runnable spike: PostgreSQL for the tests; sub-step 5c of the jobs step: PostgreSQL and the prepared database for the signals job). Dashed = not built yet or not configured yet.
+    %% The pipeline of .github/workflows/ci.yml (b5, and sub-step D of the runnable spike: PostgreSQL for the tests; sub-step 5c of the jobs step: PostgreSQL and the prepared database for the signals job; auth stop 8b: the e2e job, notes N248 to N250). Dashed = not configured, or only on a failed job.
     trigger(["push to main, or a pull request<br/>read-only contents, no secrets<br/>a newer run cancels the older one"])
 
     subgraph check["job: check (ubuntu-24.04, 15 min)"]
@@ -17,20 +17,26 @@ flowchart LR
         spg["the same postgres service as check"] --> s1["pnpm install --frozen-lockfile"] --> s1b["pnpm exec tsc -b"] --> s1c["ops bootstrap<br/>the roles; all four URLs, this step only"] --> s1d["ops migrate<br/>migrations, pg-boss schema, job queues<br/>the migration URL, this step only"] --> s2["pnpm signals (the runtime URL only)<br/>real SIGTERM and SIGINT to the compiled api and worker:<br/>exit 0 after the worker started on the database<br/>worker with no database: exit 69; bad config: exit 78"]
     end
 
+    subgraph e2e["job: e2e (Linux, 25 min, no skip)"]
+        direction TB
+        epg["the same postgres service as check<br/>and Mailpit at the tag of compose.yaml<br/>(SMTP 1025, HTTP 8025, health-checked)"] --> e1["pnpm install --frozen-lockfile"] --> e1b["read the one playwright-core version<br/>of pnpm-lock.yaml"] --> e1c["actions/cache: ~/.cache/ms-playwright<br/>key = that exact version, no restore-keys<br/>saved only after a green job that missed"] --> e1d["playwright install --with-deps chromium<br/>system libraries from apt every run<br/>no download on a cache hit"] --> e2["pnpm build (no credential)<br/>tsc -b, then vite build"] --> e3["the browser suite (the four URLs, this step only)<br/>its own database, the compiled API and worker,<br/>vite preview of the build, /design on a dev server"]
+        e3 -.->|"only if the job failed"| e4["upload reports/e2e<br/>traces, screenshots, logs, results.json<br/>kept 7 days"]
+    end
+
     trigger --> check
     trigger --> guard
     trigger --> signals
+    trigger --> e2e
 
     gate{"all jobs green?"}
     check --> gate
     guard --> gate
     signals --> gate
+    e2e --> gate
     gate -->|"yes"| ok["checks pass"]
     gate -->|"no"| stop["checks fail"]
 
     required["required status checks<br/>NOT configured: repository settings<br/>are the owner's, nothing here changes them"]:::todo
     ok -.-> required
-    e2e["e2e job (Playwright)<br/>not implemented, and no placeholder job:<br/>a skipped job looks like a pass"]:::todo
-    e2e -.-> gate
 
     classDef todo stroke-dasharray: 5 5

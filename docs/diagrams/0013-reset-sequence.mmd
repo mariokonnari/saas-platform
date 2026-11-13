@@ -1,19 +1,36 @@
 sequenceDiagram
-    %% ADR 0013: forgot password, reset, and the revocation that follows. Designed 2026-11-06.
+    %% ADR 0013: forgot password, reset, and the revocation that follows, AS BUILT in stop 5b (2026-11-10; notes N226 and N227).
     %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
     autonumber
     actor B as Browser (SPA)
     participant API
     participant DB as PostgreSQL
     participant W as Worker
-    participant M as Mailpit
+    participant M as Mail transport
 
-    B->>API: POST /auth/forgot-password {email} (rate limit per IP and per email hash)
-    API->>DB: find user, enqueue email.send {userId, password-reset} only if a verified account exists (an unverified one gets verify-email)
-    API-->>B: 202 for every case, unknown addresses included
-    W->>DB: delete the live reset token, store SHA-256 of a new one (1 h)
-    W->>M: email with /reset with the token in the fragment
-    B->>API: POST /auth/reset-password {token, password}
-    API->>DB: one transaction: consume token, store the new hash, delete ALL of the user's sessions
-    API-->>B: 200 (no auto-login), every old cookie is dead on its next request
-    Note over B,API: The same token POSTed again, or after 1 h, gets the one 400 invalid_or_expired_token
+    B->>API: POST /auth/forgot-password {email} (CSRF layer 1, then the limits: 10 per address and 3 per email an hour)
+    API->>DB: one transaction: find the user by the address, and enqueue email.send {userId, template} only if one exists
+    Note over API,DB: verified: password-reset. Unverified: verify-email (it has no password to reset). Unknown: no job, the one stated difference (one enqueue fewer)
+    API-->>B: 202 check_email, byte for byte the same for all three
+    W->>DB: one transaction (email-tokens.ts, purpose fixed): lock the users row, replace the live reset token with the SHA-256 of a new one (1 h)
+    W->>M: email with /reset and the token in the URL fragment, sent after the transaction has closed
+    B->>B: the user clicks the link, the SPA reads the fragment, then scrubs the URL (replaceState)
+    B->>API: POST /auth/reset-password {token, password} (CSRF layer 1, then 30 per address per 15 min)
+    alt the password fails a rule that needs no account
+        API-->>B: 400 with its code, nothing consumed, no hash
+    else the token is malformed or missing
+        API-->>B: 400 invalid_or_expired_token, with no database read
+    else
+        API->>API: hash the new password outside any transaction (a full gate is a 503 and consumes nothing)
+        API->>DB: one transaction in the lock order: read the token's user, lock the users row, consume the token (UPDATE ... WHERE live)
+        alt no token was consumed (unknown, expired, reused, a verification token)
+            API-->>B: the one 400 invalid_or_expired_token
+        else the password equals the address or its local part
+            DB-->>API: rollback, so the token stays usable
+            API-->>B: 400 password_rejected
+        else
+            API->>DB: store the new hash, delete EVERY session of the user, enqueue email.send {userId, password-changed}, commit
+            API-->>B: 200 password_reset, no cookie: no auto-login, and every old cookie gets the 401 on its next request
+            W->>M: "Your password was changed": a login link and a reset link, no token
+        end
+    end

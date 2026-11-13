@@ -6,11 +6,21 @@
 // tools/src/db-surface/allowed-exports.json is exact.
 export { createDatabase, withOrganization, withUnscoped } from "./database.js";
 export { verifyMembership } from "./context.js";
+export { cleanupExpiredAuth } from "./auth-cleanup.js";
+export type { AuthCleanupCounts } from "./auth-cleanup.js";
 export type { VerifiedContext } from "./context.js";
 export type { Database } from "./handle.js";
 export type { EnqueueResult, JobEnqueueOptions } from "./jobs/layer.js";
 export type { OrganizationScope, UnscopedScope } from "./repositories/scope.js";
-export type { Membership, Organization, Project, ProjectName, Role, User } from "./models.js";
+export type {
+  Membership,
+  Organization,
+  Project,
+  ProjectName,
+  Role,
+  SessionIdentity,
+  User,
+} from "./models.js";
 export { createJobWorker, jobWorkerPoolSize, PermanentJobError } from "./jobs/worker.js";
 export type {
   JobContext,

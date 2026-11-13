@@ -302,7 +302,7 @@ describe("the registry marks the group's routes organization-scoped and the othe
       extraRoutes: (root) => {
         root.get(
           "/organizations/:organizationId/leaky",
-          { config: { policy: { kind: "organization", permission: "project:read" } } },
+          { config: { spikePolicy: { kind: "organization", permission: "project:read" } } },
           async () => {
             ran.push("leaky handler ran");
             return { leaked: true };
@@ -328,7 +328,7 @@ describe("the registry marks the group's routes organization-scoped and the othe
       extraRoutes: (root) => {
         root.get(
           "/organizations/:organizationId/open",
-          { config: { policy: { kind: "public" } } },
+          { config: { spikePolicy: { kind: "public" } } },
           async () => "x",
         );
       },
@@ -344,7 +344,7 @@ describe("the registry marks the group's routes organization-scoped and the othe
       extraRoutes: (root) => {
         root.get(
           "/elsewhere",
-          { config: { policy: { kind: "organization", permission: "project:read" } } },
+          { config: { spikePolicy: { kind: "organization", permission: "project:read" } } },
           async () => "x",
         );
       },
@@ -360,7 +360,7 @@ describe("the registry marks the group's routes organization-scoped and the othe
     // The group refuses it through its own scoped onRoute hook, shown on a group built directly.
     const direct = closer.track(Fastify());
     registerOrganizationRoutes(direct, { memberships: createMembershipStub([]).store }, (group) => {
-      group.get("/x", { config: { policy: { kind: "public" } } }, async () => "x");
+      group.get("/x", { config: { spikePolicy: { kind: "public" } } }, async () => "x");
     });
     await expect(direct.ready()).rejects.toThrow(
       "is in the organization group but has no organization policy",

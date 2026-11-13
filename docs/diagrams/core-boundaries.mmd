@@ -11,8 +11,8 @@ flowchart LR
     dbp["packages/db"] -.->|"boundary:core-users"| core
     tools["tools"] -.->|"boundary:core-users"| core
     core -.->|"boundary:core-isolation: any @saas/db, @saas/api, worker, ops, web, by name, by path or through node_modules"| dbp
-    core -->|"may import (not needed yet)"| shared
-    core -->|"its one dependency"| pino["pino 10.4.0"]
+    core -->|"its one workspace dependency: the password length bounds (note N212)"| shared
+    core -->|"a registry dependency"| pino["pino 10.4.0"]
     scan["tools/test/core-rules.test.ts<br/>reads the files and the manifest itself:<br/>no db or app import, no dependency on them,<br/>no console.log in api, worker and core"]
     scan -.-> core
     consolerule["server:no-console<br/>api, worker, core"]

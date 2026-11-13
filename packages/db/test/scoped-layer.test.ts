@@ -20,6 +20,19 @@ import { openDatabase, twoOrganizations } from "./support/seed.js";
 const SLOW = { timeout: 120_000 };
 const UNIQUE_VIOLATION = "23505";
 
+// Auth step, stop 1b (ADR 0013): the unscoped scope's keys against the classification's global tables, through ONE explicit
+// mapping (camelCase words for the snake_case names, and no `user_` prefix where the scope is already about users). The
+// temporary exemption list of stop 1a (WITHOUT_A_REPOSITORY_UNTIL_STOP_1B, which failed by itself the moment a listed table
+// gained a repository) is EMPTY now and deleted with its guard: every global table has a repository, and a global table
+// without a line here, or a repository without a global table, fails the test below.
+const SCOPE_KEY_OF_GLOBAL_TABLE: Readonly<Record<string, string>> = {
+  auth_tokens: "authTokens",
+  rate_limits: "rateLimits",
+  sessions: "sessions",
+  user_credentials: "credentials",
+  users: "users",
+};
+
 const template = inject("saasTemplate");
 const clones = trackClones(template);
 let clone: CloneDatabase;
@@ -306,8 +319,15 @@ describe("the shape of the scopes", SLOW, () => {
       .sort();
     // `jobs` is not a table: it reaches the queue (and no tenant row), so the table repositories are what is compared.
     const repositories = keys.filter((key) => key !== "jobs");
-    expect(repositories).toEqual(globalTables);
-    expect(keys).toEqual(["jobs", "users"]);
+    // Every global table has its key, and the scope holds exactly those keys: no table without a repository, no repository
+    // without a global table (a tenant table can never get one here).
+    expect(
+      Object.keys(SCOPE_KEY_OF_GLOBAL_TABLE).sort(),
+      "the mapping names exactly the global tables",
+    ).toEqual(globalTables);
+    const expected = globalTables.map((name) => SCOPE_KEY_OF_GLOBAL_TABLE[name]!).sort();
+    expect(repositories).toEqual(expected);
+    expect(keys).toEqual(["authTokens", "credentials", "jobs", "rateLimits", "sessions", "users"]);
   });
 
   it("the unscoped scope has no projects: a type error, and a missing property at run time (@ts-expect-error)", async () => {

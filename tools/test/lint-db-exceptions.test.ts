@@ -53,13 +53,17 @@ beforeAll(async () => {
 }, 60_000);
 
 describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
-  it("has the seven registered modules", () => {
+  it("has the eleven registered modules", () => {
     expect(exceptions.map((e) => e.file).sort()).toEqual([
       "packages/db/src/database.ts",
       "packages/db/src/email.ts",
       "packages/db/src/jobs/enqueue.ts",
       "packages/db/src/jobs/install.ts",
       "packages/db/src/migrate.ts",
+      "packages/db/src/repositories/auth-tokens.ts",
+      "packages/db/src/repositories/credentials.ts",
+      "packages/db/src/repositories/rate-limits.ts",
+      "packages/db/src/repositories/sessions.ts",
       "packages/db/src/roles/bootstrap.ts",
       "packages/db/src/schema/tables.ts",
     ]);
@@ -86,9 +90,12 @@ describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
     }
   });
 
-  it.each([13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23])("the register has a row #%i", (row) => {
-    expect(register.has(row), `row ${row}`).toBe(true);
-  });
+  it.each([13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28])(
+    "the register has a row #%i",
+    (row) => {
+      expect(register.has(row), `row ${row}`).toBe(true);
+    },
+  );
 
   it("links every exception to a register row that names its file", () => {
     for (const { file, register: row } of exceptions) {
@@ -158,6 +165,10 @@ describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
     "packages/db/src/jobs/enqueue.ts",
     "packages/db/src/roles/bootstrap.ts",
     "packages/db/src/schema/tables.ts",
+    "packages/db/src/repositories/sessions.ts",
+    "packages/db/src/repositories/auth-tokens.ts",
+    "packages/db/src/repositories/rate-limits.ts",
+    "packages/db/src/repositories/credentials.ts",
   ])(
     "%s trips exactly the rules its exception lifts",
     async (file) => {

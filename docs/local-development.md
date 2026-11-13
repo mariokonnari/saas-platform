@@ -104,7 +104,7 @@ pnpm dev
 - the API and the worker, each as `node --watch` on its compiled output, reading `.env` if it exists (`--env-file-if-exists=../../.env`);
 - the Vite dev server for the web app.
 
-Open **http://127.0.0.1:5180**. The page says `API status: ok` when the API answers. The same check from a terminal, through the dev server and not directly:
+Open **http://127.0.0.1:5180**. Since auth stop 7a this is the app: a signed-out browser lands on the login page (the walk-through is "Walk the auth journey in a browser" below). The health check from a terminal, through the dev server and not directly:
 
 ```powershell
 curl http://127.0.0.1:5180/api/health      # {"status":"ok"}
@@ -114,26 +114,33 @@ The browser only ever talks to one origin (ADR 0003). Vite forwards `/api/...` t
 
 ```mermaid
 sequenceDiagram
+    %% The development request path, current since auth stop 7a (updated 2026-11-12): the placeholder page and its "API status" line are gone,
+    %% the browser loads the app, and the health check is reached from a terminal through the same proxy. Embedded in docs/local-development.md.
     autonumber
-    participant B as Browser
+    participant B as Browser, or curl in a terminal
     participant V as Vite dev server<br/>127.0.0.1:5180
     participant A as API<br/>127.0.0.1:3100
-    participant S as @saas/shared<br/>healthResponseSchema
+    participant S as @saas/shared<br/>schemas
 
-    B->>V: GET / (the placeholder page, one origin)
-    B->>V: GET /api/health (relative URL, same origin, so cookies stay same-site)
+    B->>V: GET /login, /account, ... (the app, one origin, Referrer-Policy no-referrer)
+    V-->>B: index.html and the app's scripts
+    B->>V: GET /api/auth/me and every other call (relative URL, same origin, so the cookie stays first-party)
     V->>V: proxy rule for /api: remove the prefix, changeOrigin off
-    V->>A: GET /health (Host 127.0.0.1:5180 is kept)
+    V->>A: GET /auth/me (Host and Origin 127.0.0.1:5180 are kept, so the CSRF origin check sees the page's origin)
     A->>A: log the request without its query string
-    A->>S: build the body with the schema
-    A-->>V: 200 {"status":"ok"}, cache-control no-store
-    V-->>B: 200 {"status":"ok"}
-    B->>S: fetchHealth parses the body with the same schema
-    B->>B: the page shows "API status: ok"
+    A->>S: build the body with the shared schema
+    A-->>V: the answer, cache-control no-store under /auth
+    V-->>B: the same answer
+    B->>S: the API client parses a 2xx body with the same schema
 
-    alt the API is down or answers non-2xx
+    B->>V: curl http://127.0.0.1:5180/api/health (from a terminal)
+    V->>A: GET /health
+    A-->>V: 200 {"status":"ok"}
+    V-->>B: 200 {"status":"ok"}
+
+    alt the API is down
         V-->>B: an error status
-        B->>B: fetchHealth rejects, the page shows "API status: unreachable"
+        B->>B: the app shows the fixed sentence of the one error mapping (for /auth/me, the page "Cannot check your session" with Try again)
     end
 
     Note over V,A: Production must do the same: a reverse proxy removes /api, because the API has no /api prefix (ADR 0011 paths start at /organizations/...).
@@ -277,6 +284,211 @@ To see the rows: `docker compose exec postgres psql -U saas_dev -d saas_dev -c "
 
 **Where to look:** terminal 1 (the worker's JSON lines), `docker compose ps`, `docker compose logs mailpit`, `docker compose logs postgres`, and the `pgboss.job` rows (command above).
 
+## Walk the auth journey in a browser (auth stops 7a and 7b)
+
+The screens of stop 7a are sign-up, check your email, verify (choose a password), login, the account page and logout; stop 7b added forgot password, reset, resend on the check-your-email page, change password and log out everywhere on the account page. This is the **hand check** of stop 7: the tests run in jsdom, which has no real cookie jar, no layout and no address bar a person sees, so only a real browser shows the parts below. Chromium (Chrome or Edge) is the target (ADR 0013 note N190: Safari refuses a `Secure` cookie on plain http).
+
+**Seen in a browser, and now a test: the browser keeps the `Secure` cookie on `http://127.0.0.1`.** The API always sets `__Host-sid` with `Secure` (`apps/api/src/auth/session.ts`), and this page is plain http. The owner's hand check of 2026-11-12 (all 19 steps below) saw the cookie after login with `HttpOnly`, `Secure` and `SameSite=Lax` (brief, note N243); since stop 8a the browser suite reads it from Chromium on every run, with `Path=/` and no `Domain` ("Run the browser tests" below). The hand check stays useful for another browser, which the suite does not run yet. If a later browser or version refuses it, step 6 says what to look at and the table at the end says what to do.
+
+**Start everything (Windows PowerShell, from the repository root).** Your `.env` must be a copy of `.env.example` (it has `APP_BASE_URL=http://127.0.0.1:5180`, the development `RATE_LIMIT_KEY_SECRET` and the Mailpit settings).
+
+```powershell
+docker compose up -d --wait            # PostgreSQL and Mailpit; wait until both are healthy
+pnpm build                             # once: ops migrate runs the compiled code
+pnpm --filter "@saas/ops" migrate      # once: the tables and the job queues (safe to repeat)
+pnpm dev                               # the API, the worker and the web app together, with one tsc watcher
+```
+
+`pnpm dev` prints lines prefixed `apps/api dev:`, `apps/worker dev:` and `apps/web dev:`. Wait for the web line with `http://127.0.0.1:5180/` and for the API's "server listening". Keep that terminal open; Ctrl+C stops all three.
+
+Open **exactly** `http://127.0.0.1:5180`, not `localhost`: the CSRF check compares the page's origin with `APP_BASE_URL`, and `localhost` is another origin (every form would then say "The request was refused"). Open the developer tools (F12) before you start, on the **Network** tab with "Preserve log" ticked.
+
+| # | Do | You should see |
+|---|---|---|
+| 1 | Go to `http://127.0.0.1:5180/sign-up`. | "Create your account", with Name and Email. Press **Create account** with both empty: each field turns red with a message ("Enter your name.", "Enter your email address."), focus jumps to Name, and **no request** appears in the Network tab. |
+| 2 | Fill in a name and an address you have not used (for example `try-1@example.test`), then **Create account**. | One `POST /api/auth/sign-up` answering `202`, then "Check your email" ("The link works for 24 hours."). The address is not in the URL. An address that already has an account shows exactly the same page: the API cannot be asked which addresses exist. |
+| 3 | Open Mailpit at `http://127.0.0.1:8025` and open "Confirm your email address". | A link like `http://127.0.0.1:5180/verify#token=...`. If no email arrives within a few seconds, look at the `apps/worker dev:` lines. |
+| 4 | Click the link (it opens a new tab), and **look at the address bar at once**. | The address bar shows `http://127.0.0.1:5180/verify` with **no `#token=` part**: the page removed it before it drew anything. The page says "Choose your password", with the hint "Use 12 to 128 characters". In the Network tab, the request for `/verify` has no token anywhere (a fragment is never sent). Check the history too: press and hold the Back button (or open `chrome://history`): no entry shows the token. |
+| 5 | Type a short password (under 12 characters) and press **Set password**; then a long, unusual one. | The short one: a red message under the field ("Use at least 12 characters."), focus on the field, **no request**. The good one: one `POST /api/auth/verify` answering `200`, then the login page with "Your email address is confirmed. Log in with your new password." A common password such as `password12345` gets a `400` and "This password is too common", and the link still works for another try. |
+| 6 | Log in with the address and the password. | One `POST /api/auth/login` answering `200`, then "Your account" with your name and email. **Check the cookie** (Application tab, Storage, Cookies, `http://127.0.0.1:5180`): one cookie `__Host-sid`, with **HttpOnly** ticked, **Secure** ticked, **SameSite** `Lax`, **Path** `/`, no Domain (the column is the host itself), and an expiry about 30 days ahead. In the Network tab, the login response's `Set-Cookie` shows the same attributes. |
+| 7 | Still on the Application tab: look at Local storage and Session storage for `http://127.0.0.1:5180`. | Both empty. The CSRF token lives in the page's memory only. |
+| 8 | Reload the account page. | It shows "Your account" again: the page asked `GET /api/auth/me` (look for it in the Network tab: `200`, and the request carries the cookie). |
+| 9 | Press **Log out**. | One `POST /api/auth/logout` answering `204`; its request headers include `x-csrf-token` (the value is the `csrfToken` of the `/auth/me` or login response). Then the login page with "You are logged out.", and the `__Host-sid` cookie is gone from the Application tab. |
+| 10 | Go to `http://127.0.0.1:5180/account` by hand. | You land on the login page (the gate). Going to `http://127.0.0.1:5180/login?returnTo=https://example.com` and logging in lands on **your account page**, not on example.com. |
+| 11 | On the login page, press **Forgot your password?**. Press **Send reset link** with the field empty. | "Reset your password", with one Email field and a "Back to log in" link. The empty field: "Enter your email address." under it, focus on the field, **no request**. |
+| 12 | Enter the address of step 2 and press **Send reset link**. Then do the same with an address that has no account (for example `nobody-1@example.test`). | Each time one `POST /api/auth/forgot-password` answering `202`, and the **same** green "Check your email" message word for word ("If an account uses this address, we sent it an email ... the link works for 1 hour ..."), with focus moved to it. The page cannot tell the two addresses apart, because the API answers the same. Mailpit has one "Reset your password" email for the first address and nothing for the second. |
+| 13 | Open the reset email in Mailpit and click its link; **look at the address bar at once**. | `http://127.0.0.1:5180/reset` with **no `#token=` part**, and "Choose a new password" with the hint "Use 12 to 128 characters". The history (press and hold Back, or `chrome://history`) has no entry with the token. In the Network tab the request for `/reset` carries no token. |
+| 14 | Type a short password and press **Set new password**; then a long, unusual one. Then click the same email link again and set another password. | Short: the red message under the field, focus on it, **no request**. Good: one `POST /api/auth/reset-password` answering `200`, then the login page: "Your password is changed, and every device that was logged in to your account is logged out. Log in with your new password." No `__Host-sid` cookie was set (no automatic login). The link used a second time: one red alert, "This link is not valid or has expired. Ask for a new reset email. A reset link works for 1 hour.", with an **Ask for a new link** link to the forgot page. Mailpit also has "Your password was changed" (no token in it). |
+| 15 | Go to `http://127.0.0.1:5180/check-email`. Under "Nothing arrived?", enter the address of step 2 and press **Send the link again**. Press it again a few times. | First: one `POST /api/auth/resend-verification` answering `202`, and a green message, the same for any address (try an unknown one too); focus moves to it. The address is confirmed already, so Mailpit gets "You already have an account" (a login link, no token). Within a few presses (the limit is 3 per email address an hour, whatever the answer) the answer is `429` with a `Retry-After` header, and the page says "Too many attempts. Try again in N minutes." in red, with focus on it. |
+| 16 | Log in with the new password of step 14 (step 6). Open a **private window** (Ctrl+Shift+N; or a second browser profile) at `http://127.0.0.1:5180/login` and log in there too. Back in the first window, under "Password", type a **wrong** current password and a good new one, and press **Change password**. | One `POST /api/auth/change-password` answering `400`. Under Current password: "This is not your current password. Check it and try again.", focus on that field. You are **still on "Your account"**, logged in: reload, and the page is still there. |
+| 17 | Now the right current password and a new one, **Change password**. Then reload the private window. | `200`, and a green "Password changed" message: every other device is logged out, this one stays logged in, an email was sent. In the Application tab the `__Host-sid` cookie has a **new value**. The response body holds a new `csrfToken`. The private window, reloaded, shows the **login page**: its session was ended. Mailpit: "Your password was changed". |
+| 18 | Log in again in the private window. In the first window press the red **Log out everywhere**; first press **Cancel** (or Escape); then press it again and confirm with the red **Log out everywhere** inside the dialog. Then reload the private window. | A dialog "Log out on every device?" opens with **focus on Cancel** (a ring on it; Enter here closes the dialog). Cancel and Escape close it and send **nothing**. The confirm: one `POST /api/auth/logout-all` answering `204`, whose `x-csrf-token` request header equals the `csrfToken` of the step 17 response (the client replaced the old one), then the login page with "You are logged out on every device, this one included." and no `__Host-sid` cookie. The private window, reloaded: the login page. |
+| 19 | Narrow the window to about **390 px** (the device toolbar, Ctrl+Shift+M, "Dimensions: Responsive", width 390), and walk steps 1, 5, 6, 11, 12, 14, 15 and 16 again, and open the dialog of step 18 (ADR 0013 D6). On the account page, use an address that is long (sign up with something like `a-very-long-address-for-the-wrap-check-1@example.test`). | Nothing scrolls sideways on any page, every label, message and alert wraps inside the page, the long address on the account page breaks inside its line instead of pushing the page wider, the dialog fits the width, and the focus ring is visible on each field, link and button when you move with Tab. |
+
+**What to look at in the developer tools, in one place.** The cookie's attributes (step 6: `HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`, no `Domain`, the `__Host-` prefix); no `#token=` in the address bar or in any history entry after steps 4 and 13; a new cookie value and a new `csrfToken` after step 17, and that new token on the request of step 18; no token, no password and no CSRF token in Local or Session storage (step 7); the `x-csrf-token` header on the logout request (step 9); and every response of `/api/auth/...` has `Cache-Control: no-store` (the API's own header). The page itself sends `Referrer-Policy: no-referrer` (the response headers of the document request, and a `<meta name="referrer">` in the page source).
+
+**If login sets no cookie** (step 6 shows no `__Host-sid`, and step 8 lands on the login page):
+
+| What you see | What it means, and what to do |
+|---|---|
+| In the Network tab, the login response has a `Set-Cookie` with a yellow warning ("This attempt to set a cookie was blocked because it had the Secure attribute but was not received over a secure connection", or a `__Host-` prefix warning) | The hypothesis above is false for this browser. **Do not change the cookie code to make it work.** Tell the owner: the options are a decision (ADR 0013 "Further rules": a dev-only cookie name, which on its own is not enough because the API always sets `Secure`; or serving the dev server over https with a local certificate), and the finding is recorded as a note. Stop 8 then tests whichever is chosen. |
+| The login response has no `Set-Cookie` at all | The login did not succeed (look at its status), or the proxy dropped the header: copy the response headers into the note. |
+| The cookie is there but `GET /api/auth/me` answers `401` | The request did not carry it: check the request's Cookie header, and that the page is on `127.0.0.1:5180` and not on `localhost`. |
+| A form says "The request was refused" | A `403 csrf_rejected`: the page is not on the origin of `APP_BASE_URL`. |
+
+Write down what you saw at steps 4, 6, 13, 17, 18 and 19 (the cookie's attributes as the tab shows them, whether the address bar ever showed a token, whether the private window was signed out, and the 390 px check): that is the evidence the brief's open hypothesis and the close of stop 7 are waiting for.
+
+## Run the browser tests (auth stop 8a)
+
+The real-browser suite (Playwright with Chromium, `apps/web/e2e`) walks the whole auth journey of the table above by itself, runs axe with colour contrast on every auth screen at 390 and 760 px, checks for a horizontal scroll and for a visible focus ring, and checks that focus moves to the new page's heading after a page change. It drives the **real** API, worker, database and Mailpit, and the **production build** of the web app (served by `vite preview` with the same `/api` proxy as the dev server); only the dev-only `/design` page is checked on a dev server, because it is not in the build. Nothing is faked.
+
+**It is not part of `pnpm test`,** on purpose: it needs a browser binary, two free ports and Mailpit, it takes about two minutes, and ADR 0008 rule 4 keeps it in a job of its own in CI (the `e2e` job, auth stop 8b; see Continuous integration below), so a flaky browser cannot hide a red security suite. Its own support code (what each process receives, the link reader, the "no fixed sleeps" scan) is tested by `apps/web/test/e2e-support.test.ts`, and its database CLI by `packages/db/test/e2e-database.test.ts`, which are part of `pnpm test`.
+
+**Once per machine, the browser** (Chromium of the pinned `@playwright/test` 1.64.1: Chrome for Testing 156.0.8078.4, revision 1248, downloaded from Microsoft's CDN into `%LOCALAPPDATA%\ms-playwright`; a revision already there is reused):
+
+```powershell
+pnpm --filter "@saas/web" exec playwright install chromium
+```
+
+**Each time, one command** (Docker Desktop running; Windows PowerShell, from the repository root):
+
+```powershell
+docker compose up -d --wait   # PostgreSQL and Mailpit
+pnpm e2e                      # pnpm build (tsc -b, then vite build), then the suite
+```
+
+The suite reads `ADMIN_DATABASE_URL` and the three role URLs from your environment or from `.env`, as the database tests do. **They must be the four URLs of `.env.example`**: an older `.env` whose role URLs still name `saas_dev` stops at "the suite's database step create failed" with the bootstrap's message. Copy the four lines from `.env.example` into `.env`, or set them in the PowerShell session first (`$env:RUNTIME_DATABASE_URL = "..."`).
+
+**What you see.** No window opens (headless). After about 20 seconds of setup, one line per test, for example:
+
+```text
+Running 36 tests using 1 worker
+  ok  1 [chromium] › e2e\accessibility.spec.ts:112:7 › at 390 px › sign-up: axe with colour contrast, no horizontal scroll, a focus ring on every Tab stop (3.0s)
+  ...
+  ok 36 [chromium] › e2e\journey.spec.ts:103:1 › the auth journey: sign up, verify, log in, the cookie, change password, forgot and reset, log out, log out everywhere (21.6s)
+
+  36 passed (2.1m)
+```
+
+and exit code 0. A failure prints the step and the assertion, and keeps a **trace and a screenshot of that test only**. **Every run has an evidence folder of its own**, `reports/e2e/runs/<UTC time>-<random>/` (git-ignored, like all of `reports/`): `artifacts/` (the trace, the screenshot and `error-context.md` of each failed test), `logs/` (`api.log`, `worker.log` and `web.log` of that run) and `results.json`. A run that does not pass ends with "This run did not pass ... Its evidence is kept in <the folder>"; `reports/e2e/last-run.txt` names the latest folder whatever the result. No later run writes to or deletes an earlier run's folder, so delete old ones yourself when you no longer need them. Open a trace with `pnpm --filter "@saas/web" exec playwright show-trace <the trace.zip path it prints>`. (Before this, every run emptied one shared folder, and one failure of this stop lost its trace that way: brief, note N247.)
+
+**What it starts, and how it is stopped.** `apps/web/e2e/support/global-setup.ts`, in this order, each step waiting on a condition with a time limit:
+
+0. **First, the database URLs leave its own environment:** the setup keeps a copy of the four for step 1 and its teardown, and deletes them from Playwright's environment, so the test workers Playwright starts afterwards hold none of them (`e2e/environment.spec.ts` checks it in a real worker; auth stop 8b, note N252).
+1. **A database of its own:** `node packages/db/dist/test/support/e2e-database.js create` makes an empty database, sets the roles as `ops bootstrap` does, runs the real `ops migrate`, and clones it (`saas_test_<run>_<random>`). It is never your `saas_dev`, and the suite refuses to start on any other name. Only this step sees the admin and migration URLs.
+2. **The compiled API** on `127.0.0.1:3190`, with that database's runtime URL, `APP_BASE_URL=http://127.0.0.1:5190` and a rate-limit key made for this run.
+3. **The compiled worker**, with the same runtime URL and Mailpit's SMTP port (it sends the suite's emails).
+4. **`vite preview`** on `127.0.0.1:5190`: the production build in `apps/web/dist`, made by `pnpm build` (the command CI's Build step runs: `tsc -b`, then each workspace's `build` script, which for the web app is `vite build`), with the same `/api` proxy and `Referrer-Policy` header as the dev server. The setup refuses a build that is missing or older than the web sources.
+5. **A Vite dev server** on `127.0.0.1:5191`, for the `/design` checks only.
+
+Each process starts from an empty environment plus `PATH` and the Windows system variables, so nothing else in your shell reaches it. The ports are not the development ones, so the suite runs beside `pnpm dev`; other free ports are set with `E2E_API_PORT`, `E2E_WEB_PORT` and `E2E_DESIGN_PORT`. At the end, **also when a test fails**, the teardown stops the four processes (on Windows `kill()` ends them at once; on Linux they get SIGTERM first), drops the database and its template, and deletes from Mailpit the messages sent to this run's addresses (`e2e-<run>-...@e2e.example.test`) and no others. If the run is killed outright (the terminal closed), a process may be left holding its port (the next run then fails at once, naming the port: end it in Task Manager), and the database is swept by the next run once it is an hour old and unused.
+
+**Mailpit's messages.** The suite never reads, waits for or deletes a message it did not cause, so your own messages in `http://127.0.0.1:8025` stay. During a run you can watch its emails arrive there.
+
+## Try the auth flow without the web app
+
+This drives sign-up, verification, login, logout, forgot password and reset by hand from **Windows PowerShell 5.1**, with no browser. Steps 1 to 7 were run exactly as written on 2026-11-09; steps 8 to 10 on 2026-11-10. Since stop 7a the browser walk-through above covers steps 1 to 7; since stop 7b it also covers forgot password and reset (steps 11 to 14 there), so steps 8 to 10 here are for checking the API alone.
+
+**Before you start.** Your `.env` must have `APP_BASE_URL`, `RATE_LIMIT_KEY_SECRET`, `MAIL_FROM` and the mail settings of `.env.example`, and the role URLs of `.env.example`. Then, in three terminals:
+
+```powershell
+docker compose up -d --wait        # PostgreSQL and Mailpit
+pnpm build                         # the apps' dev scripts run the compiled code
+pnpm --filter "@saas/ops" migrate  # once: the tables and the job queues
+pnpm --filter "@saas/api" dev      # the API on http://127.0.0.1:3100
+pnpm --filter "@saas/worker" dev   # the worker, which sends the email
+```
+
+In a fourth terminal, set the values the other steps use. The `Origin` header is what the CSRF check needs: it must equal the origin of `APP_BASE_URL`.
+
+```powershell
+$api = 'http://127.0.0.1:3100'
+$origin = @{ Origin = 'http://127.0.0.1:5180' }
+$json = 'application/json'
+$email = 'try-' + (Get-Random) + '@example.test'
+$password = 'correct horse battery ' + (Get-Random)
+```
+
+**1. Sign up.** Should print `status: check_email`. It is the same answer whether or not the address has an account.
+
+```powershell
+Invoke-RestMethod -Method Post -Uri "$api/auth/sign-up" -Headers $origin -ContentType $json -Body (@{ name = 'Try Me'; email = $email } | ConvertTo-Json)
+```
+
+**2. Copy the token from the email.** Open http://127.0.0.1:8025 and open "Confirm your email address". The link looks like `http://127.0.0.1:5180/verify#token=...`. Do not follow it here (the browser walk-through above does that): copy the text after `#token=`.
+
+```powershell
+$token = 'paste the token here'
+```
+
+**3. Set the password.** Should print `status: verified`. No session is created, so log in next. Sending the same token again is a `400` with `invalid_or_expired_token`. A password under 12 characters is a `400` with `password_too_short`, and the token still works.
+
+```powershell
+Invoke-RestMethod -Method Post -Uri "$api/auth/verify" -Headers $origin -ContentType $json -Body (@{ token = $token; password = $password } | ConvertTo-Json)
+```
+
+**4. Log in and keep the cookie.** Should print `200`. A wrong password or an unknown address is a `401` with `invalid_credentials`.
+
+`-SessionVariable` does **not** work here. The cookie is `Secure` and this API is plain `http`, so a web session stores it and then refuses to send it (`GET /auth/me` answers `401`). A `Cookie` entry in `-Headers` is not sent either. So this copies the value into a web session as a plain cookie. A browser's handling of the real cookie is proven in the real-browser stop.
+
+```powershell
+$login = Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$api/auth/login" -Headers $origin -ContentType $json -Body (@{ email = $email; password = $password } | ConvertTo-Json)
+$login.StatusCode
+$csrfToken = ($login.Content | ConvertFrom-Json).csrfToken
+$pair = ($login.Headers['Set-Cookie'] -split ';')[0] -split '=', 2
+$session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+$session.Cookies.Add((New-Object System.Net.Cookie($pair[0], $pair[1], '/', '127.0.0.1')))
+```
+
+**5. Ask who you are.** Should print `user` (your id, name, email and `emailVerifiedAt`) and the same `csrfToken` as the login.
+
+```powershell
+Invoke-RestMethod -Uri "$api/auth/me" -WebSession $session | ConvertTo-Json
+```
+
+**6. Log out.** Should print `204`. A state-changing request with a session also needs the CSRF token. The body is `{}` because Windows PowerShell gives a `POST` with no body a form content type, which the CSRF check refuses.
+
+```powershell
+(Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$api/auth/logout" -WebSession $session -ContentType $json -Body '{}' -Headers ($origin + @{ 'X-CSRF-Token' = $csrfToken })).StatusCode
+```
+
+**7. Check the session is gone.** Should fail with `401` and `unauthorized`. Logging out again gets the same `401`, and the session stays gone.
+
+```powershell
+Invoke-RestMethod -Uri "$api/auth/me" -WebSession $session
+```
+
+**8. Forgot the password.** Should print `status: check_email`. It is the same answer for an unknown address, which gets no email; an address that was never verified gets a new "Confirm your email address" instead. Log in first (step 4) if you want to see the reset end that session too.
+
+```powershell
+Invoke-RestMethod -Method Post -Uri "$api/auth/forgot-password" -Headers $origin -ContentType $json -Body (@{ email = $email } | ConvertTo-Json)
+```
+
+**9. Copy the reset token and choose a new password.** In Mailpit, open "Reset your password". The link looks like `http://127.0.0.1:5180/reset#token=...` and works for 1 hour; copy the text after `#token=`. The reset should print `status: password_reset`. It signs you out everywhere and does not log you in. A second email, "Your password was changed", arrives with a login link and a reset link and no token. The same token again is a `400` with `invalid_or_expired_token`, and so is the verification token of step 2.
+
+```powershell
+$resetToken = 'paste the reset token here'
+$newPassword = 'another horse battery ' + (Get-Random)
+Invoke-RestMethod -Method Post -Uri "$api/auth/reset-password" -Headers $origin -ContentType $json -Body (@{ token = $resetToken; password = $newPassword } | ConvertTo-Json)
+```
+
+**10. The old session and the old password are dead, and the new password works.** The first line fails with `401` (the cookie of step 4, if you logged in again before step 8). The second fails with `401` and `invalid_credentials`. The third prints `200`.
+
+```powershell
+Invoke-RestMethod -Uri "$api/auth/me" -WebSession $session
+Invoke-RestMethod -Method Post -Uri "$api/auth/login" -Headers $origin -ContentType $json -Body (@{ email = $email; password = $password } | ConvertTo-Json)
+(Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$api/auth/login" -Headers $origin -ContentType $json -Body (@{ email = $email; password = $newPassword } | ConvertTo-Json)).StatusCode
+```
+
+Changing the password while logged in is `POST /auth/change-password` with `{ currentPassword, newPassword }`, the session and the `X-CSRF-Token`, like step 6. It answers a new `csrfToken` and a new cookie, and the old cookie stops working. `POST /auth/logout-all` ends every session of the account.
+
+| What you see | What it means |
+|---|---|
+| `403` with `csrf_rejected` | The `Origin` is not the origin of `APP_BASE_URL`, or the `X-CSRF-Token` is missing or wrong. The API log has the reason as a code. |
+| `429` with `rate_limited` | A limit: for example 3 sign-ups per email per hour, 3 forgot-password requests per email per hour, or 5 password changes per account per hour. Wait for the `Retry-After` seconds, or use another address. |
+| `400` with `invalid_current_password` | Change password: the current password is wrong, or it was changed (by a reset, say) since you typed it. The session is kept. |
+| No email in Mailpit | The worker is not running, or `SMTP_HOST` and `SMTP_PORT` differ from `.env.example`. |
+
 ## Checks
 
 Run from the repository root. `pnpm test` includes the `packages/db` tests, which use a real PostgreSQL: start it first with `docker compose up -d --wait`. They create and drop their own throwaway `spike_*` databases with the `ADMIN_DATABASE_URL` of your `.env` (the server's superuser), and some of them run the real `ops` command line against those databases with the three role URLs, so `apps/ops` has to be built: `pnpm test` builds first, and a test run by hand refuses to go on, with the command that fixes it, when TypeScript says the build is out of date. When the database is down they fail with a message that says so. They never skip.
@@ -290,6 +502,7 @@ Run from the repository root. `pnpm test` includes the `packages/db` tests, whic
 | `pnpm guard` | The skipped-test guard. **Run it after `pnpm test`:** it reads those reports and fails closed if they are missing. |
 | `pnpm build` | `tsc -b`, then any workspace build script (the web production build). |
 | `pnpm signals` | Starts the compiled api and worker, sends a real SIGTERM and SIGINT, and expects a clean exit. The worker connects to its database, so **`RUNTIME_DATABASE_URL` must name a migrated database** (`ops bootstrap`, then `ops migrate`); without it the worker cases fail. **Needs Linux:** on Windows it exits 2 with a message, on purpose. See "Continuous integration" below. |
+| `pnpm e2e` | The real-browser suite (auth stop 8a): runs `pnpm build`, then starts a database of its own, the API, the worker, `vite preview` of the production build and a dev server for `/design`, and runs Playwright with Chromium. **Not part of `pnpm test`**; it needs `docker compose up -d --wait` and the browser installed once. See "Run the browser tests" above. |
 | `pnpm --filter @saas/core test:mailpit` | The Mailpit contract test (sub-step 6): sends through the real SMTP transport to Mailpit and reads the message back over its HTTP API. **Not part of `pnpm test`** (the skipped-test guard bans a test that skips itself when a service is absent), so start Mailpit first with `docker compose up -d --wait mailpit`; when it is not running the test FAILS and says so. It reads `MAILPIT_SMTP_PORT`, `MAILPIT_UI_PORT` and `MAILPIT_HOST` (default 127.0.0.1). Running it in CI is a landing row of the hardening step. |
 
 Packages are compiled (`tsc -b`), so an app sees `packages/shared` only after it is built. `pnpm dev` and `pnpm test` both build first.
@@ -309,15 +522,14 @@ The lint rules and the guard are proven by fixtures in `tools/` (see `docs/proje
 
 ## Continuous integration
 
-The workflow is [.github/workflows/ci.yml](../.github/workflows/ci.yml); the decisions are in the brief (notes N39 to N46) and the diagram is [docs/diagrams/ci-pipeline.mmd](diagrams/ci-pipeline.mmd). It runs on a push to `main` and on pull requests, with three jobs:
+The workflow is [.github/workflows/ci.yml](../.github/workflows/ci.yml); the decisions are in the brief (notes N39 to N46, and N248 to N250 for `e2e`) and the diagram is [docs/diagrams/ci-pipeline.mmd](diagrams/ci-pipeline.mmd). It runs on a push to `main` and on pull requests, with four jobs:
 
 | Job | What it runs |
 |---|---|
 | `check` | A `postgres:18.6-trixie` service (the tag of `compose.yaml`; the log must show 18.x), then frozen install, `pnpm lint`, `pnpm typecheck`, `pnpm build`, `pnpm test`. The service is published on port 5432, and the four database URLs (fake credentials: the service's own user as the admin, and the three roles) reach only the `pnpm test` step. |
 | `guard` | The same PostgreSQL service as `check` (it runs the same tests), frozen install, `pnpm test` (writes the JSON reports), then `pnpm guard`. Its own job, so a skipped protected test is a red job. |
 | `signals` | The same PostgreSQL service as `check`, frozen install, `pnpm exec tsc -b`, `ops bootstrap` (the four URLs, this step only), `ops migrate` (the migration URL only), then `pnpm signals` (the runtime URL only): a real SIGTERM and SIGINT to the compiled api and worker (the worker starts on the database and exits 0), an unreachable database that must exit 69, and a bad configuration that must exit 78. |
-
-Playwright has no job yet, deliberately: a placeholder job would look like a pass (note N43).
+| `e2e` | The same PostgreSQL service as `check` and a Mailpit service (`axllent/mailpit:v1.31.6`, the tag of `compose.yaml`, on 1025 and 8025), frozen install, the Chromium of the lockfile's `playwright-core` version from the cache (key: that exact version, no fallback key) or downloaded, `playwright install --with-deps chromium` (the system libraries, every run), `pnpm build` (no credential), then `pnpm --filter @saas/web run e2e` (the four URLs, this step only): the two halves of `pnpm e2e`. **Only when the job failed**, the evidence folder `reports/e2e/` is uploaded as the artifact `e2e-evidence-attempt-<n>`, kept 7 days: open the run's Summary page on GitHub, download it, and read `last-run.txt`, then the run folder's `artifacts/` (open a `trace.zip` with `pnpm --filter @saas/web exec playwright show-trace <file>`), `logs/` and `results.json`. |
 
 **Run the signals check on Windows, in a Linux container.** The worker needs a migrated PostgreSQL, so the command below is not enough on its own any more: start a throwaway `postgres:18.6-trixie` on a private Docker network, run `pnpm --filter @saas/ops bootstrap` and `pnpm --filter @saas/ops migrate` in the container with the four URLs pointing at it (the sequence of the `signals` job, note N178), and pass `RUNTIME_DATABASE_URL` to `pnpm signals`. The command below shows the container and the copy only. It mounts the repository read-only and works on a **copy** inside the container, so nothing can write to your `node_modules` (a Linux container must never share it: the native binaries are platform-specific). Docker Desktop must be running.
 
@@ -325,9 +537,31 @@ Playwright has no job yet, deliberately: a placeholder job would look like a pas
 docker run --rm -e CI=true -v "${PWD}:/src:ro" node:24.22.0-trixie-slim sh -c 'mkdir /work && cd /src && tar --exclude=node_modules --exclude=dist --exclude=build --exclude=reports --exclude=.git --exclude=.env -cf - . | tar -C /work -xf - && cd /work && npm install -g pnpm@12.14.0 > /dev/null 2>&1 && pnpm install --frozen-lockfile > /dev/null && pnpm signals'
 ```
 
-Replace `pnpm signals` with `pnpm lint && pnpm typecheck && pnpm build && pnpm test && pnpm guard && pnpm signals` to run everything the three jobs run. PowerShell prints the container's output in red; that is only how it shows standard error. Run the command from the repository root in PowerShell: in Git Bash the `${PWD}` would be read by the shell.
+Replace `pnpm signals` with `pnpm lint && pnpm typecheck && pnpm build && pnpm test && pnpm guard && pnpm signals` to run everything `check`, `guard` and `signals` run (the `e2e` job needs Mailpit and a browser as well: see the browser suite section above). PowerShell prints the container's output in red; that is only how it shows standard error. Run the command from the repository root in PowerShell: in Git Bash the `${PWD}` would be read by the shell.
 
-**Repository settings are not changed by this repository.** For a red job to block a merge, the three checks (`check`, `guard`, `signals`) must be made required in the GitHub settings, which is the owner's to do. There is no Dependabot, so the action pins in the workflow are updated by hand (the procedure is in the brief, under the table of pinned actions in the b5 section).
+**Repository settings are not changed by this repository.** For a red job to block a merge, the four checks (`check`, `guard`, `signals`, `e2e`) must be made required in the GitHub settings, which is the owner's to do. There is no Dependabot, so the action pins in the workflow are updated by hand (the procedure is in the brief, under the table of pinned actions in the b5 section).
+
+## Adding a dependency: the 14-day rule
+
+`pnpm-workspace.yaml` sets `minimumReleaseAge: 20160` (14 days, in minutes) and `minimumReleaseAgeStrict: true`. No version, direct or transitive, may be installed or sit in `pnpm-lock.yaml` until it is 14 days old (note N204; [ADR 0013](adr/0013-auth-mechanics.md), amendment of 2026-11-08). The flow is drawn in [docs/diagrams/0013-release-age.mmd](diagrams/0013-release-age.mmd).
+
+**What you see.**
+
+- `pnpm add some-package@1.2.3` where 1.2.3 is younger than 14 days stops with `ERR_PNPM_NO_MATURE_MATCHING_VERSION`, names the version and its publish time, and changes nothing.
+- `pnpm add some-package` (no version) picks the newest version that is old enough, not the newest. A package that depends on a range gets the newest old-enough version inside it.
+- `pnpm install --frozen-lockfile` (what CI runs) stops with `ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION` if the lockfile holds any entry younger than 14 days, for example after a merge that brought one in.
+
+**What to do.** Use the newest version that is 14 days old (`npm view <package> time` shows the dates) and pin it exactly. If you need an urgent security fix that is younger, add an entry to `minimumReleaseAgeExclude` in a pull request, with the comment block the test requires directly above it:
+
+```yaml
+minimumReleaseAgeExclude:
+  # reason: GHSA-xxxx fixed in 1.2.4, which is 3 days old
+  # added: 2026-12-01
+  # remove when: 1.2.4 is 14 days old, or a newer release replaces it
+  - some-package@1.2.4
+```
+
+The test `tools/test/pnpm-policy.test.ts` (part of `pnpm test`) fails when the value or the strictness changes, and when an entry lacks any of the three parts. The list is read by a person at every milestone. Never bypass the rule with an environment variable or a flag.
 
 ## Ports
 
@@ -353,7 +587,7 @@ If you change `POSTGRES_PORT`, also change the port inside the four `*_DATABASE_
 
 | App or command | Variables it reads |
 |---|---|
-| `apps/api` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL`, `API_HOST`, `API_PORT`, `SHUTDOWN_TIMEOUT_MS` |
+| `apps/api` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL`, `API_HOST`, `API_PORT`, `SHUTDOWN_TIMEOUT_MS`, `NODE_ENV`, and (stop 3a, all optional, defaults from ADR 0013) `SESSION_COOKIE_NAME`, `SESSION_IDLE_SECONDS`, `SESSION_ABSOLUTE_SECONDS`, `SESSION_TOUCH_SECONDS`, `TRUSTED_PROXY_HOPS`, the required `APP_BASE_URL` (the one origin a browser may send on a state-changing request, https in production), and the required `RATE_LIMIT_KEY_SECRET` (at least 32 random bytes as base64url; `.env.example` has a development value, which production refuses, and the command for a real one). Production refuses a cookie name without `__Host-`, longer lifetimes than the ADR and a touch interval under 60 s; no message prints a value |
 | `apps/worker` demo:email (development only) | `RUNTIME_DATABASE_URL`, `NODE_ENV`. No mail setting. |
 | `apps/worker` | `RUNTIME_DATABASE_URL`, `LOG_LEVEL`, `SHUTDOWN_TIMEOUT_MS`, `NODE_ENV`, `MAIL_TRANSPORT`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER` and `SMTP_PASSWORD` (together or not at all), `MAIL_FROM`, `APP_BASE_URL` (sub-step 6; production refuses the in-memory transport, plain-text SMTP and an http base URL) |
 | `apps/web` (the Vite dev server, in `vite.config.ts`) | `WEB_PORT`, `API_HOST`, `API_PORT`. Never a database URL. |
@@ -431,6 +665,7 @@ exit 0
 | The API exits with code 78 and `Invalid environment configuration` | A variable in `.env` is missing or invalid. The message names it. Fix it there. |
 | The API logs `could not start listening` | `API_PORT` is taken. Change it in `.env`. |
 | `Cannot find module '@saas/shared'` | `packages/shared` is not built. Run `pnpm exec tsc -b` (`pnpm dev` and `pnpm test` do it for you). |
-| The page says `API status: unreachable` | The API is not running or crashed. Look at the `apps/api dev:` lines. |
+| The app says "Cannot check your session" or "The server cannot be reached" | The API is not running or crashed. Look at the `apps/api dev:` lines. |
+| Every form says "The request was refused. Reload the page and try again." | A `403 csrf_rejected`: the page is open at an origin other than `APP_BASE_URL` (for example `http://localhost:5180`). Use exactly `http://127.0.0.1:5180`. |
 | The app cannot connect with `localhost` | Use `127.0.0.1`. The container port is bound to IPv4 only, and `localhost` can resolve to `::1` on Windows. |
 | `pnpm install` fails with `ERR_PNPM_UNSUPPORTED_ENGINE` | Your Node is older than 24.22.0. Install the pinned version. |

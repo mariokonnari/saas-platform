@@ -1,41 +1,41 @@
 erDiagram
-    %% ADR 0013: the data of the auth step (designed 2026-11-06, built in stops 1 to 6). All four new tables are GLOBAL.
+    %% ADR 0013: the data of the auth step, AS BUILT in stop 1a (migrations 0003 and 0004, 2026-11-07). All four new tables are GLOBAL.
     %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
-    USERS ||--o| USER_CREDENTIALS : "has at most one"
-    USERS ||--o{ SESSIONS : "has"
-    USERS ||--o{ AUTH_TOKENS : "has"
+    USERS ||--o| USER_CREDENTIALS : "has at most one (ON DELETE CASCADE)"
+    USERS ||--o{ SESSIONS : "has (ON DELETE CASCADE)"
+    USERS ||--o{ AUTH_TOKENS : "has (ON DELETE CASCADE)"
 
     USERS {
         uuid id PK
         text email "unique on lower(email), immutable for the runtime role"
-        text name
-        timestamptz email_verified_at "NULL until the link is used; the only users column the runtime role may UPDATE"
+        text name "immutable for the runtime role"
+        timestamptz email_verified_at "NULL until the link is used. The only users column the runtime role may UPDATE"
     }
     USER_CREDENTIALS {
-        uuid user_id PK "FK users ON DELETE CASCADE, one row per user"
-        text password_hash "argon2id PHC string, CHECK starts with $argon2id$"
-        timestamptz password_changed_at
+        uuid user_id PK "also FK users, so one password per user. Runtime: no UPDATE on it, no DELETE"
+        text password_hash "CHECK starts with $argon2id$ and length <= 255. Runtime UPDATE"
+        timestamptz password_changed_at "NOT NULL, default now(). Runtime UPDATE"
     }
     SESSIONS {
-        bytea id_hash PK "SHA-256 of the cookie value, CHECK length 32"
-        uuid user_id FK "ON DELETE CASCADE, indexed"
-        text csrf_token "rotated with the session id"
-        timestamptz created_at
-        timestamptz last_seen_at "UPDATE granted on this column"
-        timestamptz idle_expires_at "UPDATE granted; CHECK idle <= absolute"
-        timestamptz absolute_expires_at
+        bytea id_hash PK "SHA-256 of the cookie value, CHECK length = 32"
+        uuid user_id FK "NOT NULL, indexed (sessions_user_id_idx), never updatable"
+        text csrf_token "CHECK exactly 43 base64url characters, never updatable. Rotated by delete and insert with the id"
+        timestamptz created_at "default now(), never updatable"
+        timestamptz last_seen_at "NOT NULL, default now(). Runtime UPDATE"
+        timestamptz idle_expires_at "NOT NULL, CHECK idle <= absolute. Runtime UPDATE"
+        timestamptz absolute_expires_at "NOT NULL, never updatable"
     }
     AUTH_TOKENS {
-        bytea token_hash PK "SHA-256 of the emailed token, CHECK length 32"
-        uuid user_id FK "ON DELETE CASCADE"
-        text purpose "CHECK in (email_verification, password_reset)"
-        timestamptz expires_at "24 h or 1 h; CHECK expires_at > created_at"
-        timestamptz consumed_at "single use; UPDATE granted on this column"
-        timestamptz created_at
+        bytea token_hash PK "SHA-256 of the emailed token, CHECK length = 32"
+        uuid user_id FK "NOT NULL, never updatable"
+        text purpose "CHECK in (email_verification, password_reset), never updatable"
+        timestamptz expires_at "NOT NULL, CHECK expires_at > created_at, never updatable"
+        timestamptz consumed_at "NULL while live. The only updatable column. Partial UNIQUE (user_id, purpose) WHERE consumed_at IS NULL"
+        timestamptz created_at "default now(), never updatable"
     }
     RATE_LIMITS {
-        text bucket PK "login-ip, login-account, sign-up-ip, ..."
-        bytea key_hash PK "hash of the IP or of the submitted email, never the raw value"
-        timestamptz window_start PK
-        int count "CHECK >= 0"
+        text bucket PK "CHECK ^[a-z][a-z-]{0,39}$"
+        bytea key_hash PK "HMAC-SHA-256 of an IP or of a submitted email, CHECK length = 32"
+        timestamptz window_start PK "start of the fixed window, computed in the database"
+        int count "NOT NULL, CHECK >= 0. No foreign key, whole-table runtime UPDATE and DELETE"
     }

@@ -22,6 +22,20 @@
       "when": 1793362986757,
       "tag": "0002_identity_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1794064409475,
+      "tag": "0003_auth_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1794064450176,
+      "tag": "0004_auth_grants",
+      "breakpoints": true
     }
   ]
 }

@@ -1,3 +1,10 @@
+import {
+  CSRF_REJECTED_CODE,
+  INVALID_CREDENTIALS_CODE,
+  INVALID_CURRENT_PASSWORD_CODE,
+  INVALID_TOKEN_CODE,
+  type PasswordRejectedCode,
+} from "@saas/shared";
 import type { FastifyError, FastifyReply, FastifyRequest } from "fastify";
 
 export interface ErrorBody {
@@ -25,6 +32,51 @@ const INTERNAL_ERROR = { code: "internal_error", message: "Internal server error
 export function errorBody(status: number, requestId: string): ErrorBody {
   const entry = status >= 500 ? INTERNAL_ERROR : (CLIENT_ERRORS[status] ?? OTHER_CLIENT_ERROR);
   return { error: { ...entry }, requestId };
+}
+
+/** The one body of every CSRF failure: it does not say which check refused the request (ADR 0013 D3). */
+export function csrfRejectedBody(requestId: string): ErrorBody {
+  return { error: { code: CSRF_REJECTED_CODE, message: "Request rejected" }, requestId };
+}
+
+/** The 429 of the limiter: a fixed message, and the same for every account. */
+export function rateLimitedBody(requestId: string): ErrorBody {
+  return { error: { code: "rate_limited", message: "Too many requests" }, requestId };
+}
+
+/** Every failed login (ADR 0013): the same for every account, so it says nothing about which of them failed. */
+export function invalidCredentialsBody(requestId: string): ErrorBody {
+  return { error: { code: INVALID_CREDENTIALS_CODE, message: "Invalid credentials" }, requestId };
+}
+
+/** Every invalid token (ADR 0013): it does not say whether the token was unknown, expired, reused or of another purpose. */
+export function invalidTokenBody(requestId: string): ErrorBody {
+  return { error: { code: INVALID_TOKEN_CODE, message: "Invalid or expired token" }, requestId };
+}
+
+/**
+ * A wrong current password at change-password, and a current password that is no longer current because a reset or another change replaced
+ * it in between (note N226). One body for both. The account is the session's own, so there is nothing to enumerate; the cookie is left alone,
+ * because a 401 would tell the client its session is over.
+ */
+export function invalidCurrentPasswordBody(requestId: string): ErrorBody {
+  return {
+    error: { code: INVALID_CURRENT_PASSWORD_CODE, message: "The current password is not correct" },
+    requestId,
+  };
+}
+
+/** A new password the policy refused. The code is the rule, and the message is one fixed sentence, so the password is never echoed. */
+export function passwordRejectedBody(code: PasswordRejectedCode, requestId: string): ErrorBody {
+  return { error: { code, message: "The password does not meet the requirements" }, requestId };
+}
+
+/** The 503 when a dependency cannot answer: the limiter's database, or a full password-hashing gate. */
+export function temporarilyUnavailableBody(requestId: string): ErrorBody {
+  return {
+    error: { code: "temporarily_unavailable", message: "Temporarily unavailable" },
+    requestId,
+  };
 }
 
 function clientStatus(error: FastifyError): number | undefined {

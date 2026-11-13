@@ -70,8 +70,10 @@ const jobWorker = createJobWorker({
     production: env.NODE_ENV === "production",
     messageIdDomain: env.MAIL_FROM.slice(env.MAIL_FROM.lastIndexOf("@") + 1),
   }),
-  // The cron scheduler is wired in sub-step 5a and exercised in 5b; no real queue has a cron today.
-  schedule: false,
+  // Every worker runs the cron scheduler (ADR 0013 D5, note N229). pg-boss lets one instance per interval win a claim in the database
+  // and files each occurrence once, so two schedulers still make one firing per slot (N172); a worker that is down is covered by the
+  // others. The API never schedules (its sender is started with schedule false, N152).
+  schedule: true,
   log,
   onError,
 });

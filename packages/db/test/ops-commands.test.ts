@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -17,6 +18,10 @@ import {
   type OpsResult,
 } from "./support/ops-cli.js";
 import { realJournalLength } from "./support/kit.js";
+
+// Generated on every run (CLAUDE.md rule 15, note N225): no source file holds a value that looks like a credential.
+const WRONG_ADMIN_PASSWORD = randomBytes(12).toString("hex");
+const WRONG_MIGRATION_PASSWORD = randomBytes(12).toString("hex");
 
 // Step c2, sub-step 1: the REAL `ops bootstrap` and `ops migrate` (decision D4), run as child processes
 // against a throwaway database on the real PostgreSQL, with the real roles saas_runtime, saas_migration
@@ -290,11 +295,11 @@ describe("ops bootstrap, the real command line", SLOW, () => {
   it("negative control: with the wrong admin password it fails (1) and prints neither the password nor the URL", async () => {
     const s = await scratch();
     const wrong = new URL(s.database.url);
-    wrong.password = "definitely-wrong-Pw-42";
+    wrong.password = WRONG_ADMIN_PASSWORD;
     const result = await bootstrap(s, { ...s.env, ADMIN_DATABASE_URL: wrong.toString() });
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("28P01");
-    expectNoSecrets(result, [...s.secrets, "definitely-wrong-Pw-42", wrong.toString()]);
+    expectNoSecrets(result, [...s.secrets, WRONG_ADMIN_PASSWORD, wrong.toString()]);
   });
 });
 
@@ -383,11 +388,11 @@ describe("ops migrate, the real command line", SLOW, () => {
     const s = await scratch();
     expect((await bootstrap(s)).code).toBe(0);
     const wrong = new URL(s.env.MIGRATION_DATABASE_URL!);
-    wrong.password = "wrong-migration-Pw-31";
+    wrong.password = WRONG_MIGRATION_PASSWORD;
     const result = await runOps(["migrate"], { MIGRATION_DATABASE_URL: wrong.toString() });
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("28P01");
-    expectNoSecrets(result, [...s.secrets, "wrong-migration-Pw-31", wrong.toString()]);
+    expectNoSecrets(result, [...s.secrets, WRONG_MIGRATION_PASSWORD, wrong.toString()]);
   });
 
   it("negative control: if the runtime role does not exist, nothing is changed at all", async () => {

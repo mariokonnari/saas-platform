@@ -1,5 +1,5 @@
 // The server-side infrastructure shared by the API and the worker (ADR 0007 amendment of 2026-11-02): logging, graceful
-// shutdown and mail. NO domain logic, and nothing from packages/db or the apps (an import scan and a lint tag hold
+// shutdown, mail and password hashing (auth step, stop 2). NO domain logic, and nothing from packages/db or the apps (an import scan and a lint tag hold
 // it). Web code never imports this package.
 export { EXIT_CONFIG, EXIT_FAILURE, EXIT_OK, EXIT_UNAVAILABLE } from "./exit-codes.js";
 export { databaseErrorHandler, describeError, type ErrorSummary } from "./logging/errors.js";
@@ -26,4 +26,7 @@ export {
   type ShutdownStep,
 } from "./shutdown.js";
 
+export { hmacSha256, sha256 } from "./digest.js";
+export { emailTokenDigest, isWellFormedEmailToken, newEmailToken } from "./email-token.js";
 export * from "./mail/index.js";
+export * from "./password/index.js";

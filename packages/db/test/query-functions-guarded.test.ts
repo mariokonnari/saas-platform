@@ -1,0 +1,263 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import type pg from "pg";
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
+import { databaseFromPool } from "../src/database.js";
+import {
+  verifyMembership,
+  withOrganization,
+  withUnscoped,
+  type Database,
+  type VerifiedContext,
+} from "../src/index.js";
+import { csrf, digest, phc } from "./support/auth.js";
+import { createFaultyPool, type FaultyPool } from "./support/faulty-pool.js";
+import { trackClones, type CloneDatabase } from "./support/harness.js";
+import { addMember, newOrganization, newUser } from "./support/seed.js";
+
+// No data function may let a value out in an error (auth stop 5a, the owner's condition; note N224). Drizzle writes the statement and its
+// parameters into the message of the error it wraps, so an unguarded failure carries them into a log line.
+//
+// WHY A TEST THAT ENUMERATES AND NOT A TEXT SCAN. A scan can see the word `guarded`; this runs every function of the real scopes on a
+// connection whose statements fail and looks at what comes out, so it holds the property. The scope objects are enumerated at run time, as
+// the leak registry does, so a new function with no entry in `CALLS` fails.
+//
+// THE PENDING LIST IS FROZEN. It names the functions that are still unguarded, each with the step that must empty it (a landing row of the
+// brief). It may only shrink: it fails if a function is added, if a listed function is wrapped and stays listed, and if any function is
+// unwrapped and unlisted. STATED LIMIT: until a listed function is wrapped, a database failure in it can write a project name or ids to a log.
+
+const SLOW = { timeout: 120_000 };
+const INJECTED_SQLSTATE = "58030";
+
+/** The snapshot of the day the list was frozen. Not to be extended: `PENDING_UNGUARDED` may only lose entries. */
+const FROZEN_SNAPSHOT: readonly string[] = [
+  "verifyMembership",
+  "unscoped.jobs.enqueue",
+  "organization.jobs.enqueue",
+  "organization.organization.get",
+  "organization.memberships.get",
+  "organization.memberships.list",
+  "organization.projects.create",
+  "organization.projects.get",
+  "organization.projects.list",
+  "organization.projects.rename",
+  "organization.projects.remove",
+];
+
+/** What is still unguarded. Remove an entry in the same commit that wraps its function. */
+const PENDING_UNGUARDED: readonly string[] = [
+  "verifyMembership",
+  "unscoped.jobs.enqueue",
+  "organization.jobs.enqueue",
+  "organization.organization.get",
+  "organization.memberships.get",
+  "organization.memberships.list",
+  "organization.projects.create",
+  "organization.projects.get",
+  "organization.projects.list",
+  "organization.projects.rename",
+  "organization.projects.remove",
+];
+
+type Arguments = () => unknown[];
+const email = () => `s${randomBytes(8).toString("hex")}@example.test`;
+
+const UNSCOPED_CALLS: Readonly<Record<string, Arguments>> = {
+  "users.findById": () => [randomUUID()],
+  "users.findByEmail": () => [email()],
+  "users.ensureByEmail": () => [{ email: email(), name: "A person" }],
+  "users.markEmailVerified": () => [randomUUID()],
+  "credentials.get": () => [randomUUID()],
+  "credentials.set": () => [randomUUID(), phc()],
+  "credentials.replaceIfUnchanged": () => [randomUUID(), phc(), phc()],
+  "sessions.create": () => [
+    {
+      idHash: digest(),
+      userId: randomUUID(),
+      csrfToken: csrf(),
+      idleSeconds: 60,
+      absoluteSeconds: 120,
+    },
+  ],
+  "sessions.findValid": () => [digest(), { touchEverySeconds: 60, idleSeconds: 60 }],
+  "sessions.delete": () => [digest()],
+  "sessions.deleteAllForUser": () => [randomUUID()],
+  "sessions.deleteExpired": () => [100],
+  "authTokens.issue": () => [
+    { userId: randomUUID(), purpose: "email_verification", tokenHash: digest(), ttlSeconds: 60 },
+  ],
+  "authTokens.consume": () => ["email_verification", digest()],
+  "authTokens.deleteExpired": () => [100],
+  "rateLimits.hit": () => [{ bucket: "login-address", keyHash: digest(), windowSeconds: 60 }],
+  "rateLimits.deleteExpired": () => [3600, 100],
+  "jobs.enqueue": () => ["email.send", { userId: randomUUID(), template: "test-email" }],
+};
+
+const ORGANIZATION_CALLS: Readonly<Record<string, Arguments>> = {
+  "organization.get": () => [],
+  "memberships.get": () => [randomUUID()],
+  "memberships.list": () => [],
+  "projects.create": () => [{ name: "A project" }],
+  "projects.get": () => [randomUUID()],
+  "projects.list": () => [],
+  "projects.rename": () => [randomUUID(), "Another name"],
+  "projects.remove": () => [randomUUID()],
+  "jobs.enqueue": () => ["email.send", { userId: randomUUID(), template: "test-email" }],
+};
+
+type Scope = Record<string, Record<string, (...args: unknown[]) => Promise<unknown>>>;
+
+/** The name of every function of a scope, read from the real object. */
+const functionsOf = (scope: Scope): string[] =>
+  Object.entries(scope).flatMap(([group, members]) =>
+    Object.keys(members).map((name) => `${group}.${name}`),
+  );
+
+const call = (scope: Scope, name: string, args: unknown[]) => {
+  const [group, fn] = name.split(".") as [string, string];
+  return scope[group]![fn]!(...args);
+};
+
+/** True when the error holds only the operation and the SQLSTATE of the failed statement: nothing a log line could leak. */
+function isGuardedFailure(error: unknown): boolean {
+  if (!(error instanceof Error) || error.name !== "AuthDataError") return false;
+  const own = Object.getOwnPropertyNames(error).sort();
+  return (
+    own.join(",") === "code,message,name,operation,stack" &&
+    (error as Error & { code: string }).code === INJECTED_SQLSTATE &&
+    /^[A-Za-z.]+ failed \(\w+\)$/.test(error.message)
+  );
+}
+
+const template = inject("saasTemplate");
+const clones = trackClones(template);
+let clone: CloneDatabase;
+let owner: pg.Client;
+let faulty: FaultyPool;
+let database: Database;
+let context: VerifiedContext;
+let unscopedFunctions: string[];
+let organizationFunctions: string[];
+
+beforeAll(async () => {
+  clone = await clones.create();
+  owner = await clone.connect("migration");
+  clones.reserve(2, "the faulty pool");
+  faulty = createFaultyPool({ connectionString: clone.url.runtime, max: 2 });
+  database = databaseFromPool(faulty, () => undefined);
+  const user = await newUser(owner);
+  const organization = await newOrganization(owner);
+  await addMember(owner, organization.id, user.id, "owner");
+  context = (await verifyMembership(database, user.id, organization.id)) as VerifiedContext;
+  await withUnscoped(database, async (scope) => {
+    unscopedFunctions = functionsOf(scope as unknown as Scope);
+  });
+  await withOrganization(database, context, async (scope) => {
+    organizationFunctions = functionsOf(scope as unknown as Scope);
+  });
+}, SLOW.timeout);
+afterAll(async () => {
+  faulty.failQueries = false;
+  await database?.close();
+  await owner?.end();
+  await clones.finish();
+}, 120_000);
+
+/** Runs one function with every statement failing, and says what kind of error came out. */
+async function failureOf(run: () => Promise<unknown>): Promise<unknown> {
+  faulty.failQueries = INJECTED_SQLSTATE;
+  try {
+    await run();
+    throw new Error("the function did not fail, so it ran no statement");
+  } catch (error) {
+    return error;
+  } finally {
+    faulty.failQueries = false;
+  }
+}
+
+const expectation = (key: string, error: unknown): void => {
+  const pending = PENDING_UNGUARDED.includes(key);
+  const guarded = isGuardedFailure(error);
+  if (pending) {
+    expect(guarded, `${key} is wrapped now: remove it from PENDING_UNGUARDED`).toBe(false);
+  } else {
+    expect(
+      guarded,
+      `${key} is not guarded and not on the pending list: wrap it (the list may not grow)`,
+    ).toBe(true);
+  }
+};
+
+describe("the table is complete: a new function with no entry fails", () => {
+  it("every function of the real unscoped scope has an entry, and no entry is stale", SLOW, () => {
+    expect([...unscopedFunctions].sort()).toEqual(Object.keys(UNSCOPED_CALLS).sort());
+  });
+  it(
+    "every function of the real organization scope has an entry, and no entry is stale",
+    SLOW,
+    () => {
+      expect([...organizationFunctions].sort()).toEqual(Object.keys(ORGANIZATION_CALLS).sort());
+    },
+  );
+});
+
+describe("the pending list is frozen", () => {
+  it(
+    "it may only shrink: every entry is in the frozen snapshot, and none is repeated",
+    SLOW,
+    () => {
+      for (const entry of PENDING_UNGUARDED) expect(FROZEN_SNAPSHOT).toContain(entry);
+      expect(new Set(PENDING_UNGUARDED).size).toBe(PENDING_UNGUARDED.length);
+      expect(PENDING_UNGUARDED.length).toBeLessThanOrEqual(11);
+    },
+  );
+});
+
+describe("a failing statement lets no value out", () => {
+  it.each(Object.entries(UNSCOPED_CALLS))("unscoped %s", SLOW, async (name, args) => {
+    const error = await failureOf(() =>
+      withUnscoped(database, (scope) => call(scope as unknown as Scope, name, args())),
+    );
+    expectation(`unscoped.${name}`, error);
+  });
+
+  it.each(Object.entries(ORGANIZATION_CALLS))("organization %s", SLOW, async (name, args) => {
+    const error = await failureOf(() =>
+      withOrganization(database, context, (scope) => call(scope as unknown as Scope, name, args())),
+    );
+    expectation(`organization.${name}`, error);
+  });
+
+  it("verifyMembership", SLOW, async () => {
+    const error = await failureOf(() => verifyMembership(database, randomUUID(), randomUUID()));
+    expectation("verifyMembership", error);
+  });
+});
+
+describe("the detector itself", () => {
+  it("recognizes a guarded failure and refuses a raw one (controls)", SLOW, async () => {
+    const guarded = await failureOf(() =>
+      withUnscoped(database, (scope) => scope.users.findByEmail(email())),
+    );
+    expect(isGuardedFailure(guarded)).toBe(true);
+    const raw = Object.assign(new Error("Failed query: select params: a value"), {
+      query: "select",
+      params: ["a value"],
+    });
+    expect(isGuardedFailure(raw)).toBe(false);
+  });
+
+  it(
+    "the address of a failed sign-up statement is not in the error (the leak this guard exists for)",
+    SLOW,
+    async () => {
+      const address = email();
+      const error = await failureOf(() =>
+        withUnscoped(database, (scope) => scope.users.ensureByEmail({ email: address, name: "A" })),
+      );
+      expect(JSON.stringify(error, Object.getOwnPropertyNames(error as object))).not.toContain(
+        address,
+      );
+    },
+  );
+});

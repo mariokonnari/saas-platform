@@ -36,7 +36,11 @@ export interface QueuePolicy {
   deadLetter: string;
   /** The queue policy of pg-boss (dedupe: note N142 (b)). */
   queuePolicy: QueuePolicyName;
-  /** A five-field cron expression, for a recurring job. */
+  /**
+   * A five-field cron expression, in UTC, for a recurring job. `ensureQueues` (run by `ops migrate`, the migration role) registers it
+   * as the queue's one schedule (ADR 0013 D5). Only a system queue whose payload is the envelope alone may have one: a schedule's
+   * payload is fixed when it is registered, so it cannot carry a per-run id (`registryProblems` refuses anything else).
+   */
   cron?: string;
 }
 
@@ -95,14 +99,41 @@ export function defineQueues<const R extends QueueRegistry>(registry: R): Readon
 }
 
 /** The transactional emails the worker knows how to build. The template is chosen by name, never by content. */
-export const EMAIL_TEMPLATES = ["test-email"] as const;
+export const EMAIL_TEMPLATES = [
+  "test-email",
+  "verify-email",
+  "account-exists",
+  "password-reset",
+  "password-changed",
+] as const;
 export type EmailTemplate = (typeof EMAIL_TEMPLATES)[number];
 
 /**
- * The real registry: ONE system queue and no tenant queue (decision D2, note N146). A tenant queue arrives with the
+ * The real registry: two system queues and no tenant queue (decision D2, note N146). A tenant queue arrives with the
  * first real tenant job (orgs and invites); the tenant path is tested with a registry that exists only in tests.
  */
 export const JOB_QUEUES = defineQueues({
+  // The auth cleanup (ADR 0013 stop 6, note N229): expired sessions, expired tokens and old rate-limit windows, in bounded batches,
+  // through the unscoped scope. Hygiene only: every read already refuses an expired row, so correctness never waits for it.
+  "auth.cleanup": systemQueue({
+    payload: systemPayload({}),
+    policy: {
+      // A failed pass is tried twice more, a minute apart; the next firing (10 minutes) would also do the work.
+      retryLimit: 2,
+      retryDelaySeconds: 60,
+      retryBackoff: false,
+      // Longer than any pass is expected to take (measured in N229); the handler stops between batches when its signal fires.
+      expireInSeconds: 600,
+      concurrency: 1,
+      deadLetter: "auth.cleanup.dead",
+      // A cron firing has no singleton key, and under `short` every keyless job is one group (N156 (a)), so while one cleanup is
+      // still queued (a worker down for an hour) the next firings are dropped instead of piling up.
+      queuePolicy: "short",
+      // Every 10 minutes, UTC. Why: see N229 (small passes, a backlog of at most about one interval, a pass that may start up to about
+      // 35 s late, N183).
+      cron: "*/10 * * * *",
+    },
+  }),
   // The payload names the user and the template and nothing else: the address is read from `users` by the
   // handler, and the body is built there (ADR 0005 rule 3).
   "email.send": systemQueue({

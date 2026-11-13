@@ -1,0 +1,24 @@
+flowchart TD
+    %% ADR 0013, stop 3a: how a route is admitted and what every response carries, as built (apps/api, 2026-11-08).
+    %% Registration time (buildApp installs the hook BEFORE any route) and request time (the onSend hook).
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    subgraph REG["At registration: buildApp installs the onRoute hook first, then registers routes"]
+        A["A route is registered<br/>app.get, a plugin route, or all()"] --> B{"config.policy is exactly<br/>public or session?"}
+        B -->|yes| C["Recorded in the route table<br/>one entry per method, HEAD included"]
+        B -->|"missing, unknown, null, a number,<br/>or webhook (reserved until Stripe)"| D["The hook throws, naming the method and the full URL<br/>never the value"]
+        D --> E1["At the root: buildApp throws"]
+        D --> E2["In an async plugin: app.ready() rejects, so main.ts never listens"]
+        D --> E3["Either way the route is not served"]
+    end
+    subgraph REQ["At request time"]
+        R["A request"] --> H["A handler, an error, or the generic 404"]
+        H --> S["onSend hook"]
+        S --> S1["Always: X-Content-Type-Options nosniff"]
+        S --> S2{"Path is /auth or below?"}
+        S2 -->|yes| S3["Cache-Control no-store, forced:<br/>a handler cannot loosen it"]
+        S2 -->|no| S4["Cache-Control left to the handler"]
+    end
+    C --> R
+    REF["Referrer-Policy no-referrer is NOT set by the API:<br/>it belongs on the HTML page, so the host of the SPA sets it"] -.-> S
+    classDef refuse stroke-width:3px
+    class D refuse

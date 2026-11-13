@@ -206,8 +206,14 @@ describe("the signals check: the plan of cases (sub-step 5c)", () => {
     expect(main).toMatch(/for \(const signal of SIGNALS_SENT\)/);
     expect(main).toMatch(/for \(const target of SIGNAL_CASES\)/);
     expect(main).toMatch(/missingCases\(ran\)/);
-    // The worker refuses to start without its mail settings (sub-step 6): both cases that start it hand them over.
-    expect(main.match(/\.\.\.WORKER_MAIL_ENV/g)).toHaveLength(2);
-    expect(main).toMatch(/MAIL_TRANSPORT: "memory"/);
+    // The worker refuses to start without its mail settings (sub-step 6), and the API without APP_BASE_URL (note N217): every case that
+    // starts one of them takes its environment from child-env.ts, which tools/test/signals-env.test.ts compares with the real schemas.
+    expect(main.match(/workerChildEnv\(\{/g)).toHaveLength(2);
+    expect(main.match(/apiChildEnv\(\{/g)).toHaveLength(1);
+    const childEnv = readFileSync(
+      new URL("../../tools/src/signals/child-env.ts", import.meta.url),
+      "utf8",
+    );
+    expect(childEnv).toMatch(/MAIL_TRANSPORT: "memory"/);
   });
 });

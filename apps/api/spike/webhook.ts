@@ -36,7 +36,7 @@ export function registerStripeWebhook(
 
     scope.post(
       "/webhooks/stripe",
-      { config: { policy: { kind: "public", auth: "stripe-signature" } } },
+      { config: { spikePolicy: { kind: "public", auth: "stripe-signature" } } },
       async (request, reply) => {
         const header = request.headers["stripe-signature"];
         try {

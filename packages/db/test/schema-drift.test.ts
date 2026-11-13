@@ -1,6 +1,6 @@
 import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { ROLES } from "@saas/shared";
+import { AUTH_TOKEN_PURPOSES, ROLES } from "@saas/shared";
 import { afterAll, describe, expect, inject, it } from "vitest";
 import { runMigrations } from "../src/ops.js";
 import { dumpCatalog } from "./support/catalog.js";
@@ -205,6 +205,21 @@ describe("drift prong 2: the migrated database matches the expected catalog (S6)
       }
     } finally {
       scratch.remove();
+    }
+  });
+
+  it("the purpose list in the database CHECK is exactly AUTH_TOKEN_PURPOSES, in order (ADR 0013: one source of truth)", async () => {
+    const clone = await clones.create();
+    const admin = await clone.connect("admin");
+    try {
+      const { rows } = await admin.query<{ def: string }>(
+        "SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'auth_tokens_purpose_check'",
+      );
+      expect(rows).toHaveLength(1);
+      const inDatabase = [...rows[0]!.def.matchAll(/'([^']+)'/g)].map((m) => m[1]);
+      expect(inDatabase).toEqual([...AUTH_TOKEN_PURPOSES]);
+    } finally {
+      await admin.end();
     }
   });
 

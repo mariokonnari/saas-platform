@@ -10,6 +10,11 @@ export class LinkError extends Error {
 export interface LinkSettings {
   /** In production the base must be https. Anywhere else http is allowed (Mailpit and the dev server run on http). */
   production: boolean;
+  /**
+   * Encoded into the URL FRAGMENT (`#token=...`), which a browser sends to no server, so it reaches no access log, proxy log or
+   * `Referer` (ADR 0013 D1 rule 1). A secret goes here and never in `query`.
+   */
+  fragment?: Readonly<Record<string, string>>;
 }
 
 /** A backslash or any whitespace; control characters are checked by `hasControlCharacter`. */
@@ -24,7 +29,7 @@ export function buildLink(
   baseUrl: string,
   path: string,
   query: Readonly<Record<string, string>> = {},
-  { production }: LinkSettings = { production: true },
+  { production, fragment }: LinkSettings = { production: true },
 ): string {
   let base: URL;
   try {
@@ -57,5 +62,6 @@ export function buildLink(
   const url = new URL(base.origin + base.pathname.replace(/\/+$/, "") + path);
   if (url.origin !== base.origin) throw new LinkError("the path leaves the base URL");
   for (const [key, value] of Object.entries(query)) url.searchParams.append(key, value);
+  if (fragment !== undefined) url.hash = new URLSearchParams(fragment).toString();
   return url.toString();
 }

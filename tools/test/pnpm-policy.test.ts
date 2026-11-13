@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 import {
   buildScriptViolations,
   lockfileVersions,
+  MINIMUM_RELEASE_AGE_MINUTES,
+  releaseAgeViolations,
   singleVersionViolations,
 } from "../src/policy/pnpm-policy.js";
 
@@ -112,5 +114,96 @@ describe("assumption 18 and the driver: the lockfile contains exactly one versio
     expect(lockfileVersions("importers:\n  pg@1.0.0:\npackages:\n  pg@2.0.0:\n", "pg")).toEqual([
       "2.0.0",
     ]);
+  });
+});
+
+describe("decision note N204: no dependency version younger than 14 days, strictly", () => {
+  const wellFormedEntry = [
+    "minimumReleaseAgeExclude:",
+    "  # reason: an urgent security fix for a dependency",
+    "  # added: 2026-12-01",
+    "  # remove when: the version is 14 days old",
+    "  - example-package@1.2.3",
+    "",
+  ].join("\n");
+
+  it("the real pnpm-workspace.yaml sets 20160 minutes, strict, and holds no exclusion", () => {
+    expect(MINIMUM_RELEASE_AGE_MINUTES).toBe(20160);
+    expect(workspace).toMatch(/^minimumReleaseAge: 20160$/m);
+    expect(workspace).toMatch(/^minimumReleaseAgeStrict: true$/m);
+    expect(workspace).not.toMatch(/^minimumReleaseAgeExclude:/m);
+    expect(releaseAgeViolations(workspace)).toEqual([]);
+  });
+
+  it.each([
+    [
+      "the age set to one day",
+      (s: string) => s.replace("minimumReleaseAge: 20160", "minimumReleaseAge: 1440"),
+    ],
+    [
+      "the age set to zero",
+      (s: string) => s.replace("minimumReleaseAge: 20160", "minimumReleaseAge: 0"),
+    ],
+    ["the age removed", (s: string) => s.replace(/^minimumReleaseAge: 20160\n/m, "")],
+    [
+      "strict set to false",
+      (s: string) => s.replace("minimumReleaseAgeStrict: true", "minimumReleaseAgeStrict: false"),
+    ],
+    [
+      "strict removed (left to a default)",
+      (s: string) => s.replace(/^minimumReleaseAgeStrict: true\n/m, ""),
+    ],
+    [
+      "an unreviewed minimumReleaseAge key",
+      (s: string) => `${s}minimumReleaseAgeIgnoreMissingTime: true\n`,
+    ],
+    [
+      "an exclusion with no comment",
+      (s: string) => `${s}minimumReleaseAgeExclude:\n  - example-package@1.2.3\n`,
+    ],
+    [
+      "an exclusion written as a flow list",
+      (s: string) => `${s}minimumReleaseAgeExclude: [example-package]\n`,
+    ],
+  ])("negative control: %s is rejected", (_name, change) => {
+    const changed = change(workspace);
+    expect(changed).not.toBe(workspace);
+    expect(releaseAgeViolations(changed).length).toBeGreaterThan(0);
+  });
+
+  it("an exclusion with a complete comment block above it is accepted (positive control)", () => {
+    expect(releaseAgeViolations(`${workspace}${wellFormedEntry}`)).toEqual([]);
+  });
+
+  it.each([
+    ["reason", "  # reason: an urgent security fix for a dependency\n", "reason:"],
+    ["added", "  # added: 2026-12-01\n", "added: YYYY-MM-DD"],
+    ["remove when", "  # remove when: the version is 14 days old\n", "remove when:"],
+  ])("an exclusion whose comment lacks the %s is rejected, naming it", (_name, line, label) => {
+    const changed = `${workspace}${wellFormedEntry.replace(line, "")}`;
+    expect(changed).not.toBe(`${workspace}${wellFormedEntry}`);
+    expect(releaseAgeViolations(changed).join("\n")).toContain(label);
+  });
+
+  it("a date that is not YYYY-MM-DD does not count, and a blank line cuts the comment off", () => {
+    expect(
+      releaseAgeViolations(`${workspace}${wellFormedEntry.replace("2026-12-01", "tomorrow")}`).join(
+        "\n",
+      ),
+    ).toContain("added: YYYY-MM-DD");
+    const cut = wellFormedEntry.replace("  - example", "\n  - example");
+    expect(releaseAgeViolations(`${workspace}${cut}`).length).toBeGreaterThan(0);
+  });
+
+  it("each of several entries needs its own comment", () => {
+    const second = `${wellFormedEntry}  - second-package@2.0.0\n`;
+    const problems = releaseAgeViolations(`${workspace}${second}`);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain("second-package@2.0.0");
+  });
+
+  it("the commented-out example line in the real file is not read as a list", () => {
+    expect(workspace).toMatch(/^# minimumReleaseAgeExclude:$/m);
+    expect(releaseAgeViolations(workspace)).toEqual([]);
   });
 });

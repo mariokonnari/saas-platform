@@ -1,40 +1,98 @@
-import { healthResponseSchema } from "@saas/shared";
-import Fastify, { type FastifyInstance } from "fastify";
+import { randomUUID } from "node:crypto";
+import fastifyCookie from "@fastify/cookie";
+import type { Database } from "@saas/db";
+import { healthResponseSchema, type SessionSettings } from "@saas/shared";
+import Fastify, { type FastifyInstance, type FastifyPluginAsync } from "fastify";
 import type { ApiEnv } from "./env.js";
 import { errorHandler, notFoundHandler } from "./errors.js";
+import { installRequestGuards } from "./auth/guards.js";
+import { installRateLimiter } from "./auth/rate-limit.js";
+import { authRoutes } from "./auth/routes.js";
 import { createLoggerOptions } from "./logger.js";
+import { installRoutePolicy } from "./route-policy.js";
+import { installSecurityHeaders } from "./security-headers.js";
 
 export interface BuildAppOptions {
   logLevel: ApiEnv["LOG_LEVEL"];
+  /** The runtime role's database. Only `policy: "session"` routes reach it through the guards; a test of a public route passes one that refuses any use. */
+  database: Database;
+  session: SessionSettings;
+  /** The one origin the browser may send (ADR 0013 D3), from APP_BASE_URL. */
+  appOrigin: string;
+  /** The secret of the rate limiter's keyed hash (RATE_LIMIT_KEY_SECRET). */
+  rateLimitKey: string;
   /**
    * Where log lines go. Defaults to standard output. A test passes a stream to capture them. This is
    * an injected seam, not a test branch in the code (ADR 0008 rule 17).
    */
   logStream?: { write(line: string): void };
+  /**
+   * Route plugins registered after the app's own routes, under the same route policy and headers. The auth routes of stop 3b are
+   * registered inside this function; this seam lets a test add a route (a violating one, or one under /auth) to the REAL app
+   * and see what the policy and the headers do with it. Plugins must be `async` functions (note N67).
+   */
+  plugins?: readonly FastifyPluginAsync[];
+  /**
+   * How many reverse proxies stand in front of the API (TRUSTED_PROXY_HOPS). Absent or 0: no proxy header is trusted and the client
+   * address is the socket's. Fastify's `trustProxy` is never `true` (ADR 0013 D4), because `true` believes the first
+   * X-Forwarded-For entry, which a client chooses.
+   */
+  trustProxyHops?: number | undefined;
+}
+
+/**
+ * Fastify's `trustProxy` for a number of hops. NOT the number itself: in Fastify 5.12.7 a number is "hop-count-only trust", which
+ * the framework treats as trusting NOTHING (it fails closed, lib/request.js getTrustProxyFn), so `trustProxy: 1` would silently
+ * leave the client address as the proxy's. A function is used instead: hop 0 is the socket (the nearest proxy) and the first
+ * `hops` addresses starting from it are trusted, so the client is the address just beyond them. Absent or 0 is `false`. Never
+ * `true` (ADR 0013 D4). Note N206 records the finding and a test pins it.
+ */
+export function trustProxyFor(
+  hops: number | undefined,
+): false | ((address: string, hop: number) => boolean) {
+  return hops !== undefined && hops > 0 ? (_address, hop) => hop < hops : false;
 }
 
 /**
  * Builds the API without listening on a port, so tests can call it in-process with `app.inject`.
  *
- * Scaffold scope: only GET /health. There is no route-registration architecture, no body validation
- * and no CORS or security-header plugin yet. The route registry is decided in the runnable spike.
+ * The route policy and the request guards are installed before any route (note N67), so a route without a declared policy cannot be
+ * added and the guards also cover the generic 404. There is no CORS plugin: the browser sees one origin.
  */
 export function buildApp(options: BuildAppOptions): FastifyInstance {
   const app = Fastify({
+    trustProxy: trustProxyFor(options.trustProxyHops),
+    // Fastify's default is a sequential counter (`req-1`), which tells a client how many requests the server has handled. A random id
+    // depends on nothing about the request or the account (note N218). No client can choose it: `requestIdHeader` stays off.
+    genReqId: () => randomUUID(),
+    requestIdHeader: false,
     logger: {
-      ...createLoggerOptions(options.logLevel),
+      ...createLoggerOptions(options.logLevel, options.rateLimitKey),
       ...(options.logStream ? { stream: options.logStream } : {}),
     },
   });
 
+  installRoutePolicy(app);
+  installSecurityHeaders(app);
+  void app.register(fastifyCookie);
+  installRequestGuards(app, {
+    database: options.database,
+    session: options.session,
+    appOrigin: options.appOrigin,
+  });
+  installRateLimiter(app, { database: options.database, keySecret: options.rateLimitKey });
   app.setErrorHandler(errorHandler);
   app.setNotFoundHandler(notFoundHandler);
 
   // Liveness only: the process is up and can answer. No database, no body to validate.
-  app.get("/health", async (_request, reply) => {
+  app.get("/health", { config: { policy: "public" } }, async (_request, reply) => {
     void reply.header("cache-control", "no-store");
     return healthResponseSchema.parse({ status: "ok" });
   });
+
+  void app.register(authRoutes({ database: options.database, session: options.session }));
+
+  for (const plugin of options.plugins ?? []) void app.register(plugin);
 
   return app;
 }

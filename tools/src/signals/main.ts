@@ -14,6 +14,7 @@ import {
   SIGNALS_SENT,
   type Outcome,
 } from "./check.js";
+import { apiChildEnv, workerChildEnv } from "./child-env.js";
 
 // Starts the COMPILED api and worker as real processes, sends a real SIGTERM and then a real SIGINT,
 // and expects each to exit by itself with code 0 through its shutdown handler, within a timeout. It
@@ -31,13 +32,6 @@ const READY_TIMEOUT_MS = 20_000;
 const EXIT_TIMEOUT_MS = 10_000;
 const UNREACHABLE_PASSWORD = "fake-not-a-secret";
 const INVALID_SECRET = "hunter2-SIGNALS-LEAK";
-// The worker validates its mail settings at startup (sub-step 6). The check has no mail server and sends nothing, so it uses the
-// in-memory transport, which the worker accepts outside production only. Nothing here is a credential.
-const WORKER_MAIL_ENV = {
-  MAIL_TRANSPORT: "memory",
-  MAIL_FROM: "no-reply@signals.example.test",
-  APP_BASE_URL: "http://127.0.0.1:5180",
-};
 
 const rootArgument = process.argv.indexOf("--root");
 const root = path.resolve(
@@ -180,14 +174,7 @@ async function main(): Promise<number> {
         const port = await freePort();
         const api = await run({
           entry: target.entry,
-          env: {
-            PATH: path_,
-            RUNTIME_DATABASE_URL: unreachableUrl,
-            LOG_LEVEL: "info",
-            API_HOST: "127.0.0.1",
-            API_PORT: String(port),
-            SHUTDOWN_TIMEOUT_MS: "5000",
-          },
+          env: apiChildEnv({ path: path_, runtimeUrl: unreachableUrl, port }),
           ready: target.ready,
           signal,
           whenReady: async () => {
@@ -224,13 +211,7 @@ async function main(): Promise<number> {
       }
       const worker = await run({
         entry: target.entry,
-        env: {
-          PATH: path_,
-          RUNTIME_DATABASE_URL: runtimeUrl,
-          LOG_LEVEL: "info",
-          SHUTDOWN_TIMEOUT_MS: "5000",
-          ...WORKER_MAIL_ENV,
-        },
+        env: workerChildEnv({ path: path_, runtimeUrl }),
         ready: target.ready,
         signal,
       });
@@ -246,13 +227,7 @@ async function main(): Promise<number> {
   // With no reachable database the worker must say so, exit 69 (unavailable, restartable) and print no password.
   const unreachable = await run({
     entry: "apps/worker/dist/src/main.js",
-    env: {
-      PATH: path_,
-      RUNTIME_DATABASE_URL: unreachableUrl,
-      LOG_LEVEL: "info",
-      SHUTDOWN_TIMEOUT_MS: "5000",
-      ...WORKER_MAIL_ENV,
-    },
+    env: workerChildEnv({ path: path_, runtimeUrl: unreachableUrl }),
   });
   record(
     "worker startup failure",

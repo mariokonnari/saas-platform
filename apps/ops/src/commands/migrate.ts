@@ -55,6 +55,10 @@ export async function runMigrate(
     io.out(
       `ops migrate: the job queues are in place (${created.length} created, ${updated.length} updated, ${unchanged.length} unchanged).`,
     );
+    const schedules = result.queues.schedules;
+    io.out(
+      `ops migrate: the job schedules are in place (${schedules.created.length} created, ${schedules.updated.length} updated, ${schedules.unchanged.length} unchanged, ${schedules.removed.length} removed).`,
+    );
     return EXIT_OK;
   } catch (error) {
     io.err(`ops migrate: failed. ${describeFailure(error, secrets)}`);

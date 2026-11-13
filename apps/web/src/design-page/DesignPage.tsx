@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import {
   compositeOver,
   contrastRatio,
@@ -79,11 +79,17 @@ function Swatch({ name }: { name: string }) {
   );
 }
 
+// The scroll box is focusable and named by the caption, as the Table component's is (design principles section 3): at 390 px these tables
+// scroll sideways, and a keyboard user must be able to reach them to scroll (axe scrollable-region-focusable, found by the real-browser
+// pass of auth stop 8a; jsdom has no layout, so no scroll, so no finding).
 function Table({ caption, children }: { caption: string; children: ReactNode }) {
+  const captionId = useId();
   return (
-    <div className="overflow-x-auto">
+    <div role="group" aria-labelledby={captionId} tabIndex={0} className="overflow-x-auto">
       <table className="w-full border-collapse text-small">
-        <caption className="pb-2 text-left text-muted">{caption}</caption>
+        <caption id={captionId} className="pb-2 text-left text-muted">
+          {caption}
+        </caption>
         {children}
       </table>
     </div>

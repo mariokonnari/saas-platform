@@ -51,7 +51,12 @@ function expectNoSecrets(text: string) {
 }
 
 describe("ops migrate", () => {
-  const queues = { created: ["email.send.dead", "email.send"], updated: [], unchanged: [] };
+  const queues = {
+    created: ["email.send.dead", "email.send"],
+    updated: [],
+    unchanged: [],
+    schedules: { created: ["auth.cleanup"], updated: [], unchanged: [], removed: [] },
+  };
   const ok = async () => ({
     jobsSchema: { before: null, after: 30 },
     grantedJobTables: 14,
@@ -75,6 +80,9 @@ describe("ops migrate", () => {
     expect(lines.join("\n")).toContain("installed (version 30)");
     expect(lines.join("\n")).toContain(
       "the job queues are in place (2 created, 0 updated, 0 unchanged)",
+    );
+    expect(lines.join("\n")).toContain(
+      "the job schedules are in place (1 created, 0 updated, 0 unchanged, 0 removed)",
     );
     expectNoSecrets(lines.join("\n"));
   });

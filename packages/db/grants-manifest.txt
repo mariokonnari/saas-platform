@@ -9,8 +9,14 @@
 # Known limit (note N83): PostgreSQL gives every role EXECUTE on a new function, so each pg-boss function
 # below is granted to PUBLIC. A role still needs USAGE on schema pgboss to call one, and only the runtime
 # and migration roles have it.
+column public.auth_tokens.consumed_at owner=saas_migration grants: saas_runtime=UPDATE
 column public.projects.name owner=saas_migration grants: saas_runtime=UPDATE
 column public.projects.updated_at owner=saas_migration grants: saas_runtime=UPDATE
+column public.sessions.idle_expires_at owner=saas_migration grants: saas_runtime=UPDATE
+column public.sessions.last_seen_at owner=saas_migration grants: saas_runtime=UPDATE
+column public.user_credentials.password_changed_at owner=saas_migration grants: saas_runtime=UPDATE
+column public.user_credentials.password_hash owner=saas_migration grants: saas_runtime=UPDATE
+column public.users.email_verified_at owner=saas_migration grants: saas_runtime=UPDATE
 function pgboss.create_queue(queue_name text, options jsonb) owner=saas_migration grants: PUBLIC=EXECUTE
 function pgboss.delete_queue(queue_name text) owner=saas_migration grants: PUBLIC=EXECUTE
 function pgboss.job_now() owner=saas_migration grants: PUBLIC=EXECUTE
@@ -34,7 +40,11 @@ table pgboss.schedule owner=saas_migration grants: saas_runtime=DELETE,INSERT,SE
 table pgboss.subscription owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
 table pgboss.version owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
 table pgboss.warning owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
+table public.auth_tokens owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT
 table public.memberships owner=saas_migration grants: saas_runtime=SELECT
 table public.organizations owner=saas_migration grants: saas_runtime=SELECT
 table public.projects owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT
+table public.rate_limits owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
+table public.sessions owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT
+table public.user_credentials owner=saas_migration grants: saas_runtime=INSERT,SELECT
 table public.users owner=saas_migration grants: saas_runtime=INSERT,SELECT

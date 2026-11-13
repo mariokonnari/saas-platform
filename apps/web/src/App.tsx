@@ -1,32 +1,23 @@
-import { useEffect, useState } from "react";
-import { fetchHealth } from "./health.js";
+import { RouterProvider, type createBrowserRouter } from "react-router";
+import type { ApiClient } from "./api/client.js";
+import { PageFocusProvider } from "./navigation/page-focus.js";
+import { SessionProvider } from "./session/session.js";
 
-type ApiStatus = "checking" | "ok" | "unreachable";
+// The app (auth stop 7a): the session around the router. main.tsx builds both; a test builds them with a fake API and a memory router.
+// Stop 8a: the record of the first page shown, so focus moves to the heading after a page change and not on the first load.
 
-// Still a placeholder page: no product screens before the design foundation is finished. It now takes
-// its look from the tokens (docs/design-principles.md), only through semantic token classes.
-export function App() {
-  const [status, setStatus] = useState<ApiStatus>("checking");
-
-  useEffect(() => {
-    let active = true;
-    fetchHealth().then(
-      () => active && setStatus("ok"),
-      () => active && setStatus("unreachable"),
-    );
-    return () => {
-      active = false;
-    };
-  }, []);
-
+export function App({
+  client,
+  router,
+}: {
+  client: ApiClient;
+  router: ReturnType<typeof createBrowserRouter>;
+}) {
   return (
-    <main className="mx-auto flex max-w-page flex-col gap-4 px-4 py-12">
-      <h1 className="text-display">SaaS platform</h1>
-      <p className="text-body text-muted">Scaffold placeholder. No features yet.</p>
-      <p className="text-small border-t border-hairline pt-4 font-medium">
-        API status:{" "}
-        <span className={status === "unreachable" ? "text-danger" : "text-accent"}>{status}</span>
-      </p>
-    </main>
+    <SessionProvider client={client}>
+      <PageFocusProvider>
+        <RouterProvider router={router} />
+      </PageFocusProvider>
+    </SessionProvider>
   );
 }

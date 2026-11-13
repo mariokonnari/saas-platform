@@ -1,0 +1,35 @@
+sequenceDiagram
+    %% ADR 0013, stop 3b: one request through the guards, as built (apps/api, 2026-11-09). All of it runs in one preParsing hook, before a body byte is read.
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    autonumber
+    participant B as Browser
+    participant G as Guards (preParsing hook)
+    participant DB as PostgreSQL (runtime role)
+    participant H as Handler
+
+    B->>G: request, with the cookie and the headers
+    alt the method is POST, PUT, PATCH, DELETE or any other non-safe one (not GET, HEAD or OPTIONS)
+        Note over G: layer 1. Sec-Fetch-Site, if present, must be same-origin. Origin, if present, must equal the app origin. Both absent is refused. A Content-Type must be JSON, and a body needs one
+        alt layer 1 refuses
+            G-->>B: 403 csrf_rejected, with no database read
+        end
+    end
+    alt the route's policy is session
+        Note over G: read the cookie. A malformed one is not looked up. Otherwise hash it with SHA-256
+        G->>DB: findValid(digest, touch interval, idle lifetime)
+        Note over DB: the database's now() decides expiry, on both clocks, and slides the idle expiry only when due
+        alt no cookie, malformed, unknown, deleted or expired
+            DB-->>G: nothing
+            G-->>B: the one 401, which clears the cookie
+        else alive
+            DB-->>G: user id and CSRF token
+            alt a non-safe method and X-CSRF-Token differs (compared in constant time)
+                G-->>B: 403 csrf_rejected
+            end
+            Note over G: the request carries the identity
+        end
+    else the route's policy is public
+        Note over G,DB: the session table is never read
+    end
+    G->>H: the handler runs
+    H-->>B: the answer, with nosniff, and no-store under /auth

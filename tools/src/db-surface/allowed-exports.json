@@ -1,4 +1,5 @@
 [
+  "AuthCleanupCounts",
   "Database",
   "EnqueueResult",
   "JobContext",
@@ -17,9 +18,11 @@
   "Project",
   "ProjectName",
   "Role",
+  "SessionIdentity",
   "UnscopedScope",
   "User",
   "VerifiedContext",
+  "cleanupExpiredAuth",
   "createDatabase",
   "createJobWorker",
   "jobWorkerPoolSize",

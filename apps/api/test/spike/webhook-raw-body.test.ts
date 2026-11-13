@@ -1,9 +1,13 @@
+import { randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import net from "node:net";
 import Stripe from "stripe";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { rawBodyParser } from "../../spike/webhook.js";
 import { FAKE_SECRET, appCloser, buildFixtureApp, comparable } from "./support.js";
+
+// Generated on every run (CLAUDE.md rule 15, note N225): no source file holds a value that looks like a credential.
+const ANOTHER_SECRET = `whsec_${randomBytes(12).toString("hex")}`;
 
 // Runnable spike, sub-step E, item 4 (assumption 6, checklist S10, ADR 0006 rule 1; assumption 23 for the
 // signing helper). The webhook gets the RAW body through a content-type parser scoped to its own plugin.
@@ -102,7 +106,7 @@ describe("a tampered body, a missing header and an old timestamp are rejected wi
     ["an empty signature header", () => ({ body: payload, header: "" })],
     [
       "a signature made with another secret",
-      () => ({ body: payload, header: sign(payload, { secret: "whsec_FAKE_another" }) }),
+      () => ({ body: payload, header: sign(payload, { secret: ANOTHER_SECRET }) }),
     ],
     [
       "a timestamp older than the tolerance (10 minutes)",
@@ -142,7 +146,7 @@ describe("a tampered body, a missing header and an old timestamp are rejected wi
   it("the secret is not in any response", async () => {
     const { app } = await ready();
     const ok = await post(app, payload, sign(payload));
-    const bad = await post(app, payload, sign(payload, { secret: "whsec_FAKE_another" }));
+    const bad = await post(app, payload, sign(payload, { secret: ANOTHER_SECRET }));
     expect(ok.body + bad.body).not.toContain(FAKE_SECRET);
   });
 });
@@ -214,7 +218,7 @@ describe("the log contains neither the signature, nor the secret, nor the payloa
     await post(app, payload, valid);
     await post(app, payload.replace("sub_fake", "sub_evil"), valid);
     await post(app, payload, undefined);
-    await post(app, payload, sign(payload, { secret: "whsec_FAKE_another" }));
+    await post(app, payload, sign(payload, { secret: ANOTHER_SECRET }));
     await post(app, payload, sign(payload, { timestamp: now() - 600 }));
     return valid;
   }
@@ -228,7 +232,7 @@ describe("the log contains neither the signature, nor the secret, nor the payloa
     expect(signatures.length).toBeGreaterThan(0);
     for (const leak of [
       FAKE_SECRET,
-      "whsec_FAKE_another",
+      ANOTHER_SECRET,
       ...signatures,
       validHeader,
       "sub_fake_PAYLOAD_MARKER",
@@ -249,7 +253,7 @@ describe("the log contains neither the signature, nor the secret, nor the payloa
           scope.addContentTypeParser("application/json", { parseAs: "buffer" }, rawBodyParser);
           scope.post(
             "/unsafe/stripe",
-            { config: { policy: { kind: "public" } } },
+            { config: { spikePolicy: { kind: "public" } } },
             async (request) =>
               Stripe.webhooks.constructEvent(
                 request.body as Buffer,
