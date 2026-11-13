@@ -178,8 +178,12 @@ describe("1. the runtime role cannot change the schema; the migration role can",
   });
 });
 
-describe("2. the erasure role reaches nothing", SLOW, () => {
-  it("connects, and is refused on every table, sequence and function outside the system schemas, and on every kind of change", async () => {
+// Since audit foundation stop 2 (migration 0005, ADR 0010) the erasure role holds exactly USAGE on schema audit and
+// SELECT and DELETE on audit.audit_subjects, its one table. Everything else is still attempted here and refused.
+const ERASURE_TABLE = "audit.audit_subjects";
+
+describe("2. the erasure role reaches audit.audit_subjects and nothing else", SLOW, () => {
+  it("connects, reads its one table, and is refused on every other table, partition, sequence and function outside the system schemas, and on every kind of change", async () => {
     const clone = await cloneWithTable();
     const objects = await as(clone, "admin", async (admin) => {
       const relations = await admin.query<{ name: string; kind: string }>(
@@ -197,9 +201,19 @@ describe("2. the erasure role reaches nothing", SLOW, () => {
     });
     expect(objects.relations.length).toBeGreaterThan(15); // the loop below saw the whole schema
 
+    expect(objects.relations.map((relation) => relation.name)).toContain(ERASURE_TABLE);
+    expect(objects.relations.map((relation) => relation.name)).toContain(
+      "audit.audit_subjects_default",
+    );
+
     await as(clone, "erasure", async (erasure) => {
       expect((await erasure.query("SELECT current_user AS u")).rows[0].u).toBe(ROLE_NAMES.erasure); // it can connect
+      // Its one table, through the parent (a partition is refused below: privileges are checked on what is named).
+      expect(
+        (await erasure.query(`SELECT count(*)::int AS n FROM ${ERASURE_TABLE}`)).rows[0].n,
+      ).toBe(0);
       for (const { name, kind } of objects.relations) {
+        if (name === ERASURE_TABLE) continue;
         const action =
           kind === "S" ? `SELECT last_value FROM ${name}` : `SELECT 1 FROM ${name} LIMIT 1`;
         const failure = await refused(() => erasure.query(action));
@@ -218,7 +232,8 @@ describe("2. the erasure role reaches nothing", SLOW, () => {
         const failure = await refused(() => erasure.query(statement));
         expect(failure.code, statement).toBe(PERMISSION_DENIED);
       }
-      // PostgreSQL gives PUBLIC the right to run a new function, but without USAGE on its schema nobody can call it.
+      // PostgreSQL gives PUBLIC the right to run a new function, but without USAGE on its schema nobody can call it;
+      // in schema audit, where the role has USAGE, migration 0005 revoked EXECUTE on the trigger functions from PUBLIC.
       for (const fn of objects.functions) {
         const open = fn.indexOf("(");
         const args = fn.slice(open + 1, -1);
@@ -234,7 +249,7 @@ describe("2. the erasure role reaches nothing", SLOW, () => {
       }
     });
 
-    // The same facts from the catalog: no privilege of any kind, on any relation or schema.
+    // The same facts from the catalog: exactly its one table's SELECT and DELETE, and USAGE on that table's schema.
     const held = await as(
       clone,
       "admin",
@@ -242,14 +257,15 @@ describe("2. the erasure role reaches nothing", SLOW, () => {
         (
           await admin.query(
             `SELECT
-             (SELECT count(*)::int FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
-                     unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) p
-               WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%'
-                 AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
-                 AND has_table_privilege($1, c.oid, p)) AS table_privileges,
-             (SELECT count(*)::int FROM pg_namespace n, unnest(ARRAY['USAGE','CREATE']) p
-               WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%'
-                 AND has_schema_privilege($1, n.oid, p)) AS schema_privileges,
+             ARRAY(SELECT format('%I.%I', n.nspname, c.relname) || ' ' || p
+                     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
+                          unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) p
+                    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%'
+                      AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+                      AND has_table_privilege($1, c.oid, p) ORDER BY 1) AS table_privileges,
+             ARRAY(SELECT n.nspname || ' ' || p FROM pg_namespace n, unnest(ARRAY['USAGE','CREATE']) p
+                    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%'
+                      AND has_schema_privilege($1, n.oid, p) ORDER BY 1) AS schema_privileges,
              has_database_privilege($1, current_database(), 'CONNECT') AS can_connect,
              has_database_privilege($1, current_database(), 'CREATE') AS can_create,
              has_database_privilege($1, current_database(), 'TEMP') AS can_temp`,
@@ -258,8 +274,8 @@ describe("2. the erasure role reaches nothing", SLOW, () => {
         ).rows[0],
     );
     expect(held).toEqual({
-      table_privileges: 0,
-      schema_privileges: 0,
+      table_privileges: [`${ERASURE_TABLE} DELETE`, `${ERASURE_TABLE} SELECT`],
+      schema_privileges: ["audit USAGE"],
       can_connect: true,
       can_create: false,
       can_temp: false,

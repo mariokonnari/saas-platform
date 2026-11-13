@@ -15,12 +15,13 @@ import { trackClones } from "./support/harness.js";
 
 // The table-classification test (ADR 0001 rule 6, data foundation sub-step 4). It reads the catalog of a clone of
 // the template that the real `ops migrate` built, and compares it with src/schema/classification.ts:
-//   - every table of schema `public` is declared tenant-owned or global, with a reason; an undeclared one fails;
-//   - every other schema is declared infrastructure as a whole, with a reason; an unknown one fails;
+//   - every table of schema `public` and of a `tenant-tables` schema (`audit`) is declared tenant-owned or global, keyed
+//     `schema.table`, with a reason; an undeclared one fails (audit foundation stop 2, decision D1);
+//   - every other schema is declared, with a reason; an unknown one fails; an `infrastructure` schema covers its tables
+//     as a whole and may not hold a tenant column, and a `tenant-tables` schema covers none;
 //   - a tenant-owned table other than the root has organization_id NOT NULL with a foreign key to organizations;
-//   - a foreign key between two tenant-owned tables (the root aside) pairs organization_id with organization_id.
-// The last rule has no real instance yet (no table is a child of a tenant-owned table), so it is shown on scratch
-// tables. Every control below creates its scratch objects inside a transaction that is rolled back, on the one
+//   - a foreign key between two tenant-owned tables (the root aside), in any schema, pairs organization_id with
+//     organization_id. Its real instance is audit.audit_subjects -> audit.audit_logs; the failures are scratch tables. Every control below creates its scratch objects inside a transaction that is rolled back, on the one
 // clone, and the last test shows the clone is unchanged.
 
 const template = inject("saasTemplate");
@@ -68,25 +69,33 @@ const withTables = (extra: Record<string, TableDeclaration>) => ({
 });
 
 describe("the real database, as built by `ops migrate`", () => {
-  it("holds the eight tables and the two other schemas (so an empty read cannot pass)", () => {
-    expect(real.tables.map((table) => table.name)).toEqual([
-      "auth_tokens",
-      "memberships",
-      "organizations",
-      "projects",
-      "rate_limits",
-      "sessions",
-      "user_credentials",
-      "users",
+  it("holds the ten declared tables and the three other schemas (so an empty read cannot pass)", () => {
+    expect(
+      real.tables
+        .filter((table) => table.schema === "public" || table.schema === "audit")
+        .map((table) => table.key),
+    ).toEqual([
+      "audit.audit_logs",
+      "audit.audit_subjects",
+      "public.auth_tokens",
+      "public.memberships",
+      "public.organizations",
+      "public.projects",
+      "public.rate_limits",
+      "public.sessions",
+      "public.user_credentials",
+      "public.users",
     ]);
-    expect(real.schemas).toEqual(["drizzle", "pgboss"]);
+    expect(real.schemas).toEqual(["audit", "drizzle", "pgboss"]);
+    // The infrastructure schemas are read too (their tables are checked for tenant columns).
+    expect(real.tables.some((table) => table.key === "pgboss.job")).toBe(true);
   });
 
   it("the four auth tables (ADR 0013) are global, and none of them has an organization_id", () => {
     for (const name of ["user_credentials", "sessions", "auth_tokens", "rate_limits"]) {
-      expect(TABLE_DECLARATIONS[name]?.kind, name).toBe("global");
+      expect(TABLE_DECLARATIONS[`public.${name}`]?.kind, name).toBe("global");
       expect(
-        real.tables.find((table) => table.name === name)?.columns.has("organization_id"),
+        real.tables.find((table) => table.key === `public.${name}`)?.columns.has("organization_id"),
         name,
       ).toBe(false);
     }
@@ -97,16 +106,18 @@ describe("the real database, as built by `ops migrate`", () => {
   });
 
   it("the tenant root is organizations, scoped by its own id, and it has no organization_id", () => {
-    expect(TABLE_DECLARATIONS["organizations"]).toMatchObject({
+    expect(TABLE_DECLARATIONS["public.organizations"]).toMatchObject({
       kind: "tenant-owned",
       scopedBy: "id",
     });
     expect(
-      real.tables.find((table) => table.name === "organizations")?.columns.has("organization_id"),
+      real.tables
+        .find((table) => table.key === "public.organizations")
+        ?.columns.has("organization_id"),
     ).toBe(false);
-    expect(TABLE_DECLARATIONS["users"]?.kind).toBe("global");
+    expect(TABLE_DECLARATIONS["public.users"]?.kind).toBe("global");
     expect(
-      real.tables.find((table) => table.name === "users")?.columns.has("organization_id"),
+      real.tables.find((table) => table.key === "public.users")?.columns.has("organization_id"),
     ).toBe(false);
   });
 });
@@ -123,18 +134,20 @@ describe("every table of public must be declared", () => {
     expect(
       problems(
         real,
-        withTables({ scratch_ghost: { kind: "global", reason: "Declared and not there." } }),
+        withTables({
+          "public.scratch_ghost": { kind: "global", reason: "Declared and not there." },
+        }),
       ),
-    ).toEqual(["stale-table: scratch_ghost is declared and has no table in public"]);
+    ).toEqual(["stale-table: public.scratch_ghost is declared and has no table"]);
   });
 
   it("a declaration without a reason fails, and so does a reason on two lines", () => {
-    expect(problems(real, withTables({ users: { kind: "global", reason: "   " } }))).toEqual([
-      "reason: table users needs a one-line reason",
-    ]);
-    expect(problems(real, withTables({ users: { kind: "global", reason: "one\ntwo" } }))).toEqual([
-      "reason: table users needs a one-line reason",
-    ]);
+    expect(
+      problems(real, withTables({ "public.users": { kind: "global", reason: "   " } })),
+    ).toEqual(["reason: table public.users needs a one-line reason"]);
+    expect(
+      problems(real, withTables({ "public.users": { kind: "global", reason: "one\ntwo" } })),
+    ).toEqual(["reason: table public.users needs a one-line reason"]);
   });
 
   it("a partitioned table is one table: the parent must be declared and its partitions are not asked about", async () => {
@@ -146,7 +159,9 @@ describe("every table of public must be declared", () => {
     expect(problems(catalog)).toEqual([
       "undeclared-table: public.scratch_events is not declared in classification.ts",
     ]);
-    expect(problems(catalog, withTables({ scratch_events: scratchTenantOwned }))).toEqual([]);
+    expect(problems(catalog, withTables({ "public.scratch_events": scratchTenantOwned }))).toEqual(
+      [],
+    );
   });
 });
 
@@ -188,7 +203,7 @@ describe("every other schema must be declared as a whole", () => {
 });
 
 describe("a tenant-owned table needs organization_id NOT NULL with a foreign key to organizations", () => {
-  const declared = withTables({ scratch_notes: scratchTenantOwned });
+  const declared = withTables({ "public.scratch_notes": scratchTenantOwned });
 
   it("control: a tenant-owned table with the column, NOT NULL and the foreign key passes", async () => {
     const catalog = await catalogWith(
@@ -200,8 +215,8 @@ describe("a tenant-owned table needs organization_id NOT NULL with a foreign key
   it("no organization_id column fails", async () => {
     const catalog = await catalogWith("CREATE TABLE scratch_notes (id uuid PRIMARY KEY)");
     expect(problems(catalog, declared)).toEqual([
-      "tenant-column: scratch_notes is tenant-owned and has no organization_id column",
-      "tenant-fk: scratch_notes.organization_id has no foreign key to organizations(id)",
+      "tenant-column: public.scratch_notes is tenant-owned and has no organization_id column",
+      "tenant-fk: public.scratch_notes.organization_id has no foreign key to public.organizations(id)",
     ]);
   });
 
@@ -210,7 +225,7 @@ describe("a tenant-owned table needs organization_id NOT NULL with a foreign key
       "CREATE TABLE scratch_notes (id uuid PRIMARY KEY, organization_id uuid REFERENCES organizations(id))",
     );
     expect(problems(catalog, declared)).toEqual([
-      "tenant-column: scratch_notes.organization_id is nullable and must be NOT NULL",
+      "tenant-column: public.scratch_notes.organization_id is nullable and must be NOT NULL",
     ]);
   });
 
@@ -219,7 +234,7 @@ describe("a tenant-owned table needs organization_id NOT NULL with a foreign key
       "CREATE TABLE scratch_notes (id uuid PRIMARY KEY, organization_id uuid NOT NULL)",
     );
     expect(problems(catalog, declared)).toEqual([
-      "tenant-fk: scratch_notes.organization_id has no foreign key to organizations(id)",
+      "tenant-fk: public.scratch_notes.organization_id has no foreign key to public.organizations(id)",
     ]);
   });
 
@@ -228,7 +243,7 @@ describe("a tenant-owned table needs organization_id NOT NULL with a foreign key
       "CREATE TABLE scratch_notes (id uuid PRIMARY KEY, organization_id uuid NOT NULL REFERENCES users(id))",
     );
     expect(problems(catalog, declared)).toEqual([
-      "tenant-fk: scratch_notes.organization_id has no foreign key to organizations(id)",
+      "tenant-fk: public.scratch_notes.organization_id has no foreign key to public.organizations(id)",
     ]);
   });
 
@@ -237,7 +252,7 @@ describe("a tenant-owned table needs organization_id NOT NULL with a foreign key
     expect(
       problems(
         catalog,
-        withTables({ scratch_plain: { kind: "global", reason: "A scratch table." } }),
+        withTables({ "public.scratch_plain": { kind: "global", reason: "A scratch table." } }),
       ),
     ).toEqual([]);
   });
@@ -248,19 +263,19 @@ describe("a tenant-owned table needs organization_id NOT NULL with a foreign key
       scopedBy: "id",
       reason: "Not a root.",
     };
-    expect(problems(real, withTables({ projects: second }))).toEqual([
-      "root: exactly one table may be scoped by its own id, and it is organizations; found [organizations, projects]",
+    expect(problems(real, withTables({ "public.projects": second }))).toEqual([
+      "root: exactly one table may be scoped by its own id, and it is public.organizations; found [public.organizations, public.projects]",
     ]);
-    expect(problems(real, withTables({ organizations: scratchTenantOwned }))).toEqual([
-      "root: exactly one table may be scoped by its own id, and it is organizations; found []",
-      "tenant-column: organizations is tenant-owned and has no organization_id column",
-      "tenant-fk: organizations.organization_id has no foreign key to organizations(id)",
+    expect(problems(real, withTables({ "public.organizations": scratchTenantOwned }))).toEqual([
+      "root: exactly one table may be scoped by its own id, and it is public.organizations; found []",
+      "tenant-column: public.organizations is tenant-owned and has no organization_id column",
+      "tenant-fk: public.organizations.organization_id has no foreign key to public.organizations(id)",
     ]);
   });
 });
 
 describe("a foreign key between two tenant-owned tables must pair organization_id", () => {
-  const declared = withTables({ scratch_tasks: scratchTenantOwned });
+  const declared = withTables({ "public.scratch_tasks": scratchTenantOwned });
   const child = (key: string) => `
     CREATE TABLE scratch_tasks (
       id uuid PRIMARY KEY,
@@ -282,7 +297,7 @@ describe("a foreign key between two tenant-owned tables must pair organization_i
       ),
     );
     expect(problems(catalog, declared)).toEqual([
-      "composite-fk: scratch_tasks.scratch_tasks_project_fk references tenant-owned projects(id) without pairing organization_id with organization_id",
+      "composite-fk: public.scratch_tasks.scratch_tasks_project_fk references tenant-owned public.projects(id) without pairing organization_id with organization_id",
     ]);
   });
 
@@ -293,7 +308,7 @@ describe("a foreign key between two tenant-owned tables must pair organization_i
       ),
     );
     expect(problems(catalog, declared)).toEqual([
-      "composite-fk: scratch_tasks.scratch_tasks_project_fk references tenant-owned projects(organization_id, id) without pairing organization_id with organization_id",
+      "composite-fk: public.scratch_tasks.scratch_tasks_project_fk references tenant-owned public.projects(organization_id, id) without pairing organization_id with organization_id",
     ]);
   });
 
@@ -306,9 +321,122 @@ describe("a foreign key between two tenant-owned tables must pair organization_i
   });
 
   it("a key to a global table is not asked to pair (projects.created_by_user_id passes for real)", () => {
-    const projects = real.tables.find((table) => table.name === "projects");
+    const projects = real.tables.find((table) => table.key === "public.projects");
     expect(projects?.foreignKeys.some((key) => key.referencedTable === "users")).toBe(true);
     expect(problems(real).join("\n")).toBe("");
+  });
+});
+
+describe("the audit schema: its tables are declared one by one (decision D1, note N131 (c))", () => {
+  const withSchemas = (extra: Record<string, SchemaDeclaration>) => ({
+    ...SCHEMA_DECLARATIONS,
+    ...extra,
+  });
+  const auditTables = ["audit.audit_logs", "audit.audit_subjects"];
+
+  it("the audit schema is declared tenant-tables, and both audit tables are tenant-owned, scoped by organization_id", () => {
+    expect(SCHEMA_DECLARATIONS["audit"]?.kind).toBe("tenant-tables");
+    for (const key of auditTables) {
+      expect(TABLE_DECLARATIONS[key], key).toMatchObject({
+        kind: "tenant-owned",
+        scopedBy: "organization_id",
+      });
+    }
+  });
+
+  it("control: an undeclared scratch table in audit fails, while one in pgboss (infrastructure) does not", async () => {
+    const catalog = await catalogWith(
+      "CREATE TABLE audit.scratch_undeclared (id uuid PRIMARY KEY); CREATE TABLE pgboss.scratch_plain (id int)",
+    );
+    expect(problems(catalog)).toEqual([
+      "undeclared-table: audit.scratch_undeclared is not declared in classification.ts",
+    ]);
+  });
+
+  it("the audit schema declared infrastructure as a whole fails: its table lines are refused, and without them its tenant columns are", () => {
+    // The kind changed and the table lines kept: the lines sit in a schema that covers its tables, which is refused.
+    expect(
+      problems(
+        real,
+        TABLE_DECLARATIONS,
+        withSchemas({ audit: { kind: "infrastructure", reason: "A mutation." } }),
+      ),
+    ).toEqual([
+      "table-schema: audit.audit_logs is declared, and schema audit is infrastructure: only public and a tenant-tables schema hold declared tables",
+      "table-schema: audit.audit_subjects is declared, and schema audit is infrastructure: only public and a tenant-tables schema hold declared tables",
+      "infrastructure-tenant: audit.audit_logs is in infrastructure schema audit and has a foreign key to public.organizations: tenant data needs its own declaration",
+      "infrastructure-tenant: audit.audit_subjects is in infrastructure schema audit and has a foreign key to public.organizations: tenant data needs its own declaration",
+    ]);
+    // The kind changed and the table lines removed too: the tables still carry tenant data, so it still fails.
+    const withoutAudit = Object.fromEntries(
+      Object.entries(TABLE_DECLARATIONS).filter(([key]) => !key.startsWith("audit.")),
+    );
+    expect(
+      problems(
+        real,
+        withoutAudit,
+        withSchemas({ audit: { kind: "infrastructure", reason: "A mutation." } }),
+      ),
+    ).toEqual([
+      "infrastructure-tenant: audit.audit_logs is in infrastructure schema audit and has a foreign key to public.organizations: tenant data needs its own declaration",
+      "infrastructure-tenant: audit.audit_subjects is in infrastructure schema audit and has a foreign key to public.organizations: tenant data needs its own declaration",
+    ]);
+  });
+
+  it("an infrastructure schema holding a table with an organization_id fails, even with no foreign key", async () => {
+    const catalog = await catalogWith("CREATE TABLE pgboss.scratch_tenant (organization_id uuid)");
+    expect(problems(catalog)).toEqual([
+      "infrastructure-tenant: pgboss.scratch_tenant is in infrastructure schema pgboss and has an organization_id column: tenant data needs its own declaration",
+    ]);
+  });
+
+  it("an audit table's line removed is reported undeclared, and a key without its schema is refused", () => {
+    const withoutSubjects = Object.fromEntries(
+      Object.entries(TABLE_DECLARATIONS).filter(([key]) => key !== "audit.audit_subjects"),
+    );
+    expect(problems(real, withoutSubjects)).toEqual([
+      "undeclared-table: audit.audit_subjects is not declared in classification.ts",
+    ]);
+    expect(problems(real, withTables({ users: { kind: "global", reason: "No schema." } }))).toEqual(
+      ["table-key: users must be written schema.table"],
+    );
+  });
+
+  it("the real cross-schema key audit_subjects -> audit_logs pairs organization_id, and the rule reads it", () => {
+    const subjects = real.tables.find((table) => table.key === "audit.audit_subjects");
+    const toLogs = subjects?.foreignKeys.filter(
+      (key) => key.referencedSchema === "audit" && key.referencedTable === "audit_logs",
+    );
+    expect(toLogs?.map((key) => [key.columns, key.referencedColumns])).toEqual([
+      [
+        ["organization_id", "audit_log_id", "occurred_at"],
+        ["organization_id", "id", "occurred_at"],
+      ],
+    ]);
+    expect(problems(real).join("\n")).toBe("");
+  });
+
+  it("a key to audit.audit_logs that leaves out organization_id fails (control: the paired key passes)", async () => {
+    const declared = withTables({ "audit.scratch_child": scratchTenantOwned });
+    const child = (key: string) => `
+      CREATE TABLE audit.scratch_child (
+        organization_id uuid NOT NULL REFERENCES public.organizations (id),
+        audit_log_id uuid NOT NULL, occurred_at timestamptz NOT NULL,
+        ${key})`;
+    const paired = await catalogWith(
+      child(
+        "FOREIGN KEY (organization_id, audit_log_id, occurred_at) REFERENCES audit.audit_logs (organization_id, id, occurred_at)",
+      ),
+    );
+    expect(problems(paired, declared)).toEqual([]);
+    const unpaired = await catalogWith(
+      child(
+        "CONSTRAINT scratch_child_event_fk FOREIGN KEY (audit_log_id, occurred_at) REFERENCES audit.audit_logs (id, occurred_at)",
+      ),
+    );
+    expect(problems(unpaired, declared)).toEqual([
+      "composite-fk: audit.scratch_child.scratch_child_event_fk references tenant-owned audit.audit_logs(id, occurred_at) without pairing organization_id with organization_id",
+    ]);
   });
 });
 
@@ -346,7 +474,7 @@ describe("a view, a materialized view or a foreign table in public must be decla
     expect(
       problems(
         catalog,
-        withTables({ scratch_view: { kind: "global", reason: "A scratch view." } }),
+        withTables({ "public.scratch_view": { kind: "global", reason: "A scratch view." } }),
       ),
     ).toEqual([]);
   });
@@ -355,9 +483,9 @@ describe("a view, a materialized view or a foreign table in public must be decla
     const catalog = await catalogWith(
       "CREATE VIEW scratch_view AS SELECT id, organization_id FROM projects",
     );
-    expect(problems(catalog, withTables({ scratch_view: scratchTenantOwned }))).toEqual([
-      "tenant-column: scratch_view.organization_id is nullable and must be NOT NULL",
-      "tenant-fk: scratch_view.organization_id has no foreign key to organizations(id)",
+    expect(problems(catalog, withTables({ "public.scratch_view": scratchTenantOwned }))).toEqual([
+      "tenant-column: public.scratch_view.organization_id is nullable and must be NOT NULL",
+      "tenant-fk: public.scratch_view.organization_id has no foreign key to public.organizations(id)",
     ]);
   });
 });
@@ -365,7 +493,7 @@ describe("a view, a materialized view or a foreign table in public must be decla
 describe("the controls leave nothing behind", () => {
   it("the clone is exactly as it was: every scratch object was rolled back", async () => {
     const after = await readClassificationCatalog(client);
-    expect(after.tables.map((table) => table.name)).toEqual(real.tables.map((table) => table.name));
+    expect(after.tables.map((table) => table.key)).toEqual(real.tables.map((table) => table.key));
     expect(after.schemas).toEqual(real.schemas);
     expect(problems(after).join("\n")).toBe("");
   });

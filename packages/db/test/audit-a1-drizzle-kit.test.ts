@@ -28,10 +28,12 @@ const SLOW = { timeout: 300_000 };
 const databases = trackThrowawayDatabases();
 afterAll(() => databases.finish(), 120_000);
 
-/** The stand-in: what the audit migration will look like, in schema `audit`, plus one hand-written partitioned table in `public`. */
+/**
+ * The stand-in: a hand-written partitioned table in schema `audit`, plus one in `public`. Since stop 2 the copied folder
+ * holds the real `0005_audit`, which creates the schema, so the stand-in (the next migration) only adds tables to it.
+ */
 const STAND_IN = `-- HAND-WRITTEN (audit foundation stop 1, the A1 re-proof): drizzle-kit cannot express PARTITION BY.
-CREATE SCHEMA "audit";
---> statement-breakpoint
+-- Schema audit comes from 0005_audit (stop 2).
 CREATE TABLE "audit"."a1_events" (
 	"id" uuid DEFAULT gen_random_uuid() NOT NULL,
 	"occurred_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -91,13 +93,14 @@ describe("A1: a hand-written PARTITION BY migration survives drizzle-kit generat
   it("generate --custom adds one empty migration (SQL, snapshot, journal entry); filled with partitioned tables, a second generate says No schema changes and writes nothing", async () => {
     const folder = await folderWithStandIn();
     try {
-      // RESULT: one .sql file, one snapshot and a changed journal (what --custom makes).
-      expect(folder.custom).toMatch(/^0005_a1_stand_in\.sql$/);
-      expect(listFiles(folder.migrations)).toContain("meta/0005_snapshot.json");
+      // RESULT: one .sql file, one snapshot and a changed journal (what --custom makes). It is 0006 since stop 2: the
+      // real folder's 0005 is the audit migration, itself made the same way.
+      expect(folder.custom).toMatch(/^0006_a1_stand_in\.sql$/);
+      expect(listFiles(folder.migrations)).toContain("meta/0006_snapshot.json");
       const journal = JSON.parse(
         readFileSync(path.join(folder.migrations, "meta", "_journal.json"), "utf8"),
       ) as { entries: { tag: string }[] };
-      expect(journal.entries.at(-1)?.tag).toBe("0005_a1_stand_in");
+      expect(journal.entries.at(-1)?.tag).toBe("0006_a1_stand_in");
       // The second generate, on the folder that now holds the hand-written partitioned tables:
       const check = await pendingMigrations(realSchema, folder.migrations);
       // RESULT: "No schema changes, nothing to migrate", no new file, exit 0. generate compares schema.ts with the
@@ -145,6 +148,8 @@ describe("A1: a hand-written PARTITION BY migration survives drizzle-kit generat
           "a1_public_events <- a1_public_events_default",
           "audit.a1_events <- audit.a1_events_202611",
           "audit.a1_events <- audit.a1_events_default",
+          "audit.audit_logs <- audit.audit_logs_default",
+          "audit.audit_subjects <- audit.audit_subjects_default",
         ]);
       } finally {
         await client.end();
@@ -181,21 +186,35 @@ describe("A1: a hand-written PARTITION BY migration survives drizzle-kit generat
     }
   });
 
-  it("KNOWN GAP, FOR STOP 2: drift prong 2 reads schema public only, so the audit schema's tables are not in the dump", async () => {
-    // This assertion is a recorded gap, not a property to keep: stop 2 extends dumpCatalog to schema `audit` (and
-    // the expected catalog with it), and this test is turned around in the same change.
+  it("drift prong 2 reads schema audit (the gap of stop 1, closed in stop 2): a hand-written audit table and its partitions are in the dump; CONTROL: the real folder's dump has the real audit tables and not the stand-in", async () => {
+    // Stop 1 recorded the opposite as a KNOWN GAP (dumpCatalog read `public` only). Stop 2 extended the dump to
+    // `audit` and turned this test around, so a hand-edited audit migration is now a difference in prong 2.
     const folder = await folderWithStandIn();
     try {
-      const database = await migrated(folder.migrations);
-      const client = await database.connect();
+      const withStandIn = await migrated(folder.migrations);
+      const real = await migrated(realMigrations);
+      const [a, b] = [await withStandIn.connect(), await real.connect()];
       try {
-        const exists = await client.query(
-          "SELECT to_regclass('audit.a1_events') IS NOT NULL AS ok",
+        const dump = await dumpCatalog(a);
+        expect(dump).toContain(
+          "partitioned table audit.a1_events\n  partition by RANGE (occurred_at)",
         );
-        expect(exists.rows[0].ok).toBe(true);
-        expect(await dumpCatalog(client)).not.toContain("a1_events\n");
+        expect(dump).toContain(
+          "table audit.a1_events_202611\n  partition of audit.a1_events FOR VALUES FROM",
+        );
+        expect(dump).toContain(
+          "table audit.a1_events_default\n  partition of audit.a1_events DEFAULT",
+        );
+        expect(dump).toContain("table audit.a1_plain\n");
+        const realDump = await dumpCatalog(b);
+        expect(realDump).not.toContain("a1_events");
+        expect(realDump).toContain("partitioned table audit.audit_logs\n");
+        expect(realDump).toContain(
+          "table audit.audit_logs_default\n  partition of audit.audit_logs DEFAULT",
+        );
       } finally {
-        await client.end();
+        await a.end();
+        await b.end();
       }
     } finally {
       folder.remove();
@@ -323,8 +342,18 @@ describe("D9: schemaFilter keeps drizzle-kit's database commands out of schema a
         await seed.end();
       }
       const before = await auditState(database);
+      // Since stop 2 the schema also holds the real audit tables of 0005, which the filter must protect too.
       expect(before).toEqual({
-        tables: ["a1_events", "a1_events_202611", "a1_events_default", "a1_plain"],
+        tables: [
+          "a1_events",
+          "a1_events_202611",
+          "a1_events_default",
+          "a1_plain",
+          "audit_logs",
+          "audit_logs_default",
+          "audit_subjects",
+          "audit_subjects_default",
+        ],
         events: 1,
       });
       await push(database, (await realSchemaFilter()) as string[]);
@@ -334,7 +363,7 @@ describe("D9: schemaFilter keeps drizzle-kit's database commands out of schema a
       // to drop the schema.
       const control = await push(database, ["public", "audit"]);
       expect(await auditState(database), control.output).toEqual({
-        tables: ["a1_events"],
+        tables: ["a1_events", "audit_logs", "audit_subjects"],
         events: 0,
       });
       expect(control.output).toContain('DROP TABLE "audit"."a1_events_202611" CASCADE');

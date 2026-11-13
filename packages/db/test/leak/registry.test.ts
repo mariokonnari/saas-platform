@@ -2,16 +2,20 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
-import { withOrganization } from "../../src/index.js";
+import { withOrganization, withUnscoped } from "../../src/index.js";
 import { TABLE_DECLARATIONS, type TableDeclaration } from "../../src/schema/classification.js";
 import { trackClones } from "../support/harness.js";
 import { startLeakWorld, type LeakWorld } from "../support/leak-world.js";
 import {
+  NOT_YET_REACHED,
+  NOT_YET_REACHED_AT_BIRTH,
   REGISTRY,
   TITLE_READER_SAMPLE,
   WRITE_KINDS,
   entriesWithoutTable,
+  notYetReachedGrowth,
   operationGaps,
+  reachedWhileListed,
   registeredTags,
   tablesWithoutEntry,
   tagsIn,
@@ -54,25 +58,93 @@ describe("rule 1: every tenant-owned table of the classification has an entry", 
       Object.values(REGISTRY)
         .map((model) => model.table)
         .sort(),
-    ).toEqual(["memberships", "organizations", "projects"]);
+    ).toEqual(["public.memberships", "public.organizations", "public.projects"]);
+  });
+
+  it("[registry] the tables not reached yet are tenant-owned, have no model, and the list is frozen: it may only shrink (decision D11)", () => {
+    expect(notYetReachedGrowth(NOT_YET_REACHED)).toEqual([]);
+    const modelled = new Set(Object.values(REGISTRY).map((model) => model.table as string));
+    for (const [table, reason] of Object.entries(NOT_YET_REACHED)) {
+      expect(TABLE_DECLARATIONS[table]?.kind, table).toBe("tenant-owned");
+      expect(modelled.has(table), table).toBe(false);
+      expect(reason.trim(), table).not.toBe("");
+    }
+    expect([...NOT_YET_REACHED_AT_BIRTH]).toEqual(["audit.audit_logs", "audit.audit_subjects"]);
+  });
+
+  it(
+    "[registry] no listed table is reachable: no repository or scope source names it, and no scope of either kind has a key for it",
+    async () => {
+      // The repositories and the scope that assembles them (repositories/scope.ts). The classification and the role
+      // names mention the audit tables as data and are not ways in.
+      const folder = fileURLToPath(new URL("../../src/repositories/", import.meta.url));
+      const files = readdirSync(folder, { recursive: true, encoding: "utf8" }).filter((name) =>
+        name.endsWith(".ts"),
+      );
+      expect(files).toContain("scope.ts"); // the scan saw the scopes and the repositories
+      expect(files.length).toBeGreaterThan(5);
+      const sources = Object.fromEntries(
+        files.map((name) => [name, readFileSync(path.join(folder, name), "utf8")]),
+      );
+      const organizationKeys = await withOrganization(
+        world.database,
+        world.ctx.a.owner,
+        async (scope) => Object.keys(scope),
+      );
+      const unscopedKeys = await withUnscoped(world.database, async (scope) => Object.keys(scope));
+      expect(organizationKeys).toContain("projects"); // the keys were really read
+      expect(unscopedKeys).toContain("users");
+      expect(
+        reachedWhileListed(NOT_YET_REACHED, sources, [...organizationKeys, ...unscopedKeys]),
+      ).toEqual([]);
+    },
+    SLOW,
+  );
+
+  it("[registry] controls: an added entry is growth, a repository naming a listed table or a scope key for it is reported, and without the list both audit tables need a model", () => {
+    expect(
+      notYetReachedGrowth({ ...NOT_YET_REACHED, "public.scratch_widgets": "A scratch entry." }),
+    ).toEqual(["public.scratch_widgets"]);
+    // Removing an entry is allowed: the list may shrink.
+    expect(notYetReachedGrowth({ "audit.audit_subjects": "Still listed." })).toEqual([]);
+    expect(
+      reachedWhileListed(
+        NOT_YET_REACHED,
+        { "audit.ts": 'await client.query("SELECT 1 FROM audit.audit_logs")' },
+        [],
+      ),
+    ).toEqual(["audit.audit_logs: named in audit.ts", "audit.audit_subjects: named in audit.ts"]);
+    expect(
+      reachedWhileListed(NOT_YET_REACHED, { "projects.ts": "no audit word here" }, [
+        "auditSubjects",
+      ]),
+    ).toEqual(["audit.audit_subjects: a scope has the key auditSubjects"]);
+    expect(reachedWhileListed(NOT_YET_REACHED, {}, ["audit"])).toEqual([
+      "audit.audit_logs: a scope has the key audit",
+      "audit.audit_subjects: a scope has the key audit",
+    ]);
+    expect(tablesWithoutEntry(TABLE_DECLARATIONS, REGISTRY, {})).toEqual([
+      "audit.audit_logs",
+      "audit.audit_subjects",
+    ]);
   });
 
   it("[registry] control: a tenant-owned scratch table added to the classification, with no entry, is reported", () => {
-    const withScratch = { ...TABLE_DECLARATIONS, scratch_widgets: scratchTenantOwned };
-    expect(tablesWithoutEntry(withScratch)).toEqual(["scratch_widgets"]);
+    const withScratch = { ...TABLE_DECLARATIONS, "public.scratch_widgets": scratchTenantOwned };
+    expect(tablesWithoutEntry(withScratch)).toEqual(["public.scratch_widgets"]);
     // A global table needs no entry, so the rule is about tenant-owned tables and not about every table.
     const withGlobal = {
       ...TABLE_DECLARATIONS,
-      scratch_plain: { kind: "global", reason: "A scratch table." } as const,
+      "public.scratch_plain": { kind: "global", reason: "A scratch table." } as const,
     };
     expect(tablesWithoutEntry(withGlobal)).toEqual([]);
   });
 
   it("[registry] control: an entry whose table is not tenant-owned (stale or mis-declared) is reported", () => {
     const withoutProjects = Object.fromEntries(
-      Object.entries(TABLE_DECLARATIONS).filter(([name]) => name !== "projects"),
+      Object.entries(TABLE_DECLARATIONS).filter(([name]) => name !== "public.projects"),
     );
-    expect(entriesWithoutTable(withoutProjects)).toEqual(["projects"]);
+    expect(entriesWithoutTable(withoutProjects)).toEqual(["public.projects"]);
   });
 });
 

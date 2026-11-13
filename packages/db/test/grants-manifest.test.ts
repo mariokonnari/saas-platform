@@ -140,8 +140,8 @@ describe("the manifest says what we intend (checked on the file, not on the data
     }
   });
 
-  it("the immutable-column guard: UPDATE only on the listed columns, and no other column carries a privilege", () => {
-    const columns = lines().filter((l) => l.startsWith("column "));
+  it("the immutable-column guard: UPDATE only on the listed columns, and no other column of public carries a privilege", () => {
+    const columns = lines().filter((l) => l.startsWith("column public."));
     expect(columns.map((l) => l.split(" owner=")[0])).toEqual([
       "column public.auth_tokens.consumed_at",
       "column public.projects.name",
@@ -171,8 +171,70 @@ describe("the manifest says what we intend (checked on the file, not on the data
     }
   });
 
-  it("the erasure role appears nowhere: it holds no privilege on any object yet (its table arrives with ADR 0010)", () => {
-    expect(manifestText()).not.toContain(ROLE_NAMES.erasure);
+  it("the erasure role appears on exactly two lines: USAGE on schema audit, and SELECT and DELETE on audit.audit_subjects (migration 0005)", () => {
+    expect(lines().filter((l) => l.includes(ROLE_NAMES.erasure))).toEqual([
+      `partitioned-table audit.audit_subjects owner=${ROLE_NAMES.migration} grants: ${ROLE_NAMES.erasure}=DELETE,SELECT ${ROLE_NAMES.runtime}=INSERT,SELECT`,
+      `schema audit owner=${ROLE_NAMES.migration} grants: ${ROLE_NAMES.erasure}=USAGE ${ROLE_NAMES.runtime}=USAGE`,
+    ]);
+  });
+
+  it("the audit schema: exactly the grants of migration 0005, an INSERT on the log that leaves out id and occurred_at, nothing on a partition or a trigger function", () => {
+    expect(lines().filter((l) => / audit\.|^schema audit /.test(l))).toEqual([
+      ...[
+        "action",
+        "actor_label",
+        "actor_role",
+        "actor_type",
+        "actor_user_id",
+        "correlation_id",
+        "metadata",
+        "organization_id",
+        "target_id",
+        "target_type",
+      ].map(
+        (column) =>
+          `column audit.audit_logs.${column} owner=${ROLE_NAMES.migration} grants: ${ROLE_NAMES.runtime}=INSERT`,
+      ),
+      `function audit.refuse_change() owner=${ROLE_NAMES.migration} grants: none`,
+      `function audit.refuse_subject_change() owner=${ROLE_NAMES.migration} grants: none`,
+      `partitioned-table audit.audit_logs owner=${ROLE_NAMES.migration} grants: ${ROLE_NAMES.runtime}=SELECT`,
+      `partitioned-table audit.audit_subjects owner=${ROLE_NAMES.migration} grants: ${ROLE_NAMES.erasure}=DELETE,SELECT ${ROLE_NAMES.runtime}=INSERT,SELECT`,
+      `schema audit owner=${ROLE_NAMES.migration} grants: ${ROLE_NAMES.erasure}=USAGE ${ROLE_NAMES.runtime}=USAGE`,
+      `table audit.audit_logs_default owner=${ROLE_NAMES.migration} grants: none`,
+      `table audit.audit_subjects_default owner=${ROLE_NAMES.migration} grants: none`,
+    ]);
+    for (const column of ["id", "occurred_at"]) {
+      expect(manifestText(), column).not.toContain(`column audit.audit_logs.${column} `);
+    }
+  });
+
+  it("an audit month partition is written audit_logs_YYYYMM, two months are one line, and a partition with a grant of its own is a line of its own", async () => {
+    const clone = await clones.create();
+    await asMigration(clone, async (c) => {
+      for (const [month, from, to] of [
+        ["202611", "2026-11-01", "2026-12-01"],
+        ["202612", "2026-12-01", "2027-01-01"],
+      ]) {
+        await c.query(
+          `CREATE TABLE audit.audit_logs_${month} PARTITION OF audit.audit_logs FOR VALUES FROM ('${from} 00:00:00+00') TO ('${to} 00:00:00+00')`,
+        );
+      }
+    });
+    const two = compareGrants(manifestText(), await snapshotOf(clone));
+    expect(two.notInManifest).toEqual([
+      `table audit.audit_logs_YYYYMM owner=${ROLE_NAMES.migration} grants: none`,
+    ]);
+    expect(two.notInDatabase).toEqual([]);
+    expect(two.differs).toEqual([]);
+    // CONTROL: one month granted to the runtime role directly is not hidden by the normalization.
+    await asMigration(clone, (c) =>
+      c.query(`GRANT SELECT ON audit.audit_logs_202612 TO ${ROLE_NAMES.runtime}`),
+    );
+    const granted = compareGrants(manifestText(), await snapshotOf(clone));
+    expect(granted.notInManifest).toEqual([
+      `table audit.audit_logs_YYYYMM owner=${ROLE_NAMES.migration} grants: none`,
+      `table audit.audit_logs_YYYYMM owner=${ROLE_NAMES.migration} grants: ${ROLE_NAMES.runtime}=SELECT`,
+    ]);
   });
 
   it("PUBLIC holds nothing on a schema, table or sequence: it appears only on functions (the known limit of note N83)", () => {

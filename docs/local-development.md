@@ -605,7 +605,7 @@ There are four database credentials, and they are four different users of the on
 | `ADMIN_DATABASE_URL` | `saas_dev` (the compose superuser) | create roles and databases | `ops bootstrap` and the test harness, nobody else |
 | `RUNTIME_DATABASE_URL` | `saas_runtime` | data access only, no DDL | the API and the worker |
 | `MIGRATION_DATABASE_URL` | `saas_migration` | owns every table, changes the schema | `ops migrate` (and the partition command later) |
-| `ERASURE_DATABASE_URL` | `saas_erasure` | connect, and nothing else yet | the erasure command, later |
+| `ERASURE_DATABASE_URL` | `saas_erasure` | connect, and read and delete the personal details of audit events (`audit.audit_subjects`, migration 0005), nothing else | the erasure command, later |
 
 - **`ops bootstrap`** creates the three roles once per server and database, with the passwords in the three role URLs, and sets who may connect and use the `public` schema. Running it again is safe: it puts a changed role back and reports nothing created.
 - **`ops migrate`** applies the reviewed SQL migrations, installs or upgrades the pg-boss schema, and gives `saas_runtime` data access on the pg-boss tables. It refuses a URL whose user is not `saas_migration`, and it stops before changing anything if the roles do not exist yet.

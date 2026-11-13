@@ -313,10 +313,16 @@ describe("the shape of the scopes", SLOW, () => {
 
   it("the unscoped scope reaches the global tables of the classification and nothing else (ADR 0005 rule 8)", async () => {
     const keys = await withUnscoped(database, async (scope) => Object.keys(scope).sort());
-    const globalTables = Object.entries(TABLE_DECLARATIONS)
+    // The classification is keyed `schema.table` (audit foundation stop 2). Every global table is in `public`, and the
+    // mapping below names them without the schema.
+    const globalKeys = Object.entries(TABLE_DECLARATIONS)
       .filter(([, declaration]) => declaration.kind === "global")
-      .map(([name]) => name)
-      .sort();
+      .map(([key]) => key);
+    expect(
+      globalKeys.every((key) => key.startsWith("public.")),
+      globalKeys.join(", "),
+    ).toBe(true);
+    const globalTables = globalKeys.map((key) => key.slice("public.".length)).sort();
     // `jobs` is not a table: it reaches the queue (and no tenant row), so the table repositories are what is compared.
     const repositories = keys.filter((key) => key !== "jobs");
     // Every global table has its key, and the scope holds exactly those keys: no table without a repository, no repository

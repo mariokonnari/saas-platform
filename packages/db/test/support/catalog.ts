@@ -1,12 +1,19 @@
 import type pg from "pg";
 
-// Test helper: a stable, human-readable text dump of the tables in the `public` schema, read from the
+// Test helper: a stable, human-readable text dump of the tables in the `public` and `audit` schemas, read from the
 // PostgreSQL catalog. It is the database half of the drift check (S6): `drizzle-kit generate` compares the
 // TypeScript schema with the migration snapshots and never connects, so only a dump of the real database
-// can notice a migration whose SQL was edited by hand and no longer matches what the schema says.
+// can notice a migration whose SQL was edited by hand and no longer matches what the schema says. The audit
+// schema is hand-written SQL that generate never sees at all (ADR 0007 amendment A1), so for it this dump is the
+// only drift check: its tables, partitions, triggers and the source of its trigger functions are all listed.
+// A table of `public` is written by its bare name, one of `audit` with its schema.
+
+/** The schemas the dump reads (audit foundation stop 2 added `audit`; stop 1's test marked the gap). */
+export const DUMPED_SCHEMAS = ["public", "audit"] as const;
 
 interface TableRow {
   oid: number;
+  nspname: string;
   relname: string;
   relkind: string;
   relispartition: boolean;
@@ -15,17 +22,24 @@ interface TableRow {
   parent: string | null;
 }
 
-/** Tables, columns, constraints and indexes of `public`, partitions included, in a fixed order. */
+/**
+ * Tables, columns, constraints, indexes and triggers of `public` and `audit`, partitions included, and the functions
+ * of `audit`, in a fixed order: `public` first, as it always was, then `audit`.
+ */
 export async function dumpCatalog(client: pg.Client): Promise<string> {
-  const tables = await client.query<TableRow>(`
-    SELECT c.oid::int AS oid, c.relname, c.relkind::text AS relkind, c.relispartition,
+  const tables = await client.query<TableRow>(
+    `
+    SELECT c.oid::int AS oid, n.nspname::text AS nspname, c.relname, c.relkind::text AS relkind, c.relispartition,
            CASE WHEN c.relkind = 'p' THEN pg_get_partkeydef(c.oid) END AS partkey,
            CASE WHEN c.relispartition THEN pg_get_expr(c.relpartbound, c.oid) END AS bound,
-           (SELECT p.relname FROM pg_inherits i JOIN pg_class p ON p.oid = i.inhparent
+           (SELECT CASE WHEN pn.nspname = 'public' THEN p.relname ELSE pn.nspname || '.' || p.relname END
+              FROM pg_inherits i JOIN pg_class p ON p.oid = i.inhparent JOIN pg_namespace pn ON pn.oid = p.relnamespace
              WHERE i.inhrelid = c.oid) AS parent
       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
-     ORDER BY c.relname COLLATE "C"`);
+     WHERE n.nspname = ANY ($1::text[]) AND c.relkind IN ('r', 'p')
+     ORDER BY n.nspname <> 'public', n.nspname COLLATE "C", c.relname COLLATE "C"`,
+    [DUMPED_SCHEMAS],
+  );
 
   // Hand-written migrations install extensions (drizzle-kit cannot), so the dump lists them. No version: it differs by PostgreSQL major.
   const extensions = await client.query<{ extname: string }>(
@@ -34,7 +48,8 @@ export async function dumpCatalog(client: pg.Client): Promise<string> {
   const lines: string[] = extensions.rows.map((row) => `extension ${row.extname}`);
   for (const table of tables.rows) {
     const kind = table.relkind === "p" ? "partitioned table" : "table";
-    lines.push(`${kind} ${table.relname}`);
+    const name = table.nspname === "public" ? table.relname : `${table.nspname}.${table.relname}`;
+    lines.push(`${kind} ${name}`);
     if (table.partkey) lines.push(`  partition by ${table.partkey}`);
     if (table.parent) lines.push(`  partition of ${table.parent} ${table.bound ?? ""}`);
 
@@ -57,6 +72,15 @@ export async function dumpCatalog(client: pg.Client): Promise<string> {
       lines.push(`  column ${column.name} ${parts.join(" ")}`);
     }
 
+    // Triggers, on a partition too: a statement-level TRUNCATE trigger is not cloned (assumption 34), so each
+    // partition's own is the guard, and a cloned row trigger shows that the clone exists.
+    const triggers = await client.query<{ def: string }>(
+      `SELECT pg_get_triggerdef(oid) AS def FROM pg_trigger WHERE tgrelid = $1 AND NOT tgisinternal
+        ORDER BY tgname COLLATE "C"`,
+      [table.oid],
+    );
+    for (const trigger of triggers.rows) lines.push(`  trigger ${trigger.def}`);
+
     // A partition's constraints and indexes are copies of its parent's, so only the parent lists them.
     if (table.relispartition) continue;
     const constraints = await client.query<{ name: string; def: string }>(
@@ -73,6 +97,21 @@ export async function dumpCatalog(client: pg.Client): Promise<string> {
       [table.oid],
     );
     for (const index of indexes.rows) lines.push(`  index ${index.def}`);
+  }
+
+  // The functions of the non-public schemas (the audit trigger functions), with their whole definition, so a body
+  // edited by hand (an erasure exception widened, say) is a difference too.
+  const functions = await client.query<{ name: string; def: string }>(
+    `SELECT p.oid::regprocedure::text AS name, pg_get_functiondef(p.oid) AS def
+       FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = ANY ($1::text[]) AND n.nspname <> 'public'
+      ORDER BY p.oid::regprocedure::text COLLATE "C"`,
+    [DUMPED_SCHEMAS],
+  );
+  for (const fn of functions.rows) {
+    lines.push(`function ${fn.name}`);
+    for (const line of fn.def.replace(/\r\n/g, "\n").trimEnd().split("\n"))
+      lines.push(`  | ${line}`);
   }
   return `${lines.join("\n")}\n`;
 }

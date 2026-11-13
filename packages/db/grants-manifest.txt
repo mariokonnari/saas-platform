@@ -8,7 +8,19 @@
 # purpose, so a rewrite can never pass by itself), and read the diff.
 # Known limit (note N83): PostgreSQL gives every role EXECUTE on a new function, so each pg-boss function
 # below is granted to PUBLIC. A role still needs USAGE on schema pgboss to call one, and only the runtime
-# and migration roles have it.
+# and migration roles have it. The trigger functions of schema audit have EXECUTE revoked from PUBLIC
+# (migration 0005). A dated partition is written with its date as a pattern (queue_stats_YYYYMMDD,
+# audit_logs_YYYYMM), so the file does not change with the calendar.
+column audit.audit_logs.action owner=saas_migration grants: saas_runtime=INSERT
+column audit.audit_logs.actor_label owner=saas_migration grants: saas_runtime=INSERT
+column audit.audit_logs.actor_role owner=saas_migration grants: saas_runtime=INSERT
+column audit.audit_logs.actor_type owner=saas_migration grants: saas_runtime=INSERT
+column audit.audit_logs.actor_user_id owner=saas_migration grants: saas_runtime=INSERT
+column audit.audit_logs.correlation_id owner=saas_migration grants: saas_runtime=INSERT
+column audit.audit_logs.metadata owner=saas_migration grants: saas_runtime=INSERT
+column audit.audit_logs.organization_id owner=saas_migration grants: saas_runtime=INSERT
+column audit.audit_logs.target_id owner=saas_migration grants: saas_runtime=INSERT
+column audit.audit_logs.target_type owner=saas_migration grants: saas_runtime=INSERT
 column public.auth_tokens.consumed_at owner=saas_migration grants: saas_runtime=UPDATE
 column public.projects.name owner=saas_migration grants: saas_runtime=UPDATE
 column public.projects.updated_at owner=saas_migration grants: saas_runtime=UPDATE
@@ -17,18 +29,25 @@ column public.sessions.last_seen_at owner=saas_migration grants: saas_runtime=UP
 column public.user_credentials.password_changed_at owner=saas_migration grants: saas_runtime=UPDATE
 column public.user_credentials.password_hash owner=saas_migration grants: saas_runtime=UPDATE
 column public.users.email_verified_at owner=saas_migration grants: saas_runtime=UPDATE
+function audit.refuse_change() owner=saas_migration grants: none
+function audit.refuse_subject_change() owner=saas_migration grants: none
 function pgboss.create_queue(queue_name text, options jsonb) owner=saas_migration grants: PUBLIC=EXECUTE
 function pgboss.delete_queue(queue_name text) owner=saas_migration grants: PUBLIC=EXECUTE
 function pgboss.job_now() owner=saas_migration grants: PUBLIC=EXECUTE
 function pgboss.job_table_format(command text, table_name text) owner=saas_migration grants: PUBLIC=EXECUTE
 function pgboss.job_table_run(command text, tbl_name text, queue_name text) owner=saas_migration grants: PUBLIC=EXECUTE
 function pgboss.job_table_run_async(command_name text, version integer, command text, tbl_name text, queue_name text) owner=saas_migration grants: PUBLIC=EXECUTE
+partitioned-table audit.audit_logs owner=saas_migration grants: saas_runtime=SELECT
+partitioned-table audit.audit_subjects owner=saas_migration grants: saas_erasure=DELETE,SELECT saas_runtime=INSERT,SELECT
 partitioned-table pgboss.job owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
 partitioned-table pgboss.queue_stats owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
+schema audit owner=saas_migration grants: saas_erasure=USAGE saas_runtime=USAGE
 schema drizzle owner=saas_migration grants: none
 schema pgboss owner=saas_migration grants: saas_runtime=USAGE
 schema public owner=pg_database_owner grants: saas_migration=CREATE,USAGE saas_runtime=USAGE
 sequence drizzle.__drizzle_migrations_id_seq owner=saas_migration grants: none
+table audit.audit_logs_default owner=saas_migration grants: none
+table audit.audit_subjects_default owner=saas_migration grants: none
 table drizzle.__drizzle_migrations owner=saas_migration grants: none
 table pgboss.bam owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
 table pgboss.instance owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
