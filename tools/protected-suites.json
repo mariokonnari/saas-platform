@@ -19,7 +19,7 @@
         "test/leak/control.test.ts",
         "test/leak/audit.test.ts"
       ],
-      "minTests": 108
+      "minTests": 134
     },
     {
       "name": "atomic enqueue, queue scopes and job payload rules (ADR 0005 rules 1, 3 and 8)",

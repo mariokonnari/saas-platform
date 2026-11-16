@@ -497,7 +497,15 @@ describe("one statement (the owner's requirement after stop 2, note N265)", () =
     // timestamps as text): the mutation proof of stop 4 showed such a two-statement writer passing every other test
     // (note N272). This pins the requirement on the source itself.
     const source = readFileSync(path.join(packageRoot, "src", "repositories", "audit.ts"), "utf8");
-    const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+    // The writer's function only: since stop 5 the same file also holds the read, with its own statement.
+    const start = source.indexOf("export async function recordEvent(");
+    const end = source.indexOf("\nexport ", start + 1);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const code = source
+      .slice(start, end)
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/\/\/.*$/gm, "");
     // A word boundary after execute, not an opening parenthesis: the call carries a type argument (tx.execute<...>(sql)).
     expect(code.match(/\.execute\b/g)).toHaveLength(1);
     expect(code.match(/INSERT INTO audit\.audit_logs/g)).toHaveLength(1);

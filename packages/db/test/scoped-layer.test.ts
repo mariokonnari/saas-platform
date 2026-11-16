@@ -299,6 +299,7 @@ describe("the shape of the scopes", SLOW, () => {
       membersList: scope.memberships.list.length,
       organizationGet: scope.organization.get.length,
       auditRecord: scope.audit.record.length,
+      auditList: scope.audit.list.length,
     }));
     expect(arity).toEqual({
       create: 2, // { name }, the audit request (stop 4)
@@ -310,6 +311,7 @@ describe("the shape of the scopes", SLOW, () => {
       membersList: 0,
       organizationGet: 0,
       auditRecord: 2, // the event (action, target id, metadata), the request: no organization, no actor
+      auditList: 1, // the options (limit, cursor, filters): no organization (stop 5)
     });
   });
 

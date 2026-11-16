@@ -106,6 +106,8 @@ const ORGANIZATION_CALLS: Readonly<Record<string, Arguments>> = {
     { action: "project.created", targetId: randomUUID(), metadata: {} },
     { correlationId: randomUUID() },
   ],
+  // Born guarded in stop 5, like record: a failed read leaves as `audit.list failed (SQLSTATE)`.
+  "audit.list": () => [{ limit: 10, action: "project.created" }],
   "jobs.enqueue": () => ["email.send", { userId: randomUUID(), template: "test-email" }],
 };
 

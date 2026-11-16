@@ -1,0 +1,20 @@
+sequenceDiagram
+    %% Audit foundation stop 5: keyset paging of the audit log, scope.audit.list (notes N273 to N276).
+    %% Source of the diagram embedded in docs/project-brief.md. Keep the two in sync.
+    autonumber
+    participant Caller as API route (later) or test
+    participant Scope as scope.audit.list (runtime role, the context's organization)
+    participant DB as PostgreSQL
+
+    Caller->>Scope: list({ limit: 2 })
+    Scope->>Scope: check every option: known keys, limit 1 to 100, a registered action,<br/>a uuid, a real UTC instant, else DataError INVALID_INPUT and no statement
+    Scope->>DB: SELECT ... FROM audit_logs LEFT JOIN audit_subjects (actor, target)<br/>WHERE organization_id = the context's ORDER BY occurred_at DESC, id DESC LIMIT 3
+    DB-->>Scope: 3 rows: one more than the limit, so another page exists
+    Scope-->>Caller: 2 events (an expected person whose row is gone says "expired"),<br/>nextCursor = base64url("time|id" of the 2nd), the time as text with microseconds
+    Caller->>Scope: list({ limit: 2, cursor })
+    Scope->>Scope: decode: canonical base64url, a real instant with 6 digits, a lower-case uuid:<br/>else INVALID_INPUT
+    Scope->>DB: the same WHERE AND (occurred_at, id) < (the cursor's time::timestamptz, the cursor's id)
+    Note over Scope,DB: strictly after the last row: never repeated, the events of one transaction share a time<br/>and are told apart by id, the time is never a JavaScript Date (milliseconds) on the way
+    DB-->>Scope: 2 rows or fewer
+    Scope-->>Caller: the events, nextCursor null on the last page
+    Note over Caller,DB: Accepted gap (ADR 0010): an event whose transaction began earlier and commits after the<br/>reader passed its position is on no later page, a refresh shows it. A cursor is a position,<br/>not a permission: the organization predicate alone decides what a page may hold.

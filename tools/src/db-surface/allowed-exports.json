@@ -1,7 +1,11 @@
 [
+  "AuditEventView",
+  "AuditListOptions",
+  "AuditPage",
   "AuditRecordInput",
   "AuditRequest",
   "AuditScope",
+  "AuditSubjectView",
   "AuthCleanupCounts",
   "DataError",
   "Database",

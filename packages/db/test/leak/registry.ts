@@ -79,15 +79,23 @@ export const REGISTRY = {
     noWritePath: "creating an organization has no organization context yet (register row 11)",
   },
   // The audit writer (audit foundation stop 4): one event of the context's organization, with its subject snapshots in
-  // audit_subjects. Its read (`list`) and the read's attacks (cursor, filter, guessed id) come in stop 5.
+  // audit_subjects. Its read (`list`, stop 5) pages the organization's events with the subjects joined, and is
+  // attacked by a cursor made in B, filters that name B's people, actions or times, and B's real event ids.
   audit: {
     table: "audit.audit_logs",
     alsoCovers: ["audit.audit_subjects"],
     scope: "audit",
     operations: {
       record: { kind: "create", covers: ["[audit.record]"] },
+      list: { kind: "list", covers: ["[audit.list]"] },
     },
-    paths: ["[audit.input-scope]", "[audit.composite-key]"],
+    paths: [
+      "[audit.input-scope]",
+      "[audit.composite-key]",
+      "[audit.cursor]",
+      "[audit.filter]",
+      "[audit.guessed-id]",
+    ],
   },
 } satisfies Record<string, RegisteredModel>;
 

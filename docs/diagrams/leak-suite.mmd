@@ -10,6 +10,7 @@ flowchart TD
         a2["memberships: get and list, with the person in both;<br/>organizations: get"]
         a3["verifyMembership with B's id;<br/>no context: undefined, forged, cast, a spread copy"]
         a4["20 interleaved calls of A and B on a shared pool, with failures between them;<br/>text that looks like SQL"]
+        a5["audit (audit foundation stops 4 and 5): record with a hostile organization, actor or time;<br/>a subject on B's event; list by paging, with a cursor made in B,<br/>with filters naming B's people, actions or times, and with B's real event ids"]
     end
 
     attack --> answer{"What came back?"}
