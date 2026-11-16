@@ -9,6 +9,7 @@ flowchart LR
     ops["apps/ops<br/>migrate, partitions, erasure"]
     shared["packages/shared<br/>Zod schemas and types"]
     db["packages/db<br/>scoped data layer, the only driver import"]
+    core["packages/core<br/>logging and shutdown, no domain logic"]
     tools["tools<br/>lint meta-tests, skipped-test guard<br/>(no product code)"]
 
     web --> shared
@@ -27,5 +28,10 @@ flowchart LR
     web -.->|"forbidden"| tools
     api -.->|"forbidden"| tools
     worker -.->|"forbidden"| tools
+    worker --> core
+    api --> core
+    web -.->|"forbidden"| core
+    core -.->|"forbidden"| db
+    core --> shared
 
-    linkStyle 8,9,10,11,12,13,14 stroke:#d33,stroke-width:2px
+    linkStyle 8,9,10,11,12,13,14,17,18 stroke:#d33,stroke-width:2px

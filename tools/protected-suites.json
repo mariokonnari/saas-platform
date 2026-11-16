@@ -154,6 +154,54 @@
       "workspace": "packages/db",
       "files": ["test/e2e-database.test.ts"],
       "minTests": 2
+    },
+    {
+      "name": "the audit log is append-only: every UPDATE, DELETE and TRUNCATE refused to every role, the owner's statements included, also with every privilege granted; the id and the time not insertable; only the erasure role deletes, and only subject rows (ADR 0010 rules 1 and 2, its amendment of 2026-11-13, D7; note N263)",
+      "workspace": "packages/db",
+      "files": ["test/audit-schema.test.ts"],
+      "minTests": 19
+    },
+    {
+      "name": "the audit writer: one event per change in the caller's transaction, a failed event fails the change, nothing about who, where or when taken from the caller, no secret or address in audit_logs (ADR 0010 rules 3 and 7, D5; notes N270 and N272)",
+      "workspace": "packages/db",
+      "files": ["test/audit-writer.test.ts"],
+      "minTests": 16
+    },
+    {
+      "name": "the audit read: one organization's events exactly once, a cursor that is only a position, one neutral error for anything it did not make, and \"expired\" after erasure and retention (ADR 0010 rules 10 and 18; notes N274 to N276)",
+      "workspace": "packages/db",
+      "files": ["test/audit-read.test.ts"],
+      "minTests": 16
+    },
+    {
+      "name": "erasure: one person's snapshots deleted one organization at a time, audit_logs and other people unchanged, the erasure role refused every other table, the runtime role and the owner refused by the trigger, counts only (ADR 0010 amendment of 2026-11-16, register rows 1 and 30; note N279)",
+      "workspace": "packages/db",
+      "files": ["test/audit-erasure.test.ts"],
+      "minTests": 11
+    },
+    {
+      "name": "audit partition maintenance: personal details dropped after 12 months and events after 24 by drop and detach-then-drop, never a DELETE, months created ahead, the headroom and DEFAULT alarms, counts only in the output (ADR 0010 retention and its amendments of 2026-11-13; note N268; protected at the owner's decision, note N284)",
+      "workspace": "packages/db",
+      "files": ["test/audit-maintenance.test.ts"],
+      "minTests": 22
+    },
+    {
+      "name": "the audit event registry: strict metadata schemas that refuse a token, a password, an address, a name and free text (ADR 0010 rules 13 to 15; note N272)",
+      "workspace": "packages/shared",
+      "files": ["src/audit.test.ts"],
+      "minTests": 36
+    },
+    {
+      "name": "ops erasure: only ERASURE_DATABASE_URL, only the erasure role's user, counts only with no id, URL or password (ADR 0010 amendment of 2026-11-16; note N279)",
+      "workspace": "apps/ops",
+      "files": ["test/erasure.test.ts"],
+      "minTests": 12
+    },
+    {
+      "name": "only ops reaches the audit maintenance and erasure modules: no API, worker or other file calls them (register rows 2, 29, 1 and 30; notes N267 and N278)",
+      "workspace": "tools",
+      "files": ["test/audit-maintenance-callers.test.ts", "test/audit-erasure-callers.test.ts"],
+      "minTests": 6
     }
   ]
 }

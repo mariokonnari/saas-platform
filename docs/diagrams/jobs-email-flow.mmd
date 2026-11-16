@@ -37,4 +37,4 @@ sequenceDiagram
             W->>DB: MailRejectedError (a PermanentJobError): dead-letter queue at once, no retry, logged as class, code and reply code only
         end
     end
-    Note over W,DB: A worker killed mid-job leaves the job active until expireInSeconds, then the supervisor retries it (proven: 4.4 s with expire 4 s, retry_count 1). If it died after the SMTP accept, the retry sends a second email with the SAME Message-ID (derived from the job id): the accepted at-least-once window (ADR 0005, decision D6, no ledger). Nothing suppresses the copy; the header makes it recognizable
+    Note over W,DB: A worker killed mid-job leaves the job active until expireInSeconds, then the supervisor retries it (proven: 4.4 s with expire 4 s, retry_count 1). If it died after the SMTP accept, the retry sends a second email with the SAME Message-ID (derived from the job id): the accepted at-least-once window (ADR 0005, decision D6, no ledger). Nothing suppresses the copy, the header makes it recognizable
