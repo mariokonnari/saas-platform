@@ -200,7 +200,10 @@ describe("the manifest says what we intend (checked on the file, not on the data
       `partitioned-table audit.audit_logs owner=${ROLE_NAMES.migration} grants: ${ROLE_NAMES.runtime}=SELECT`,
       `partitioned-table audit.audit_subjects owner=${ROLE_NAMES.migration} grants: ${ROLE_NAMES.erasure}=DELETE,SELECT ${ROLE_NAMES.runtime}=INSERT,SELECT`,
       `schema audit owner=${ROLE_NAMES.migration} grants: ${ROLE_NAMES.erasure}=USAGE ${ROLE_NAMES.runtime}=USAGE`,
+      // The month partitions that ops migrate creates ahead (stop 3), one line for all of them: nothing granted.
+      `table audit.audit_logs_YYYYMM owner=${ROLE_NAMES.migration} grants: none`,
       `table audit.audit_logs_default owner=${ROLE_NAMES.migration} grants: none`,
+      `table audit.audit_subjects_YYYYMM owner=${ROLE_NAMES.migration} grants: none`,
       `table audit.audit_subjects_default owner=${ROLE_NAMES.migration} grants: none`,
     ]);
     for (const column of ["id", "occurred_at"]) {
@@ -208,12 +211,12 @@ describe("the manifest says what we intend (checked on the file, not on the data
     }
   });
 
-  it("an audit month partition is written audit_logs_YYYYMM, two months are one line, and a partition with a grant of its own is a line of its own", async () => {
+  it("an audit month partition is written audit_logs_YYYYMM: two more months fold into the template's line, and a partition with a grant of its own is a line of its own", async () => {
     const clone = await clones.create();
     await asMigration(clone, async (c) => {
       for (const [month, from, to] of [
-        ["202611", "2026-11-01", "2026-12-01"],
-        ["202612", "2026-12-01", "2027-01-01"],
+        ["204001", "2040-01-01", "2040-02-01"],
+        ["204002", "2040-02-01", "2040-03-01"],
       ]) {
         await c.query(
           `CREATE TABLE audit.audit_logs_${month} PARTITION OF audit.audit_logs FOR VALUES FROM ('${from} 00:00:00+00') TO ('${to} 00:00:00+00')`,
@@ -221,20 +224,19 @@ describe("the manifest says what we intend (checked on the file, not on the data
       }
     });
     const two = compareGrants(manifestText(), await snapshotOf(clone));
-    expect(two.notInManifest).toEqual([
-      `table audit.audit_logs_YYYYMM owner=${ROLE_NAMES.migration} grants: none`,
-    ]);
-    expect(two.notInDatabase).toEqual([]);
-    expect(two.differs).toEqual([]);
+    expect(isClean(two), describeDiff(two)).toBe(true); // nine months now, still the one line of the manifest
     // CONTROL: one month granted to the runtime role directly is not hidden by the normalization.
     await asMigration(clone, (c) =>
-      c.query(`GRANT SELECT ON audit.audit_logs_202612 TO ${ROLE_NAMES.runtime}`),
+      c.query(`GRANT SELECT ON audit.audit_logs_204002 TO ${ROLE_NAMES.runtime}`),
     );
     const granted = compareGrants(manifestText(), await snapshotOf(clone));
-    expect(granted.notInManifest).toEqual([
-      `table audit.audit_logs_YYYYMM owner=${ROLE_NAMES.migration} grants: none`,
-      `table audit.audit_logs_YYYYMM owner=${ROLE_NAMES.migration} grants: ${ROLE_NAMES.runtime}=SELECT`,
-    ]);
+    expect(granted.notInManifest).toEqual([]);
+    // compareGrants lists every pair of a key whose lines differ in number; the granted month is the new one.
+    expect(granted.differs).toContainEqual({
+      manifest: "(no such line)",
+      database: `table audit.audit_logs_YYYYMM owner=${ROLE_NAMES.migration} grants: ${ROLE_NAMES.runtime}=SELECT`,
+    });
+    expect(isClean(granted)).toBe(false);
   });
 
   it("PUBLIC holds nothing on a schema, table or sequence: it appears only on functions (the known limit of note N83)", () => {

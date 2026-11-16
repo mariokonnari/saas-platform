@@ -46,7 +46,9 @@ schema drizzle owner=saas_migration grants: none
 schema pgboss owner=saas_migration grants: saas_runtime=USAGE
 schema public owner=pg_database_owner grants: saas_migration=CREATE,USAGE saas_runtime=USAGE
 sequence drizzle.__drizzle_migrations_id_seq owner=saas_migration grants: none
+table audit.audit_logs_YYYYMM owner=saas_migration grants: none
 table audit.audit_logs_default owner=saas_migration grants: none
+table audit.audit_subjects_YYYYMM owner=saas_migration grants: none
 table audit.audit_subjects_default owner=saas_migration grants: none
 table drizzle.__drizzle_migrations owner=saas_migration grants: none
 table pgboss.bam owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE

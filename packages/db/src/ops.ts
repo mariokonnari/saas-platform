@@ -12,4 +12,18 @@ export type { RoleKind } from "./roles/names.js";
 export { JOBS_SCHEMA } from "./jobs/install.js";
 export type { InstallJobsOptions } from "./jobs/install.js";
 export { ensureQueues } from "./jobs/queues.js";
+export {
+  AUDIT_PARTITION_POLICY,
+  AuditMaintenanceError,
+  auditPartitionStatus,
+  maintainAuditPartitions,
+  repairAuditDefault,
+} from "./audit-maintenance.js";
+export type {
+  AuditMaintenanceOptions,
+  AuditPartitionReport,
+  AuditPartitionStatus,
+  AuditRepairReport,
+  StageFailure,
+} from "./audit-maintenance.js";
 export type { EnsureQueuesOptions, EnsureQueuesResult } from "./jobs/queues.js";

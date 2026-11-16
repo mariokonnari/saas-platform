@@ -7,7 +7,8 @@ import { newOrganization } from "./support/seed.js";
 // S11 (assumptions 33 and 34, candidate amendments A7 and A8): what PostgreSQL really does with the partitioned audit
 // tables of ADR 0010, shown with throwaway SQL on a clone of the template that the real `ops migrate` built. The
 // statements run as the MIGRATION role (the owner of the audit tables to come), the runtime role where privileges are
-// the question, and the admin only to give a clone-scoped privilege that the real roles lack (the TEMPORARY finding).
+// the question. (Until stop 3 the admin also gave the migration role a clone-scoped TEMPORARY: the finding of note N259,
+// which `ops bootstrap` now grants, so the repair tests below run with the real role as bootstrap makes it.)
 // Each test builds its own scratch schema and drops it, and the last test shows the clone has none left.
 //
 // Each result is written next to its SQL as `RESULT:` (PostgreSQL 18.6). Every guarantee has a CONTROL: the weaker
@@ -515,48 +516,47 @@ describe("the DEFAULT repair (a missed month), in one transaction, with a TEMPOR
     `INSERT INTO ${s}.logs SELECT * FROM repair_logs`,
     `INSERT INTO ${s}.subjects SELECT * FROM repair_subjects`,
   ];
-  /** Every relation named like the copies, in any schema, temporary ones included. */
-  const copies = async () =>
+  /** Every relation named like the copies (or `names`), in any schema, temporary ones included. */
+  const copies = async (...names: string[]) =>
     (
       await owner.query<{ n: number }>(
-        "SELECT count(*)::int AS n FROM pg_class WHERE relname IN ('repair_logs', 'repair_subjects')",
+        "SELECT count(*)::int AS n FROM pg_class WHERE relname = ANY ($1::text[])",
+        [names.length > 0 ? names : ["repair_logs", "repair_subjects"]],
       )
     ).rows[0]!.n;
   /**
-   * Runs `run` on a NEW migration-role session opened after a clone-scoped GRANT TEMPORARY (the real migration role has
-   * no TEMPORARY on the database: bootstrap grants CONNECT and CREATE only), and takes the grant back afterwards.
+   * Runs `run` on a NEW migration-role session. Since audit foundation stop 3, `ops bootstrap` grants the migration role
+   * TEMPORARY on the database (the owner's decision on the finding below), so no clone-scoped grant is needed any more.
    */
   const withTemporary = async (run: (session: pg.Client) => Promise<void>) => {
-    const admin = await clone.connect("admin");
-    const database = admin.escapeIdentifier(clone.name);
+    const session = await clone.connect("migration");
     try {
-      await admin.query(`GRANT TEMPORARY ON DATABASE ${database} TO saas_migration`);
-      const session = await clone.connect("migration");
-      try {
-        await session.query("SET statement_timeout = '20s'");
-        await run(session);
-      } finally {
-        await session.end();
-      }
+      await session.query("SET statement_timeout = '20s'");
+      await run(session);
     } finally {
-      await admin.query(`REVOKE TEMPORARY ON DATABASE ${database} FROM saas_migration`);
-      await admin.end();
+      await session.end();
     }
   };
 
   it(
-    "FINDING: the migration role as bootstrap makes it cannot create a temporary table",
+    "the FINDING of stop 1, answered in stop 3: the migration role as bootstrap makes it can create a temporary table; CONTROL: the runtime role cannot",
     SLOW,
     async () => {
-      // SQL (migration role): CREATE TEMPORARY TABLE ... ON COMMIT DROP. RESULT: refused, 42501 "permission denied to
-      // create temporary tables in database ...". The repair needs TEMPORARY granted to the migration role (a decision).
+      // Stop 1: CREATE TEMPORARY TABLE as the migration role was refused (42501, note N259); the owner decided that
+      // `ops bootstrap` grants TEMPORARY to the migration role (stop 3). SQL (migration role): CREATE TEMPORARY TABLE
+      // ... ON COMMIT DROP. RESULT: accepted, and gone at the commit.
       await owner.query("BEGIN");
+      await owner.query("CREATE TEMPORARY TABLE repair_probe ON COMMIT DROP AS SELECT 1 AS x");
+      await owner.query("COMMIT");
+      expect(await copies("repair_probe")).toBe(0);
+      // CONTROL (runtime role): the same statement. RESULT: refused, 42501: only the migration role holds TEMPORARY.
+      await runtime.query("BEGIN");
       expect(
         await code(() =>
-          owner.query("CREATE TEMPORARY TABLE repair_probe ON COMMIT DROP AS SELECT 1 AS x"),
+          runtime.query("CREATE TEMPORARY TABLE repair_probe ON COMMIT DROP AS SELECT 1 AS x"),
         ),
       ).toBe("42501");
-      await owner.query("ROLLBACK");
+      await runtime.query("ROLLBACK");
     },
   );
 

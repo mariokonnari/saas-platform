@@ -604,13 +604,54 @@ There are four database credentials, and they are four different users of the on
 |---|---|---|---|
 | `ADMIN_DATABASE_URL` | `saas_dev` (the compose superuser) | create roles and databases | `ops bootstrap` and the test harness, nobody else |
 | `RUNTIME_DATABASE_URL` | `saas_runtime` | data access only, no DDL | the API and the worker |
-| `MIGRATION_DATABASE_URL` | `saas_migration` | owns every table, changes the schema | `ops migrate` (and the partition command later) |
+| `MIGRATION_DATABASE_URL` | `saas_migration` | owns every table, changes the schema, may create temporary tables | `ops migrate` and `ops audit-partitions` |
 | `ERASURE_DATABASE_URL` | `saas_erasure` | connect, and read and delete the personal details of audit events (`audit.audit_subjects`, migration 0005), nothing else | the erasure command, later |
 
 - **`ops bootstrap`** creates the three roles once per server and database, with the passwords in the three role URLs, and sets who may connect and use the `public` schema. Running it again is safe: it puts a changed role back and reports nothing created.
 - **`ops migrate`** applies the reviewed SQL migrations, installs or upgrades the pg-boss schema, and gives `saas_runtime` data access on the pg-boss tables. It refuses a URL whose user is not `saas_migration`, and it stops before changing anything if the roles do not exist yet.
 - The user names are fixed, because the migrations name them. No command prints a URL or a password.
 - **Limits, stated so they are not assumed away:** the passwords are fake values and are sent in `CREATE ROLE` statements, which a server that logs DDL would log, so a real host needs another way (the hosting step); the admin on a managed host usually is not a superuser (a `CREATEROLE` admin that owns the database works on PostgreSQL 18.6, shown in `packages/db/test/roles.test.ts`, and the hosting step has the final word); nothing here is tested on PostgreSQL 17.
+
+## Audit partition maintenance (`ops audit-partitions`)
+
+The two audit tables are split into one partition per month (ADR 0010). Each month needs its partition before the
+first event of that month is written. `ops migrate` already creates the current month and the six after it on every
+run, so a fresh database always has six months of room. Between deploys, `ops audit-partitions` keeps that room and
+removes what has expired. Nothing schedules it yet: that is the hosting step's job (a landing row of the brief).
+
+Run it with the migration role's URL only, from the repository root after `pnpm exec tsc -b`:
+
+```sh
+pnpm --filter @saas/ops audit-partitions            # run
+pnpm --filter @saas/ops audit-partitions status     # or: repair-default
+```
+
+The script reads `MIGRATION_DATABASE_URL` from `.env`; a value already in the environment wins (Node does not
+override it), which is how to point it at another database. The URL must name the user `saas_migration`: the command
+refuses any other.
+
+- **`ops audit-partitions`** (or `... audit-partitions run`): creates the missing months up to six ahead, drops the
+  personal-details partitions (`audit_subjects`) older than 12 months, then removes the event partitions
+  (`audit_logs`) older than 24 months by detaching and dropping them, and prints a report. It never deletes a row.
+- **`ops audit-partitions status`**: the report alone; changes nothing.
+- **`ops audit-partitions repair-default`**: moves rows out of the catch-all partitions into their months (see below).
+  It refuses to run when there is nothing to move.
+
+Running it twice changes nothing the second time. Two runs at once queue: the second waits for the first (at most the
+lock timeout, 5 seconds) and then has nothing left to do. A run that has to wait longer for a lock, for example behind a
+long open transaction, stops with `failed (55P03) and changed nothing`: run it again.
+
+What it prints is counts and months only, never a row. The exit code is 0 when all is well and **1** on any of these:
+
+| Line | What it means | What to do |
+|---|---|---|
+| `ALARM headroom: fewer than 3 months of partitions ahead` | The command has not run for months, or could not create partitions | Run it; if the alarm stays, read the other lines for the reason |
+| `ALARM DEFAULT: a DEFAULT partition holds rows` | An event was written in a month that had no partition: it went into the catch-all partition (nothing was lost) | `ops audit-partitions repair-default` |
+| `not created, because a DEFAULT partition holds rows of the month: ...` | That month cannot be created while the catch-all holds its rows (PostgreSQL refuses it) | `repair-default`, then run again |
+| `the logs retention stage failed (23503) and changed nothing` | An expired month of events still has personal details pointing at it, so it was kept | Normally impossible with the default periods; read note N267 |
+
+The repair needs the migration role to create temporary tables (`ops bootstrap` grants it since the audit foundation's
+stop 3; run `ops bootstrap` again on a database bootstrapped before).
 
 ## PostgreSQL version and image tags
 

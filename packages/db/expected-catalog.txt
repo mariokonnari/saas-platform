@@ -122,6 +122,22 @@ partitioned table audit.audit_logs
   index CREATE INDEX audit_logs_organization_id_occurred_at_id_index ON ONLY audit.audit_logs USING btree (organization_id, occurred_at DESC, id DESC)
   index CREATE UNIQUE INDEX audit_logs_organization_id_id_occurred_at_unique ON ONLY audit.audit_logs USING btree (organization_id, id, occurred_at)
   index CREATE UNIQUE INDEX audit_logs_pkey ON ONLY audit.audit_logs USING btree (id, occurred_at)
+table audit.audit_logs_YYYYMM (x7)
+  partition of audit.audit_logs FOR VALUES FROM ('YYYY-MM-01 00:00:00+00') TO ('<the next month>-01 00:00:00+00')
+  column id uuid NOT NULL DEFAULT gen_random_uuid()
+  column occurred_at timestamp with time zone NOT NULL DEFAULT now()
+  column organization_id uuid NOT NULL
+  column action text NOT NULL
+  column actor_type text NOT NULL
+  column actor_user_id uuid NULL
+  column actor_label text NULL
+  column actor_role text NULL
+  column target_type text NOT NULL
+  column target_id uuid NULL
+  column metadata jsonb NOT NULL DEFAULT '{}'::jsonb
+  column correlation_id uuid NULL
+  trigger CREATE TRIGGER audit_logs_YYYYMM_refuse_truncate BEFORE TRUNCATE ON audit.audit_logs_YYYYMM FOR EACH STATEMENT EXECUTE FUNCTION audit.refuse_change()
+  trigger CREATE TRIGGER audit_logs_refuse_change BEFORE DELETE OR UPDATE ON audit.audit_logs_YYYYMM FOR EACH ROW EXECUTE FUNCTION audit.refuse_change()
 table audit.audit_logs_default
   partition of audit.audit_logs DEFAULT
   column id uuid NOT NULL DEFAULT gen_random_uuid()
@@ -153,12 +169,24 @@ partitioned table audit.audit_subjects
   constraint audit_subjects_display_name_check CHECK (((length(display_name) >= 1) AND (length(display_name) <= 200)))
   constraint audit_subjects_email_check CHECK (((length(email) >= 3) AND (length(email) <= 254)))
   constraint audit_subjects_event_fk FOREIGN KEY (organization_id, audit_log_id, occurred_at) REFERENCES audit.audit_logs(organization_id, id, occurred_at)
-  constraint audit_subjects_event_fk_1 FOREIGN KEY (organization_id, audit_log_id, occurred_at) REFERENCES audit.audit_logs_default(organization_id, id, occurred_at)
+  constraint audit_subjects_event_fk_<n> FOREIGN KEY (organization_id, audit_log_id, occurred_at) REFERENCES audit.audit_logs_default(organization_id, id, occurred_at)
+  constraint audit_subjects_event_fk_<n> FOREIGN KEY (organization_id, audit_log_id, occurred_at) REFERENCES audit.audit_logs_YYYYMM(organization_id, id, occurred_at) (x7)
   constraint audit_subjects_organization_id_organizations_id_fk FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE RESTRICT
   constraint audit_subjects_pkey PRIMARY KEY (audit_log_id, subject_kind, occurred_at)
   constraint audit_subjects_subject_kind_check CHECK ((subject_kind = ANY (ARRAY['actor'::text, 'target'::text])))
   index CREATE INDEX audit_subjects_subject_user_id_index ON ONLY audit.audit_subjects USING btree (subject_user_id) WHERE (subject_user_id IS NOT NULL)
   index CREATE UNIQUE INDEX audit_subjects_pkey ON ONLY audit.audit_subjects USING btree (audit_log_id, subject_kind, occurred_at)
+table audit.audit_subjects_YYYYMM (x7)
+  partition of audit.audit_subjects FOR VALUES FROM ('YYYY-MM-01 00:00:00+00') TO ('<the next month>-01 00:00:00+00')
+  column audit_log_id uuid NOT NULL
+  column occurred_at timestamp with time zone NOT NULL
+  column organization_id uuid NOT NULL
+  column subject_kind text NOT NULL
+  column subject_user_id uuid NULL
+  column email text NULL
+  column display_name text NULL
+  trigger CREATE TRIGGER audit_subjects_YYYYMM_refuse_truncate BEFORE TRUNCATE ON audit.audit_subjects_YYYYMM FOR EACH STATEMENT EXECUTE FUNCTION audit.refuse_change()
+  trigger CREATE TRIGGER audit_subjects_refuse_change BEFORE DELETE OR UPDATE ON audit.audit_subjects_YYYYMM FOR EACH ROW EXECUTE FUNCTION audit.refuse_subject_change()
 table audit.audit_subjects_default
   partition of audit.audit_subjects DEFAULT
   column audit_log_id uuid NOT NULL

@@ -24,9 +24,88 @@ interface TableRow {
 
 /**
  * Tables, columns, constraints, indexes and triggers of `public` and `audit`, partitions included, and the functions
- * of `audit`, in a fixed order: `public` first, as it always was, then `audit`.
+ * of `audit`, in a fixed order: `public` first, as it always was, then `audit`. What the calendar adds is normalised
+ * (audit foundation stop 3, see `normalizeCalendar`), so the dump of a database does not depend on the month it was
+ * migrated in. The bounds are read in UTC; the session's time zone is put back afterwards.
  */
 export async function dumpCatalog(client: pg.Client): Promise<string> {
+  const zone = (await client.query<{ zone: string }>("SELECT current_setting('TimeZone') AS zone"))
+    .rows[0]!.zone;
+  await client.query("SET TimeZone = 'UTC'");
+  try {
+    return normalizeCalendar(await dumpLines(client));
+  } finally {
+    await client.query("SELECT set_config('TimeZone', $1, false)", [zone]);
+  }
+}
+
+const MONTH_PARTITION =
+  /^(?:partitioned )?table audit\.(audit_logs|audit_subjects)_(\d{4})(\d{2})$/;
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/**
+ * What the calendar adds to the audit schema, written so that it does not change with the month:
+ *   - a month partition `audit.audit_logs_202611` is written `audit.audit_logs_YYYYMM`, in its triggers too, and its
+ *     bound, when it is exactly that UTC month, `FOR VALUES FROM ('YYYY-MM-01 ...') TO ('next month ...')` (any other
+ *     bound is left as it is, so a wrong one is a difference);
+ *   - the copies of the composite key that PostgreSQL keeps on audit_subjects, one per logs partition
+ *     (`audit_subjects_event_fk_1`, `_2`, ... numbered in creation order), are written `audit_subjects_event_fk_<n>`,
+ *     with a month partition as `audit.audit_logs_YYYYMM`;
+ *   - identical lines of one table, and identical blocks of month partitions, are written once with `(xN)`.
+ * The CHECKs that PostgreSQL copies to each partition are not in the dump at all: only a parent lists its constraints.
+ */
+export function normalizeCalendar(lines: readonly string[]): string {
+  const blocks: string[][] = [];
+  for (const line of lines) {
+    if (!line.startsWith("  ") || blocks.length === 0) blocks.push([line]);
+    else blocks.at(-1)!.push(line);
+  }
+  const normalized = blocks.map((block) => {
+    const month = MONTH_PARTITION.exec(block[0]!);
+    let out = block;
+    if (month) {
+      const [, table, y, m] = month;
+      const actual = `${table}_${y}${m}`;
+      const next = Number(m) === 12 ? `${Number(y) + 1}-01` : `${y}-${pad(Number(m) + 1)}`;
+      const exactBound = `FOR VALUES FROM ('${y}-${m}-01 00:00:00+00') TO ('${next}-01 00:00:00+00')`;
+      out = block.map((line) =>
+        line
+          .replace(
+            exactBound,
+            "FOR VALUES FROM ('YYYY-MM-01 00:00:00+00') TO ('<the next month>-01 00:00:00+00')",
+          )
+          .split(actual)
+          .join(`${table}_YYYYMM`),
+      );
+    }
+    out = out.map((line) =>
+      line
+        .replace(
+          /^ {2}constraint audit_subjects_event_fk_\d+ /,
+          "  constraint audit_subjects_event_fk_<n> ",
+        )
+        .replace(/REFERENCES audit\.audit_logs_\d{6}\(/, "REFERENCES audit.audit_logs_YYYYMM("),
+    );
+    // Identical lines of one block, written once with their count.
+    const counted = new Map<string, number>();
+    for (const line of out.slice(1)) counted.set(line, (counted.get(line) ?? 0) + 1);
+    return [out[0]!, ...[...counted].map(([line, n]) => (n > 1 ? `${line} (x${n})` : line))];
+  });
+  // Identical blocks (the month partitions of one table), written once with their count.
+  const seen = new Map<string, { block: string[]; n: number }>();
+  for (const block of normalized) {
+    const key = block.join("\n");
+    const entry = seen.get(key);
+    if (entry) entry.n += 1;
+    else seen.set(key, { block, n: 1 });
+  }
+  const result = [...seen.values()].flatMap(({ block, n }) =>
+    n > 1 ? [`${block[0]} (x${n})`, ...block.slice(1)] : block,
+  );
+  return `${result.join("\n")}\n`;
+}
+
+async function dumpLines(client: pg.Client): Promise<string[]> {
   const tables = await client.query<TableRow>(
     `
     SELECT c.oid::int AS oid, n.nspname::text AS nspname, c.relname, c.relkind::text AS relkind, c.relispartition,
@@ -113,5 +192,5 @@ export async function dumpCatalog(client: pg.Client): Promise<string> {
     for (const line of fn.def.replace(/\r\n/g, "\n").trimEnd().split("\n"))
       lines.push(`  | ${line}`);
   }
-  return `${lines.join("\n")}\n`;
+  return lines;
 }

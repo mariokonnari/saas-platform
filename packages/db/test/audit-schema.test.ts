@@ -1,10 +1,13 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { ROLES } from "@saas/shared";
 import type pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, inject, it } from "vitest";
 import { ROLE_NAMES } from "../src/roles/names.js";
 import { refused } from "./support/failure.js";
 import { trackClones, type CloneDatabase } from "./support/harness.js";
+import { packageRoot } from "./support/kit.js";
 import { newOrganization } from "./support/seed.js";
 
 // Audit foundation stop 2: migration 0005_audit, the audit schema as built (ADR 0010 and its amendments of 2026-11-13;
@@ -25,8 +28,23 @@ const LOGS = "audit.audit_logs";
 const SUBJECTS = "audit.audit_subjects";
 const LOGS_DEFAULT = "audit.audit_logs_default";
 const SUBJECTS_DEFAULT = "audit.audit_subjects_default";
-const RELATIONS = [LOGS, SUBJECTS, LOGS_DEFAULT, SUBJECTS_DEFAULT] as const;
+/** The current month's partitions, created ahead by ops migrate (stop 3); resolved per clone by `nameOf`. */
+const LOGS_MONTH = "audit.audit_logs_<current month>";
+const SUBJECTS_MONTH = "audit.audit_subjects_<current month>";
+const RELATIONS = [
+  LOGS,
+  SUBJECTS,
+  LOGS_DEFAULT,
+  SUBJECTS_DEFAULT,
+  LOGS_MONTH,
+  SUBJECTS_MONTH,
+] as const;
 type Relation = (typeof RELATIONS)[number];
+/** A DEFAULT row's time: after every month partition, so it lands in the DEFAULT partition. */
+const BEYOND = "2099-06-15 08:00:00+00";
+/** The real name of a relation of the matrix in this clone. */
+const nameOf = (world: World, relation: Relation) =>
+  relation.replace("<current month>", world.month);
 const STATEMENTS = ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE"] as const;
 type Statement = (typeof STATEMENTS)[number];
 type Actor = "runtime" | "erasure" | "migration";
@@ -52,6 +70,10 @@ interface World {
   orgB: string;
   /** An event of organization A with an actor subject only, so a target subject can still be inserted for it. */
   open: Event;
+  /** The same in the DEFAULT partition (written by the owner, dated BEYOND every month partition). */
+  defaultOpen: Event;
+  /** "202611": the month of the partitions the runtime role's rows land in. */
+  month: string;
 }
 
 /**
@@ -107,7 +129,25 @@ async function startWorld(clone: CloneDatabase): Promise<World> {
     await writeEvent(as.runtime, orgA, ["actor", "target"]);
     await writeEvent(as.runtime, orgB, ["actor", "target"]);
     const open = await writeEvent(as.runtime, orgA, ["actor"]);
-    return { clone, as, orgA, orgB, open };
+    // One event in the DEFAULT partition, so the matrix's DEFAULT cells have rows for the row trigger to fire on.
+    const beyond = await as.migration.query<{ id: string; occurred_at: string }>(
+      `INSERT INTO ${LOGS} (occurred_at, organization_id, action, actor_type, actor_user_id, actor_role, target_type)
+       VALUES ($1, $2, 'project.created', 'user', $3, 'owner', 'project') RETURNING id, occurred_at::text`,
+      [BEYOND, orgA, randomUUID()],
+    );
+    const defaultOpen = { id: beyond.rows[0]!.id, occurredAt: beyond.rows[0]!.occurred_at };
+    await as.migration.query(
+      `INSERT INTO ${SUBJECTS} (audit_log_id, occurred_at, organization_id, subject_kind, email) VALUES ($1, $2, $3, 'actor', $4)`,
+      [defaultOpen.id, defaultOpen.occurredAt, orgA, `${marker()}@example.test`],
+    );
+    const home = await as.migration.query<{ p: string }>(
+      `SELECT tableoid::regclass::text AS p FROM ${LOGS} WHERE id = $1`,
+      [open.id],
+    );
+    const month = /_(\d{6})$/.exec(home.rows[0]!.p)?.[1];
+    if (!month)
+      throw new Error(`the runtime's event landed in ${home.rows[0]!.p}, not in a month partition`);
+    return { clone, as, orgA, orgB, open, defaultOpen, month };
   } catch (error) {
     for (const client of Object.values(as)) await client.end();
     throw error;
@@ -135,30 +175,39 @@ function sqlOf(
   statement: Statement,
   relation: Relation,
 ): { text: string; values: unknown[] } {
-  const logsLike = relation === LOGS || relation === LOGS_DEFAULT;
+  const logsLike = relation === LOGS || relation === LOGS_DEFAULT || relation === LOGS_MONTH;
+  const isDefault = relation === LOGS_DEFAULT || relation === SUBJECTS_DEFAULT;
+  const name = nameOf(world, relation);
+  const event = isDefault ? world.defaultOpen : world.open;
   switch (statement) {
     case "SELECT":
-      return { text: `SELECT count(*) FROM ${relation}`, values: [] };
+      return { text: `SELECT count(*) FROM ${name}`, values: [] };
     case "INSERT":
       return logsLike
-        ? {
-            text: `INSERT INTO ${relation} (organization_id, action, actor_type, actor_user_id, actor_role, target_type)
-                   VALUES ($1, 'matrix.insert', 'user', $2, 'member', 'project')`,
-            values: [world.orgA, randomUUID()],
-          }
+        ? isDefault
+          ? {
+              text: `INSERT INTO ${name} (occurred_at, organization_id, action, actor_type, actor_user_id, actor_role, target_type)
+                     VALUES ($1, $2, 'matrix.insert', 'user', $3, 'member', 'project')`,
+              values: [BEYOND, world.orgA, randomUUID()],
+            }
+          : {
+              text: `INSERT INTO ${name} (organization_id, action, actor_type, actor_user_id, actor_role, target_type)
+                     VALUES ($1, 'matrix.insert', 'user', $2, 'member', 'project')`,
+              values: [world.orgA, randomUUID()],
+            }
         : {
-            text: `INSERT INTO ${relation} (audit_log_id, occurred_at, organization_id, subject_kind, email)
+            text: `INSERT INTO ${name} (audit_log_id, occurred_at, organization_id, subject_kind, email)
                    VALUES ($1, $2, $3, 'target', $4)`,
-            values: [world.open.id, world.open.occurredAt, world.orgA, `${marker()}@example.test`],
+            values: [event.id, event.occurredAt, world.orgA, `${marker()}@example.test`],
           };
     case "UPDATE":
       return logsLike
-        ? { text: `UPDATE ${relation} SET action = 'tampered.row'`, values: [] }
-        : { text: `UPDATE ${relation} SET email = $1`, values: [`${marker()}@example.test`] };
+        ? { text: `UPDATE ${name} SET action = 'tampered.row'`, values: [] }
+        : { text: `UPDATE ${name} SET email = $1`, values: [`${marker()}@example.test`] };
     case "DELETE":
-      return { text: `DELETE FROM ${relation}`, values: [] };
+      return { text: `DELETE FROM ${name}`, values: [] };
     case "TRUNCATE":
-      return { text: `TRUNCATE ${relation}`, values: [] };
+      return { text: `TRUNCATE ${name}`, values: [] };
   }
 }
 
@@ -213,18 +262,24 @@ const REAL: Matrix = {
     [SUBJECTS]: row("allowed", "allowed", "privilege", "privilege", "privilege"),
     [LOGS_DEFAULT]: row("privilege", "privilege", "privilege", "privilege", "privilege"),
     [SUBJECTS_DEFAULT]: row("privilege", "privilege", "privilege", "privilege", "privilege"),
+    [LOGS_MONTH]: row("privilege", "privilege", "privilege", "privilege", "privilege"),
+    [SUBJECTS_MONTH]: row("privilege", "privilege", "privilege", "privilege", "privilege"),
   },
   erasure: {
     [LOGS]: row("privilege", "privilege", "privilege", "privilege", "privilege"),
     [SUBJECTS]: row("allowed", "privilege", "privilege", "allowed", "privilege"),
     [LOGS_DEFAULT]: row("privilege", "privilege", "privilege", "privilege", "privilege"),
     [SUBJECTS_DEFAULT]: row("privilege", "privilege", "privilege", "privilege", "privilege"),
+    [LOGS_MONTH]: row("privilege", "privilege", "privilege", "privilege", "privilege"),
+    [SUBJECTS_MONTH]: row("privilege", "privilege", "privilege", "privilege", "privilege"),
   },
   migration: {
     [LOGS]: row("allowed", "allowed", "trigger", "trigger", "foreign key"),
     [SUBJECTS]: row("allowed", "allowed", "trigger", "trigger", "trigger"),
     [LOGS_DEFAULT]: row("allowed", "allowed", "trigger", "trigger", "foreign key"),
     [SUBJECTS_DEFAULT]: row("allowed", "allowed", "trigger", "trigger", "trigger"),
+    [LOGS_MONTH]: row("allowed", "allowed", "trigger", "trigger", "foreign key"),
+    [SUBJECTS_MONTH]: row("allowed", "allowed", "trigger", "trigger", "trigger"),
   },
 };
 
@@ -240,12 +295,16 @@ const ALL_GRANTED: Matrix = {
     [SUBJECTS]: row("allowed", "allowed", "trigger", "trigger", "trigger"),
     [LOGS_DEFAULT]: row("allowed", "allowed", "trigger", "trigger", "foreign key"),
     [SUBJECTS_DEFAULT]: row("allowed", "allowed", "trigger", "trigger", "trigger"),
+    [LOGS_MONTH]: row("allowed", "allowed", "trigger", "trigger", "foreign key"),
+    [SUBJECTS_MONTH]: row("allowed", "allowed", "trigger", "trigger", "trigger"),
   },
   erasure: {
     [LOGS]: row("allowed", "allowed", "trigger", "trigger", "foreign key"),
     [SUBJECTS]: row("allowed", "allowed", "trigger", "allowed", "trigger"),
     [LOGS_DEFAULT]: row("allowed", "allowed", "trigger", "trigger", "foreign key"),
     [SUBJECTS_DEFAULT]: row("allowed", "allowed", "trigger", "allowed", "trigger"),
+    [LOGS_MONTH]: row("allowed", "allowed", "trigger", "trigger", "foreign key"),
+    [SUBJECTS_MONTH]: row("allowed", "allowed", "trigger", "allowed", "trigger"),
   },
   migration: REAL.migration,
 };
@@ -296,7 +355,7 @@ afterAll(async () => {
 }, 120_000);
 
 describe("the catalog of the audit schema, as migration 0005 built it", () => {
-  it("the migration role owns the schema, both parents, both DEFAULT partitions and both trigger functions", async () => {
+  it("the migration role owns the schema, both parents, both DEFAULT partitions, every month partition and both trigger functions", async () => {
     const { rows } = await world.as.migration.query<{ what: string; owner: string }>(
       `SELECT 'schema audit' AS what, pg_get_userbyid(nspowner)::text AS owner FROM pg_namespace WHERE nspname = 'audit'
        UNION ALL
@@ -307,7 +366,11 @@ describe("the catalog of the audit schema, as migration 0005 built it", () => {
          FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'audit'
        ORDER BY 1`,
     );
-    expect(rows).toEqual(
+    // The month partitions that ops migrate created ahead (stop 3) are owned the same way; they are counted below.
+    const months = rows.filter((row) => /_\d{6}$/.test(row.what));
+    expect(months).toHaveLength(14);
+    expect(months.every((row) => row.owner === ROLE_NAMES.migration)).toBe(true);
+    expect(rows.filter((row) => !/_\d{6}$/.test(row.what))).toEqual(
       [
         LOGS,
         LOGS_DEFAULT,
@@ -322,17 +385,38 @@ describe("the catalog of the audit schema, as migration 0005 built it", () => {
     );
   });
 
-  it("each parent has exactly its DEFAULT partition: no dated partition is created by a migration (they come from ops audit-partitions)", async () => {
+  it("each parent has its DEFAULT partition and seven consecutive months, made by the create-ahead of ops migrate (stop 3), each exactly its UTC month", async () => {
     const { rows } = await world.as.migration.query<{ pair: string }>(
       `SELECT i.inhparent::regclass::text || ' <- ' || i.inhrelid::regclass::text || ' ' || pg_get_expr(c.relpartbound, c.oid) AS pair
          FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
         WHERE i.inhparent IN ($1::regclass, $2::regclass) ORDER BY 1`,
       [LOGS, SUBJECTS],
     );
-    expect(rows.map((r) => r.pair)).toEqual([
-      `${LOGS} <- ${LOGS_DEFAULT} DEFAULT`,
-      `${SUBJECTS} <- ${SUBJECTS_DEFAULT} DEFAULT`,
-    ]);
+    const pairs = rows.map((r) => r.pair);
+    expect(pairs).toContain(`${LOGS} <- ${LOGS_DEFAULT} DEFAULT`);
+    expect(pairs).toContain(`${SUBJECTS} <- ${SUBJECTS_DEFAULT} DEFAULT`);
+    // No partition in the migration itself: the months come from ops migrate's create-ahead, which builds the template.
+    const sql = readFileSync(path.join(packageRoot, "drizzle", "0005_audit.sql"), "utf8");
+    expect(sql).not.toMatch(/FOR VALUES FROM/);
+    for (const parent of ["audit_logs", "audit_subjects"]) {
+      const months = pairs
+        .map((pair) =>
+          new RegExp(`^audit\\.${parent} <- audit\\.${parent}_(\\d{4})(\\d{2}) (.*)$`).exec(pair),
+        )
+        .filter((match): match is RegExpExecArray => match !== null);
+      expect(months, parent).toHaveLength(7);
+      for (const [i, match] of months.entries()) {
+        const index = Number(match[1]) * 12 + Number(match[2]) - 1;
+        const first = Number(months[0]![1]) * 12 + Number(months[0]![2]) - 1;
+        expect(index, `${parent}: consecutive`).toBe(first + i);
+        const next = index + 1;
+        const label = (n: number) =>
+          `${Math.floor(n / 12)}-${String((n % 12) + 1).padStart(2, "0")}`;
+        expect(match[3]).toBe(
+          `FOR VALUES FROM ('${label(index)}-01 00:00:00+00') TO ('${label(next)}-01 00:00:00+00')`,
+        );
+      }
+    }
   });
 
   it("every table of schema audit, parent or partition, has its own statement-level BEFORE TRUNCATE trigger, and the row triggers are on both parents and cloned to every partition", async () => {
@@ -345,7 +429,7 @@ describe("the catalog of the audit schema, as migration 0005 built it", () => {
          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'audit' AND c.relkind IN ('r', 'p') ORDER BY 1`,
     );
-    expect(rows).toEqual([
+    expect(rows.filter((row) => !/_\d{6}$/.test(row.relation))).toEqual([
       {
         relation: LOGS,
         triggers: [
@@ -375,7 +459,14 @@ describe("the catalog of the audit schema, as migration 0005 built it", () => {
         ],
       },
     ]);
-    // The general rule, which stop 3's month partitions must also satisfy: a TRUNCATE trigger of its own on every table.
+    // The general rule, which every month partition satisfies too: a TRUNCATE trigger of its own on every table, and
+    // the row trigger of its parent, cloned.
+    expect(rows.filter((row) => /_\d{6}$/.test(row.relation))).toHaveLength(14);
+    for (const { relation, triggers } of rows.filter((row) => /_\d{6}$/.test(row.relation))) {
+      const parent = relation.startsWith("audit.audit_logs") ? "audit_logs" : "audit_subjects";
+      const fn = parent === "audit_logs" ? "refuse_change" : "refuse_subject_change";
+      expect(triggers, relation).toContain(`${parent}_refuse_change row audit.${fn}() (cloned)`);
+    }
     for (const { relation, triggers } of rows) {
       expect(
         triggers.some(
@@ -474,10 +565,14 @@ describe("the catalog of the audit schema, as migration 0005 built it", () => {
     await world.as.migration.query("BEGIN");
     try {
       await world.as.migration.query(`ALTER TABLE ${SUBJECTS} ADD COLUMN ip_address inet`);
-      expect(await forbidden()).toEqual([
-        "audit.audit_subjects.ip_address",
-        "audit.audit_subjects_default.ip_address",
-      ]);
+      // The parent and every partition of it (the DEFAULT one and the months of ops migrate) gain the column.
+      const family = await world.as.migration.query<{ name: string }>(
+        `SELECT format('%I.%I', n.nspname, c.relname) || '.ip_address' AS name
+           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'audit' AND c.relname LIKE 'audit\\_subjects%' AND c.relkind IN ('r', 'p') ORDER BY 1`,
+      );
+      expect(family.rows).toHaveLength(9);
+      expect(await forbidden()).toEqual(family.rows.map((r) => r.name));
     } finally {
       await world.as.migration.query("ROLLBACK");
     }
@@ -491,8 +586,8 @@ describe("every role, by statement, by table and DEFAULT partition, with the rea
     SLOW,
     async () => {
       const before = await state(world.as.migration);
-      expect(before.logs.length).toBe(3); // the rows the cells try to change exist
-      expect(before.subjects.length).toBe(5);
+      expect(before.logs.length).toBe(4); // the rows the cells try to change exist, in a month and in DEFAULT
+      expect(before.subjects.length).toBe(6);
       expect(await mismatches(world, REAL)).toEqual([]);
       expect(await state(world.as.migration)).toEqual(before);
     },
@@ -528,14 +623,16 @@ describe("every role, by statement, by table and DEFAULT partition, with the rea
     }
   });
 
-  it("an insert with no month partition lands in the DEFAULT partition (the safety net, until stop 3 creates months)", async () => {
+  it("the runtime role's rows land in the current month's partition (created ahead by ops migrate), and a row dated beyond every month lands in DEFAULT", async () => {
     const { rows } = await world.as.migration.query<{ p: string; n: number }>(
       `SELECT tableoid::regclass::text AS p, count(*)::int AS n FROM ${LOGS} GROUP BY 1
        UNION ALL SELECT tableoid::regclass::text, count(*)::int FROM ${SUBJECTS} GROUP BY 1 ORDER BY 1`,
     );
     expect(rows).toEqual([
-      { p: LOGS_DEFAULT, n: 3 },
-      { p: SUBJECTS_DEFAULT, n: 5 },
+      { p: nameOf(world, LOGS_MONTH), n: 3 },
+      { p: LOGS_DEFAULT, n: 1 },
+      { p: nameOf(world, SUBJECTS_MONTH), n: 5 },
+      { p: SUBJECTS_DEFAULT, n: 1 },
     ]);
   });
 
@@ -543,10 +640,10 @@ describe("every role, by statement, by table and DEFAULT partition, with the rea
     const owner = world.as.migration;
     const before = await state(owner);
     const update = await refused(() => owner.query(`UPDATE ${LOGS} SET action = 'tampered.row'`));
-    expect([update.code, update.message]).toEqual([
-      "42501",
-      "audit rows are append-only: UPDATE on audit.audit_logs_default is refused",
-    ]);
+    expect(update.code).toBe("42501");
+    expect(update.message).toMatch(
+      /^audit rows are append-only: UPDATE on audit\.audit_logs_(\d{6}|default) is refused$/,
+    );
     // A TRUNCATE of both tables at once gets past the foreign key, and the TRUNCATE trigger refuses it.
     const both = await refused(() => owner.query(`TRUNCATE ${LOGS}, ${SUBJECTS}`));
     expect(both.code).toBe("42501");
@@ -730,7 +827,7 @@ describe("the trigger refuses even with the privileges deliberately granted (ADR
     scratch = await startWorld(await clones.create());
     for (const relation of RELATIONS) {
       await scratch.as.migration.query(
-        `GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON ${relation} TO ${ROLE_NAMES.runtime}, ${ROLE_NAMES.erasure}`,
+        `GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON ${nameOf(scratch, relation)} TO ${ROLE_NAMES.runtime}, ${ROLE_NAMES.erasure}`,
       );
     }
   }, SLOW.timeout);
@@ -764,7 +861,7 @@ describe("the trigger refuses even with the privileges deliberately granted (ADR
       const runtime = scratch.as.runtime;
       expect(
         (await runtime.query("UPDATE scratch_audit.logs SET action = 'tampered.row'")).rowCount,
-      ).toBe(3);
+      ).toBe(4);
       expect(
         (await runtime.query("DELETE FROM scratch_audit.logs WHERE id = $1", [scratch.open.id]))
           .rowCount,
@@ -801,9 +898,9 @@ describe("the trigger refuses even with the privileges deliberately granted (ADR
         scratch.open.id,
       ]),
     );
-    expect([back.code, back.message]).toEqual([
-      "42501",
-      "audit rows are append-only: DELETE on audit.audit_subjects_default is refused",
-    ]);
+    expect(back.code).toBe("42501");
+    expect(back.message).toBe(
+      `audit rows are append-only: DELETE on ${nameOf(scratch, SUBJECTS_MONTH)} is refused`,
+    );
   });
 });

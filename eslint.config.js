@@ -820,6 +820,13 @@ export const DB_EXCEPTIONS = [
     reason:
       "The credentials repository sets password_changed_at to the database's now() in the upsert with the sql tag.",
   },
+  {
+    file: "packages/db/src/audit-maintenance.ts",
+    lifts: [DB_CONNECTION.tag, RAW_CALL.tag],
+    register: 29,
+    reason:
+      "The audit partition maintenance (ops audit-partitions and the create-ahead of ops migrate) runs partition DDL with computed names and bounds, the advisory lock, LOCK TABLE and the DEFAULT repair on its own client under the migration role: SQL text the query builder cannot express.",
+  },
 ];
 
 const exceptionBlocks = DB_EXCEPTIONS.map(({ file, lifts }) => ({

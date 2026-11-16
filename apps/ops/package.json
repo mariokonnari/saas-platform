@@ -6,7 +6,8 @@
   "scripts": {
     "test": "vitest run",
     "bootstrap": "node --env-file-if-exists=../../.env dist/src/main.js bootstrap",
-    "migrate": "node --env-file-if-exists=../../.env dist/src/main.js migrate"
+    "migrate": "node --env-file-if-exists=../../.env dist/src/main.js migrate",
+    "audit-partitions": "node --env-file-if-exists=../../.env dist/src/main.js audit-partitions"
   },
   "dependencies": {
     "@saas/db": "workspace:*",

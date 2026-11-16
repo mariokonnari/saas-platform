@@ -1,28 +1,40 @@
-%% Audit retention and the DEFAULT repair, as decided on 2026-11-13 (option A, note N259) on the evidence of S11
-%% (packages/db/test/audit-partitioning.test.ts). Built by `ops audit-partitions` in stop 3; this is the design it follows.
+%% Audit partition maintenance AS BUILT in stop 3 (packages/db/src/audit-maintenance.ts, `ops audit-partitions`, note N267),
+%% on the evidence of S11 and of packages/db/test/audit-maintenance.test.ts. Each box is ONE explicit transaction.
+%% The ADR 0010 amendment of 2026-11-13 (option A) holds the design as decided before stop 3, as a dated snapshot.
 sequenceDiagram
     autonumber
     participant Ops as ops audit-partitions (migration role)
     participant DB as PostgreSQL
 
-    Note over Ops,DB: Retention: subjects before logs, never DELETE
-    Ops->>DB: BEGIN, SET LOCAL lock_timeout
-    Ops->>DB: DROP TABLE audit_subjects_YYYYMM (older than 12 months, nothing references it)
+    Note over Ops,DB: Every transaction starts the same way
+    Ops->>DB: BEGIN, SET LOCAL lock_timeout, SET LOCAL TimeZone UTC (each its own statement)
+    Ops->>DB: pg_advisory_xact_lock (a second run waits here, up to lock_timeout, then 55P03)
+
+    Note over Ops,DB: 1. Create ahead: the current month and 6 after it
+    Ops->>DB: read the partitions, nothing missing: COMMIT, no table lock
+    Ops->>DB: LOCK TABLE audit_logs, audit_subjects (the writer's order: no deadlock)
+    Ops->>DB: per missing month: CREATE ... PARTITION OF, its own TRUNCATE trigger (skip a month the DEFAULT holds rows of)
     Ops->>DB: COMMIT
-    Ops->>DB: BEGIN, SET LOCAL lock_timeout
-    Ops->>DB: ALTER TABLE audit_logs DETACH PARTITION audit_logs_YYYYMM (older than 24 months)
-    Note right of DB: a plain DROP is refused (2BP01): the foreign key holds one constraint per referenced partition.<br/>DETACH is refused (23503) while any subject row still references it: the built-in check
-    Ops->>DB: DROP TABLE audit_logs_YYYYMM
-    alt any statement fails, or the lock wait passes lock_timeout (55P03)
-        Ops->>DB: ROLLBACK, nothing changed
+
+    Note over Ops,DB: 2. Subjects older than 12 months
+    Ops->>DB: LOCK TABLE audit_logs, audit_subjects, then DROP TABLE audit_subjects_YYYYMM (nothing references it)
+    Ops->>DB: COMMIT
+
+    Note over Ops,DB: 3. Logs older than 24 months (only if step 2 did not fail)
+    Ops->>DB: LOCK TABLE audit_logs, audit_subjects
+    Ops->>DB: ALTER TABLE audit_logs DETACH PARTITION audit_logs_YYYYMM, then DROP TABLE
+    alt a subject row still references it (23503), or a lock wait passes lock_timeout (55P03)
+        Ops->>DB: ROLLBACK, nothing changed, the stage and its SQLSTATE are reported
     else
         Ops->>DB: COMMIT
     end
 
-    Note over Ops,DB: The DEFAULT repair (a row landed in a DEFAULT partition): one transaction, no DELETE
-    Ops->>DB: BEGIN, SET LOCAL lock_timeout
+    Note over Ops,DB: 4. Report (no lock): headroom on both tables, rows in the DEFAULT partitions, exit 1 under 3 months or on any DEFAULT row
+
+    Note over Ops,DB: repair-default (refuses when the DEFAULT partitions are empty), one transaction, no DELETE
+    Ops->>DB: LOCK TABLE audit_logs, audit_subjects
     Ops->>DB: CREATE TEMPORARY TABLE ... ON COMMIT DROP AS SELECT * FROM each DEFAULT partition
-    Ops->>DB: DETACH and DROP audit_subjects_default, then audit_logs_default
-    Ops->>DB: CREATE the missed month partitions and new DEFAULT partitions, with their TRUNCATE triggers
-    Ops->>DB: INSERT the rows back through the parents
-    Ops->>DB: COMMIT, the temporary copies are dropped with it (or ROLLBACK: nothing changed, no copy left)
+    Ops->>DB: DROP audit_subjects_default, DETACH and DROP audit_logs_default
+    Ops->>DB: CREATE the rows' months and new DEFAULT partitions, each with its TRUNCATE trigger
+    Ops->>DB: INSERT the rows back through the parents, check the counts
+    Ops->>DB: COMMIT, the temporary copies go with it (or ROLLBACK: nothing changed, no copy left)

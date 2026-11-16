@@ -1,4 +1,10 @@
 [
+  "AUDIT_PARTITION_POLICY",
+  "AuditMaintenanceError",
+  "AuditMaintenanceOptions",
+  "AuditPartitionReport",
+  "AuditPartitionStatus",
+  "AuditRepairReport",
   "BootstrapError",
   "BootstrapOptions",
   "BootstrapResult",
@@ -11,8 +17,12 @@
   "MigrateOptions",
   "ROLE_NAMES",
   "RoleKind",
+  "StageFailure",
+  "auditPartitionStatus",
   "bootstrapRoles",
   "ensureQueues",
+  "maintainAuditPartitions",
   "migrateDatabase",
+  "repairAuditDefault",
   "runMigrations"
 ]

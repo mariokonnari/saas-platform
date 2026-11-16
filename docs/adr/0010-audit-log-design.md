@@ -424,3 +424,60 @@ sequenceDiagram
 - **Caused by:** S11, run in the audit foundation's stop 1, and the owner's choice of option A with four conditions (one transaction with a halfway-failure test; temporary copies only; `SET LOCAL lock_timeout` with a timeout test; the 23503 check test), all four tested.
 - **The original text above is unchanged.**
 - **Περίληψη:** το composite foreign key δουλεύει και μένει. Επειδή όμως ένα partition του audit_logs δεν γίνεται drop όσο υπάρχει το key (2BP01), η διατήρηση γίνεται με DETACH και μετά DROP σε ένα transaction, πάντα πρώτα τα subjects. Το DETACH αρνείται (23503) όσο υπάρχουν subjects που το αναφέρουν, άρα λειτουργεί και ως ενσωματωμένος έλεγχος. Η επισκευή του DEFAULT γίνεται σε ένα transaction με προσωρινά αντίγραφα ON COMMIT DROP, που χρειάζονται TEMPORARY για τον migration ρόλο (απόφαση του owner). Το lock_timeout μπαίνει με SET LOCAL. Το A7 εφαρμόστηκε, το A8 έκλεισε με την επιλογή A.
+
+### 2026-11-13: partition maintenance as built (stop 3); the LOCK order corrected; TEMPORARY for the migration role (notes N267 to N269)
+
+- **Original text refined:** the amendment of 2026-11-13 on S11, item 4 (A7): "DDL on `audit_logs` also waits on an insert into `audit_subjects`, so the order subjects-then-logs is also the lock order", and item 3 ("detach and drop the subjects DEFAULT partition and then the logs DEFAULT partition").
+- **What changed:**
+  1. **The retention ORDER stays subjects before logs; the LOCK order is logs, then subjects.** The audit writer inserts into `audit_logs` first and `audit_subjects` second. A maintenance transaction that locked `audit_subjects` first could hold it while waiting for `audit_logs`, which a writer half way through an event holds while it waits for `audit_subjects`: a deadlock, which PostgreSQL breaks by aborting one of the two, possibly the writer, and so the business change (rule 3). Shown: locking subjects first deadlocks with such a writer (40P01, a test); the built order makes the run wait holding nothing, the writer finishes, the run then succeeds (a test); and the subjects-first order as a mutation of the real module turns that test red (N268). Every maintenance transaction that changes something takes `LOCK TABLE audit.audit_logs, audit.audit_subjects IN ACCESS EXCLUSIVE MODE` first, under `SET LOCAL lock_timeout`. This item corrects a sentence I wrote in the amendment above; the amendment itself is not edited.
+  2. **Two runs at once queue.** Each transaction takes a transaction-level advisory lock after its `SET LOCAL` statements: a second run waits for the first, bounded by the lock timeout, then finds nothing left to do or fails with 55P03 having changed nothing (tests for both).
+  3. **The DEFAULT repair drops the subjects DEFAULT partition directly** (nothing references it, as for retention), then detaches and drops the logs one. Its copies live in `TEMPORARY ... ON COMMIT DROP` tables, and `ops bootstrap` now grants `TEMPORARY` on the database to the migration role (the owner's decision after S11's finding; `verifyAccess` checks it for all three roles).
+  4. **A month the DEFAULT partition holds rows of is skipped** by the create-ahead (creating it would fail, 23514) and reported; the command exits non-zero until `repair-default` has run.
+  5. **The command reports counts, months and SQLSTATEs only**, never a row or a driver message (a 23503 message carries key values).
+- **Unchanged:** the retention periods, detach-then-drop for logs, no `DELETE`, the DEFAULT partition as a safety net and an alarm, the headroom alarm under 3 months, six months ahead.
+- **Evidence:** `packages/db/test/audit-maintenance.test.ts`, `packages/db/test/schema-drift.test.ts` (the calendar normalised), the mutation proofs of note N268.
+- **Diagram:** maintenance as built (a dated snapshot; the living source is [docs/diagrams/audit-retention-sequence.mmd](../diagrams/audit-retention-sequence.mmd)):
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Ops as ops audit-partitions (migration role)
+    participant DB as PostgreSQL
+
+    Note over Ops,DB: Every transaction starts the same way
+    Ops->>DB: BEGIN, SET LOCAL lock_timeout, SET LOCAL TimeZone UTC (each its own statement)
+    Ops->>DB: pg_advisory_xact_lock (a second run waits here, up to lock_timeout, then 55P03)
+
+    Note over Ops,DB: 1. Create ahead: the current month and 6 after it
+    Ops->>DB: read the partitions, nothing missing: COMMIT, no table lock
+    Ops->>DB: LOCK TABLE audit_logs, audit_subjects (the writer's order: no deadlock)
+    Ops->>DB: per missing month: CREATE ... PARTITION OF, its own TRUNCATE trigger (skip a month the DEFAULT holds rows of)
+    Ops->>DB: COMMIT
+
+    Note over Ops,DB: 2. Subjects older than 12 months
+    Ops->>DB: LOCK TABLE audit_logs, audit_subjects, then DROP TABLE audit_subjects_YYYYMM (nothing references it)
+    Ops->>DB: COMMIT
+
+    Note over Ops,DB: 3. Logs older than 24 months (only if step 2 did not fail)
+    Ops->>DB: LOCK TABLE audit_logs, audit_subjects
+    Ops->>DB: ALTER TABLE audit_logs DETACH PARTITION audit_logs_YYYYMM, then DROP TABLE
+    alt a subject row still references it (23503), or a lock wait passes lock_timeout (55P03)
+        Ops->>DB: ROLLBACK, nothing changed, the stage and its SQLSTATE are reported
+    else
+        Ops->>DB: COMMIT
+    end
+
+    Note over Ops,DB: 4. Report (no lock): headroom on both tables, rows in the DEFAULT partitions, exit 1 under 3 months or on any DEFAULT row
+
+    Note over Ops,DB: repair-default (refuses when the DEFAULT partitions are empty), one transaction, no DELETE
+    Ops->>DB: LOCK TABLE audit_logs, audit_subjects
+    Ops->>DB: CREATE TEMPORARY TABLE ... ON COMMIT DROP AS SELECT * FROM each DEFAULT partition
+    Ops->>DB: DROP audit_subjects_default, DETACH and DROP audit_logs_default
+    Ops->>DB: CREATE the rows' months and new DEFAULT partitions, each with its TRUNCATE trigger
+    Ops->>DB: INSERT the rows back through the parents, check the counts
+    Ops->>DB: COMMIT, the temporary copies go with it (or ROLLBACK: nothing changed, no copy left)
+```
+
+- **Caused by:** audit foundation stop 3, and my own check of the lock order of the amendment above against the writer's (CLAUDE.md rule 16 on my own plans).
+- **The original text above is unchanged.**
+- **Περίληψη:** η σειρά διατήρησης μένει πρώτα τα subjects και μετά τα logs, αλλά η σειρά των locks γίνεται πρώτα audit_logs και μετά audit_subjects, όπως τα παίρνει ο writer, γιατί η αντίθετη σειρά προκαλεί deadlock (δείχτηκε με test)· δύο ταυτόχρονες εκτελέσεις μπαίνουν σε ουρά με advisory lock· η επισκευή του DEFAULT κάνει drop το subjects default απευθείας· ο migration ρόλος παίρνει TEMPORARY από το bootstrap· η εντολή τυπώνει μόνο πλήθη, μήνες και SQLSTATE.

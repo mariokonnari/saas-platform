@@ -43,17 +43,17 @@ describe("ADR 0007 (amendments): the ops command line", () => {
 
   it("lists the four commands and the credentials each needs", () => {
     const text = usage();
-    for (const name of ["bootstrap", "migrate", "partitions", "erasure"]) {
+    for (const name of ["bootstrap", "migrate", "audit-partitions", "erasure"]) {
       expect(text).toContain(name);
     }
     expect(usageOf("erasure")).toContain("ERASURE_DATABASE_URL (erasure role)");
     expect(usageOf("migrate")).toContain("MIGRATION_DATABASE_URL (migration role)");
-    expect(usageOf("partitions")).toContain("MIGRATION_DATABASE_URL (migration role)");
+    expect(usageOf("audit-partitions")).toContain("MIGRATION_DATABASE_URL (migration role)");
     expect(usageOf("bootstrap")).toContain("ADMIN_DATABASE_URL (admin)");
   });
 
   it("least privilege in the usage text: only bootstrap names the admin or the runtime URL", () => {
-    for (const command of ["migrate", "partitions", "erasure"]) {
+    for (const command of ["migrate", "audit-partitions", "erasure"]) {
       const text = usageOf(command);
       expect(text, command).not.toContain("ADMIN_DATABASE_URL");
       expect(text, command).not.toContain("RUNTIME_DATABASE_URL");
@@ -79,7 +79,7 @@ describe("ADR 0007 (amendments): the ops command line", () => {
     expect((await run(["toString"])).code).toBe(EXIT_USAGE);
   });
 
-  it.each(["partitions", "erasure"])(
+  it.each(["erasure"])(
     "%s is not implemented yet: it exits 1 so a pipeline that calls it stops, and changes nothing",
     async (command) => {
       const result = await run([command]);
@@ -98,6 +98,19 @@ describe("ADR 0007 (amendments): the ops command line", () => {
     const result = await run(["migrate"], { migrate: handler }, { A: "1" });
     expect(result.code).toBe(7);
     expect(seen).toEqual([{ A: "1" }]);
+  });
+
+  it("hands a command the words after its name (audit foundation stop 3: `ops audit-partitions status`), and none when there are none", async () => {
+    const seen: Array<readonly string[] | undefined> = [];
+    const handler: CommandHandler = async ({ args }) => {
+      seen.push(args);
+      return 0;
+    };
+    await run(["audit-partitions", "status"], { "audit-partitions": handler });
+    await run(["audit-partitions"], { "audit-partitions": handler });
+    expect(seen).toEqual([["status"], []]);
+    // The old placeholder name is gone: the decided name is audit-partitions (ADR 0010 amendment of 2026-11-13).
+    expect((await run(["partitions"])).code).toBe(EXIT_USAGE);
   });
 
   it("help and a wrong command line read no environment: no handler runs", async () => {
