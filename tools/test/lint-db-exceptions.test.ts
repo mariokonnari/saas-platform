@@ -53,8 +53,9 @@ beforeAll(async () => {
 }, 60_000);
 
 describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
-  it("has the thirteen registered modules", () => {
+  it("has the fourteen registered modules", () => {
     expect(exceptions.map((e) => e.file).sort()).toEqual([
+      "packages/db/src/audit-erasure.ts",
       "packages/db/src/audit-maintenance.ts",
       "packages/db/src/database.ts",
       "packages/db/src/email.ts",
@@ -92,7 +93,7 @@ describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
     }
   });
 
-  it.each([13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 31])(
+  it.each([13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31])(
     "the register has a row #%i",
     (row) => {
       expect(register.has(row), `row ${row}`).toBe(true);
@@ -173,6 +174,7 @@ describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
     "packages/db/src/repositories/credentials.ts",
     "packages/db/src/audit-maintenance.ts",
     "packages/db/src/repositories/audit.ts",
+    "packages/db/src/audit-erasure.ts",
   ])(
     "%s trips exactly the rules its exception lifts",
     async (file) => {

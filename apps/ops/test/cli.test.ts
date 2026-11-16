@@ -79,15 +79,13 @@ describe("ADR 0007 (amendments): the ops command line", () => {
     expect((await run(["toString"])).code).toBe(EXIT_USAGE);
   });
 
-  it.each(["erasure"])(
-    "%s is not implemented yet: it exits 1 so a pipeline that calls it stops, and changes nothing",
-    async (command) => {
-      const result = await run([command]);
-      expect(result.code).toBe(EXIT_FAILURE);
-      expect(result.err).toContain(`ops ${command}: not implemented yet`);
-      expect(result.out).toBe("");
-    },
-  );
+  it("erasure is implemented (stop 7): without --user <uuid> it exits 64 and reads nothing", async () => {
+    const result = await run(["erasure"]);
+    expect(result.code).toBe(EXIT_USAGE);
+    expect(result.err).toContain("ops erasure: expected --user <uuid>");
+    expect(result.err).not.toContain("not implemented");
+    expect(result.out).toBe("");
+  });
 
   it("hands a command only the environment it was given, and returns its exit code", async () => {
     const seen: Array<Record<string, string | undefined>> = [];

@@ -6,8 +6,8 @@ flowchart LR
     subgraph apps["Apps: each env.ts validates only its own variables"]
         web["apps/web, Vite dev server<br/>127.0.0.1:5180<br/>WEB_PORT, API_HOST, API_PORT"]
         api["apps/api, Fastify<br/>127.0.0.1:3100, GET /health<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>API_HOST, API_PORT, SHUTDOWN_TIMEOUT_MS"]
-        worker["apps/worker, waits for jobs<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>SHUTDOWN_TIMEOUT_MS"]
-        ops["apps/ops, command line<br/>bootstrap: ADMIN_DATABASE_URL and the 3 role URLs<br/>migrate: MIGRATION_DATABASE_URL<br/>erasure: ERASURE_DATABASE_URL (not built)"]
+        worker["apps/worker, waits for jobs<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>SHUTDOWN_TIMEOUT_MS, NODE_ENV,<br/>MAIL_TRANSPORT, SMTP_*, MAIL_FROM,<br/>APP_BASE_URL"]
+        ops["apps/ops, command line<br/>bootstrap: ADMIN_DATABASE_URL and the 3 role URLs<br/>migrate: MIGRATION_DATABASE_URL<br/>erasure: ERASURE_DATABASE_URL"]
     end
 
     subgraph compose["Docker Desktop, compose.yaml (ports bound to 127.0.0.1 only)"]
@@ -29,7 +29,7 @@ flowchart LR
     worker -->|"job queue, pg-boss (sub-step 5)"| pg
     demo["apps/worker demo:email<br/>development only, runtime role"] -->|"user + job, one transaction"| pg
     ops -->|"bootstrap once, then migrate (step c2)"| pg
-    worker -.->|"later: jobs and email step"| mp
+    worker -->|"SMTP, sub-step 6"| mp
 
     note["ADMIN_DATABASE_URL is the compose superuser:<br/>only ops bootstrap and the test harness read it.<br/>The API and the worker use saas_runtime only."]
     note -.- envfile

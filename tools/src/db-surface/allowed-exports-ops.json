@@ -1,5 +1,8 @@
 [
   "AUDIT_PARTITION_POLICY",
+  "AuditErasureError",
+  "AuditErasureOptions",
+  "AuditErasureReport",
   "AuditMaintenanceError",
   "AuditMaintenanceOptions",
   "AuditPartitionReport",
@@ -21,6 +24,7 @@
   "auditPartitionStatus",
   "bootstrapRoles",
   "ensureQueues",
+  "eraseAuditSubjects",
   "maintainAuditPartitions",
   "migrateDatabase",
   "repairAuditDefault",

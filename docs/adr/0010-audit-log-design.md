@@ -481,3 +481,55 @@ sequenceDiagram
 - **Caused by:** audit foundation stop 3, and my own check of the lock order of the amendment above against the writer's (CLAUDE.md rule 16 on my own plans).
 - **The original text above is unchanged.**
 - **Περίληψη:** η σειρά διατήρησης μένει πρώτα τα subjects και μετά τα logs, αλλά η σειρά των locks γίνεται πρώτα audit_logs και μετά audit_subjects, όπως τα παίρνει ο writer, γιατί η αντίθετη σειρά προκαλεί deadlock (δείχτηκε με test)· δύο ταυτόχρονες εκτελέσεις μπαίνουν σε ουρά με advisory lock· η επισκευή του DEFAULT κάνει drop το subjects default απευθείας· ο migration ρόλος παίρνει TEMPORARY από το bootstrap· η εντολή τυπώνει μόνο πλήθη, μήνες και SQLSTATE.
+
+### 2026-11-16: erasure as built (stop 7); what erasure means; the reader says "expired", not "erased" (notes N278 to N280)
+
+- **Original text refined:** rules 9 and 10, "Erasure path", the roles table (the erasure role's row), and the amendment of 2026-10-21 that states the erasure path's limits. Nothing above is edited.
+- **What was built:**
+  1. **`ops erasure --user <uuid>`** (`apps/ops/src/commands/erasure.ts`) reads only `ERASURE_DATABASE_URL`, refuses a URL whose user is not `saas_erasure` (exit 78) and a missing or malformed id (exit 64), and calls the one module `packages/db/src/audit-erasure.ts` (register row 30), which opens its own client and refuses to run unless `current_user` is `saas_erasure`. The module has no other caller (a scan, and the `@saas/db/ops` import boundary).
+  2. **The lookup** of register row 1 is one `SELECT DISTINCT organization_id FROM audit.audit_subjects WHERE subject_user_id = $1`, in a `READ ONLY` transaction. **Each organization found** is then erased in its own transaction, with `SET LOCAL lock_timeout`, by one `DELETE FROM audit.audit_subjects WHERE organization_id = $1 AND subject_user_id = $2`. An organization done is committed; after a failure the command exits 1, says what was already erased, and a second run finishes the rest.
+  3. **Counts only:** the output names the rows deleted, the organizations, and the rows per organization in the lookup's order; never an id, an email, a name or a driver message. A second run reports zero (idempotent).
+  4. **Locks:** an erasure transaction locks `audit_subjects` and nothing else (the role cannot even name `audit_logs`). A writer recording a new event inserts new rows and neither waits for the other; the maintenance command (`audit_logs`, then `audit_subjects`, `ACCESS EXCLUSIVE`) waits for an open erasure or makes it wait, and since the erasure never asks for `audit_logs` they cannot deadlock. Each order is a test.
+- **What erasure means, plainly.** It removes the **personal snapshots** of past events, the email and display name that `audit_subjects` holds for that person, in every organization. It does **not**:
+  - change any `audit_logs` row. Every event stays, byte for byte, with the person's **user id**: the log is pseudonymous, not anonymous. While the `users` row exists, whoever can join that id to `users` still knows who it was;
+  - delete the account. The `users` row, sessions and memberships stay (account deletion is out of scope, a stretch item; the amendment of 2026-10-21);
+  - prevent new snapshots. While the person still has an account, **a later event records a new snapshot**, which a later erasure removes again;
+  - find invitee-only snapshots that have no user id (the amendment of 2026-10-21). No invitation exists yet, so there are none today.
+- **The marker: "expired", not "erased". No new column and no tombstone.** Where a subject row is gone, the reader says `"expired"`, whether retention dropped it or erasure deleted it (ADR 0010 rule 10).
+  - *Why:* (a) erasure leaves no trace by design. A distinct "erased" needs a record that an erasure happened: a tombstone row (the erasure role holds no `INSERT`, the subjects CHECK requires an email or a name, and the trigger forbids `UPDATE`) or a ledger table. Either is a new store of data about a person. (b) Showing an organization's admins "erased" tells them this person made an erasure request, which is itself information about the person.
+  - *Strongest argument against:* on a recent event, "expired" is misleading. An auditor cannot tell a deliberate erasure from data lost to a bug or a mistaken retention run, and the word suggests time passed when it did not.
+  - *Considered and rejected:* inferring "erased" when a subject is missing from an event younger than the subjects' retention. That needs no column, but it couples the reader to a configurable policy and stays ambiguous for older events.
+  - Choosing "erased" instead is a new decision: it needs a tombstone or a ledger.
+- **Evidence:** `packages/db/test/audit-erasure.test.ts`, `apps/ops/test/erasure.test.ts`, `tools/test/audit-erasure-callers.test.ts`, and the mutation proofs of note N279.
+- **Diagram:** erasure as built (a dated snapshot; the living source is [docs/diagrams/audit-erasure-sequence.mmd](../diagrams/audit-erasure-sequence.mmd)):
+
+```mermaid
+sequenceDiagram
+    %% Audit foundation stop 7: ops erasure as built (notes N278 to N280; ADR 0010 amendment of 2026-11-16).
+    %% Source of the diagram embedded in docs/project-brief.md and, as a dated snapshot, in that amendment.
+    autonumber
+    actor Op as Operator
+    participant Cmd as ops erasure (only ERASURE_DATABASE_URL)
+    participant Er as audit-erasure.ts, its own client as saas_erasure
+    participant DB as PostgreSQL
+
+    Op->>Cmd: ops erasure --user <uuid>
+    Cmd->>Cmd: a uuid, the URL's user is saas_erasure, else exit 64 or 78 and nothing changed
+    Cmd->>Er: eraseAuditSubjects({ connectionString, userId })
+    Er->>DB: SELECT current_user (must be saas_erasure)
+    Er->>DB: BEGIN READ ONLY, SELECT DISTINCT organization_id FROM audit_subjects WHERE subject_user_id = $1, COMMIT
+    Note over Er,DB: register row 1: the one read across organizations, read-only, audit_subjects only
+    loop each organization found, its own transaction
+        Er->>DB: BEGIN, SET LOCAL lock_timeout
+        Er->>DB: DELETE FROM audit_subjects WHERE organization_id = $1 AND subject_user_id = $2
+        Note right of DB: the subjects trigger lets only saas_erasure delete (D7)<br/>locks audit_subjects only: a writer never waits, maintenance waits or makes it wait, no deadlock
+        Er->>DB: COMMIT
+    end
+    Er-->>Cmd: counts: organizations, rows per organization, total
+    Cmd-->>Op: counts only, never an id, an email or a name, exit 0 (a second run reports 0)
+    Note over Op,DB: unchanged: every audit_logs row with the person's user id, the users row, sessions and memberships.<br/>The reader shows "expired" where the snapshot was. A later event of the person records a new snapshot.
+```
+
+- **Caused by:** audit foundation stop 7, the owner's instruction of 2026-11-16 (that erasure be said plainly, and that a reader marker be decided).
+- **The original text above is unchanged.**
+- **Περίληψη:** η εντολή `ops erasure --user <uuid>` τρέχει μόνο ως ρόλος erasure. Βρίσκει, μόνο με ανάγνωση, τους οργανισμούς που κρατούν snapshots του προσώπου και τα σβήνει έναν οργανισμό τη φορά. Τυπώνει μόνο πλήθη, και μια δεύτερη εκτέλεση βγάζει μηδέν. Το erasure σβήνει τα email και τα ονόματα των παλιών events. Κάθε γραμμή του audit_logs μένει όπως ήταν, με το user id του προσώπου (ψευδωνυμία, όχι ανωνυμία). Ο λογαριασμός μένει, και ένα νέο event γράφει νέο snapshot. Ο reader δείχνει "expired" και όχι "erased": το "erased" θα χρειαζόταν tombstone ή ledger και θα αποκάλυπτε ότι το πρόσωπο ζήτησε διαγραφή.

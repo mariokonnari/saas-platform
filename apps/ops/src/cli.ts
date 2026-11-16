@@ -1,5 +1,6 @@
 import { runAuditPartitions } from "./commands/audit-partitions.js";
 import { runBootstrap } from "./commands/bootstrap.js";
+import { runErasure } from "./commands/erasure.js";
 import { runMigrate } from "./commands/migrate.js";
 import type { Source } from "./env.js";
 import { EXIT_FAILURE, EXIT_OK, EXIT_USAGE, type CliIo, type CommandHandler } from "./io.js";
@@ -9,7 +10,7 @@ export type { CliIo, CommandHandler } from "./io.js";
 
 // The maintenance commands of ADR 0007's amendments. Each command reads only its own credentials, through
 // its own loader in env.ts, and only when it runs: this file never touches `process.env` (main.ts passes it
-// in), so `help` and a wrong command line read nothing. `erasure` is not implemented yet (audit foundation stop 7).
+// in), so `help` and a wrong command line read nothing. `erasure` is built in audit foundation stop 7.
 const COMMANDS = {
   bootstrap: {
     summary: "Create the three database roles and set who may enter the database (once per server)",
@@ -28,9 +29,10 @@ const COMMANDS = {
     handler: runAuditPartitions as CommandHandler | undefined,
   },
   erasure: {
-    summary: "Erase one person's audit_subjects rows (ADR 0010)",
+    summary:
+      "Erase one person's personal snapshots (audit_subjects rows) in every organization; audit_logs unchanged (ADR 0010); usage: erasure --user <uuid>",
     credential: "ERASURE_DATABASE_URL (erasure role)",
-    handler: undefined as CommandHandler | undefined,
+    handler: runErasure as CommandHandler | undefined,
   },
 };
 
