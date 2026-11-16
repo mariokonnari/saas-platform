@@ -272,7 +272,7 @@ describe("bootstrapRoles sets who may enter the database and the public schema",
     expect(await refusedWith(() => as(strangerUrl, async () => undefined))).toBe("42501");
   });
 
-  it("gives CONNECT to the three, CREATE on the database to migration only, and no TEMPORARY to anyone", async () => {
+  it("gives CONNECT to the three, and CREATE and TEMPORARY on the database to migration only (TEMPORARY since audit foundation stop 3)", async () => {
     const s = await setup();
     await bootstrapRoles(s.options);
     const matrix = await asAdmin(s, async (client) => {
@@ -303,7 +303,7 @@ describe("bootstrapRoles sets who may enter the database and the public schema",
       migration: {
         connect: true,
         createInDatabase: true,
-        temporary: false,
+        temporary: true,
         usePublic: true,
         createInPublic: true,
       },
@@ -330,6 +330,8 @@ describe("bootstrapRoles sets who may enter the database and the public schema",
       await client.query("CREATE TABLE ctl_table (id int)");
       await client.query("INSERT INTO ctl_table VALUES (1)");
       expect((await client.query("SELECT count(*)::int AS n FROM ctl_table")).rows[0].n).toBe(1);
+      // A temporary table too (the DEFAULT repair's copies, audit foundation stop 3): the control for the refusals below.
+      await client.query("CREATE TEMP TABLE ctl_temp (id int)");
     });
 
     for (const [name, url] of [

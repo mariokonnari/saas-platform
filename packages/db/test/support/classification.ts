@@ -7,7 +7,7 @@ import type { SchemaDeclaration, TableDeclaration } from "../../src/schema/class
 // so a control can hand it a scratch catalog or a changed declaration and see the exact message.
 
 /** The tenant root: the table every tenant-owned table points at, scoped by its own id. */
-export const TENANT_ROOT = "organizations";
+export const TENANT_ROOT = "public.organizations";
 const TENANT_COLUMN = "organization_id";
 
 export interface CatalogForeignKey {
@@ -26,6 +26,9 @@ const RELATION_KINDS: Readonly<Record<string, string>> = {
 };
 
 export interface CatalogTable {
+  /** `schema.table`, the key of TABLE_DECLARATIONS. */
+  key: string;
+  schema: string;
   name: string;
   /** The `pg_class.relkind` letter. */
   relkind: string;
@@ -36,21 +39,25 @@ export interface CatalogTable {
 
 export interface ClassificationCatalog {
   /**
-   * The tables, views, materialized views and foreign tables of schema `public` (a partition is not listed: its
-   * parent stands for it). All of them need a declaration: a view over tenant rows is a way to read them that no
-   * scoped layer sees.
+   * The tables, views, materialized views and foreign tables of every schema but PostgreSQL's own (a partition is not
+   * listed: its parent stands for it), sorted by key. Those of `public` and of a `tenant-tables` schema need a
+   * declaration each: a view over tenant rows is a way to read them that no scoped layer sees. Those of an
+   * `infrastructure` schema are read too, so a tenant column there can be caught.
    */
   tables: CatalogTable[];
   /** Every schema except `public` and PostgreSQL's own (`pg_*`, `information_schema`). */
   schemas: string[];
 }
 
+/** Every schema but PostgreSQL's own (`pg_catalog`, `pg_toast`, the temporary ones, `information_schema`). */
+const OUR_SCHEMAS = "n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'";
+
 export async function readClassificationCatalog(client: pg.Client): Promise<ClassificationCatalog> {
-  const tables = await client.query<{ oid: number; name: string; relkind: string }>(
-    `SELECT c.oid::int AS oid, c.relname::text AS name, c.relkind::text AS relkind
+  const tables = await client.query<{ oid: number; schema: string; name: string; relkind: string }>(
+    `SELECT c.oid::int AS oid, n.nspname::text AS schema, c.relname::text AS name, c.relkind::text AS relkind
        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND NOT c.relispartition
-      ORDER BY c.relname COLLATE "C"`,
+      WHERE ${OUR_SCHEMAS} AND c.relkind IN ('r', 'p', 'v', 'm', 'f') AND NOT c.relispartition
+      ORDER BY (n.nspname || '.' || c.relname) COLLATE "C"`,
   );
   const result: CatalogTable[] = [];
   for (const table of tables.rows) {
@@ -83,6 +90,8 @@ export async function readClassificationCatalog(client: pg.Client): Promise<Clas
       [table.oid],
     );
     result.push({
+      key: `${table.schema}.${table.name}`,
+      schema: table.schema,
       name: table.name,
       relkind: table.relkind,
       columns: new Map(columns.rows.map((column) => [column.name, column.notnull])),
@@ -96,9 +105,8 @@ export async function readClassificationCatalog(client: pg.Client): Promise<Clas
     });
   }
   const schemas = await client.query<{ name: string }>(
-    `SELECT nspname::text AS name FROM pg_namespace
-      WHERE nspname <> 'public' AND nspname <> 'information_schema' AND nspname !~ '^pg_'
-      ORDER BY nspname COLLATE "C"`,
+    `SELECT n.nspname::text AS name FROM pg_namespace n
+      WHERE ${OUR_SCHEMAS} AND n.nspname <> 'public' ORDER BY n.nspname COLLATE "C"`,
   );
   return { tables: result, schemas: schemas.rows.map((schema) => schema.name) };
 }
@@ -142,22 +150,37 @@ export function classificationProblems(
     );
   }
 
-  // Tables of `public`: all declared, and nothing declared that is not there.
-  const present = new Set(catalog.tables.map((table) => table.name));
+  // Which schemas hold declared tables: `public`, and each schema declared `tenant-tables`. An `infrastructure`
+  // schema is covered as a whole, and an undeclared schema is reported below.
+  const needsTableLines = (schema: string) =>
+    schema === "public" || schemas[schema]?.kind === "tenant-tables";
+
+  // Tables of those schemas: all declared, and nothing declared that is not there or that sits elsewhere.
+  const present = new Set(catalog.tables.map((table) => table.key));
   for (const table of catalog.tables) {
-    if (!(table.name in tables)) {
+    if (needsTableLines(table.schema) && !(table.key in tables)) {
       const kind = RELATION_KINDS[table.relkind];
       problems.push(
-        `undeclared-table: public.${table.name}${kind ? ` (${kind})` : ""} is not declared in classification.ts`,
+        `undeclared-table: ${table.key}${kind ? ` (${kind})` : ""} is not declared in classification.ts`,
       );
     }
   }
-  for (const name of Object.keys(tables)) {
-    if (!present.has(name))
-      problems.push(`stale-table: ${name} is declared and has no table in public`);
+  for (const key of Object.keys(tables)) {
+    const dot = key.indexOf(".");
+    const schema = key.slice(0, dot);
+    if (dot < 1) {
+      problems.push(`table-key: ${key} must be written schema.table`);
+    } else if (!needsTableLines(schema)) {
+      const kind = schemas[schema]?.kind ?? "not declared";
+      problems.push(
+        `table-schema: ${key} is declared, and schema ${schema} is ${kind}: only public and a tenant-tables schema hold declared tables`,
+      );
+    } else if (!present.has(key)) {
+      problems.push(`stale-table: ${key} is declared and has no table`);
+    }
   }
 
-  // Every other schema: all declared as a whole, and nothing declared that is not there.
+  // Every other schema: all declared, and nothing declared that is not there.
   for (const schema of catalog.schemas) {
     if (!(schema in schemas)) {
       problems.push(`undeclared-schema: schema ${schema} is not declared in classification.ts`);
@@ -169,13 +192,28 @@ export function classificationProblems(
     }
   }
 
+  // An infrastructure schema covers its tables without a line each, so it must not hold tenant data: a table there
+  // with an organization_id column, or with a foreign key to the tenant root, is reported (note N131 (c)).
+  for (const table of catalog.tables) {
+    if (schemas[table.schema]?.kind !== "infrastructure") continue;
+    const toRoot = table.foreignKeys.some(
+      (key) => `${key.referencedSchema}.${key.referencedTable}` === TENANT_ROOT,
+    );
+    if (toRoot || table.columns.has(TENANT_COLUMN)) {
+      const what = toRoot ? `a foreign key to ${TENANT_ROOT}` : `an ${TENANT_COLUMN} column`;
+      problems.push(
+        `infrastructure-tenant: ${table.key} is in infrastructure schema ${table.schema} and has ${what}: tenant data needs its own declaration`,
+      );
+    }
+  }
+
   const tenantOwned = new Set(
     catalog.tables
-      .filter((table) => tables[table.name]?.kind === "tenant-owned")
-      .map((table) => table.name),
+      .filter((table) => tables[table.key]?.kind === "tenant-owned")
+      .map((table) => table.key),
   );
   for (const table of catalog.tables) {
-    const declaration = tables[table.name];
+    const declaration = tables[table.key];
     if (declaration?.kind !== "tenant-owned") continue;
 
     // A tenant-owned table other than the root: organization_id NOT NULL, with a foreign key to organizations.
@@ -183,40 +221,36 @@ export function classificationProblems(
       const notNull = table.columns.get(TENANT_COLUMN);
       if (notNull === undefined) {
         problems.push(
-          `tenant-column: ${table.name} is tenant-owned and has no ${TENANT_COLUMN} column`,
+          `tenant-column: ${table.key} is tenant-owned and has no ${TENANT_COLUMN} column`,
         );
       } else if (!notNull) {
         problems.push(
-          `tenant-column: ${table.name}.${TENANT_COLUMN} is nullable and must be NOT NULL`,
+          `tenant-column: ${table.key}.${TENANT_COLUMN} is nullable and must be NOT NULL`,
         );
       }
       const linked = table.foreignKeys.some(
         (key) =>
           key.columns.length === 1 &&
           key.columns[0] === TENANT_COLUMN &&
-          key.referencedSchema === "public" &&
-          key.referencedTable === TENANT_ROOT &&
+          `${key.referencedSchema}.${key.referencedTable}` === TENANT_ROOT &&
           key.referencedColumns.length === 1 &&
           key.referencedColumns[0] === "id",
       );
       if (!linked) {
         problems.push(
-          `tenant-fk: ${table.name}.${TENANT_COLUMN} has no foreign key to ${TENANT_ROOT}(id)`,
+          `tenant-fk: ${table.key}.${TENANT_COLUMN} has no foreign key to ${TENANT_ROOT}(id)`,
         );
       }
     }
 
-    // A foreign key between two tenant-owned tables must carry organization_id on both sides, so the database
-    // itself refuses a child that points at a parent of another organization (ADR 0001 rule 5). A key to the
+    // A foreign key between two tenant-owned tables, in any schema, must carry organization_id on both sides, so the
+    // database itself refuses a child that points at a parent of another organization (ADR 0001 rule 5). A key to the
     // tenant root is the link above, not a reference between two organizations' rows.
     for (const key of table.foreignKeys) {
-      const toTenantOwned =
-        key.referencedSchema === "public" &&
-        key.referencedTable !== TENANT_ROOT &&
-        tenantOwned.has(key.referencedTable);
-      if (toTenantOwned && !pairsOrganization(key)) {
+      const referenced = `${key.referencedSchema}.${key.referencedTable}`;
+      if (referenced !== TENANT_ROOT && tenantOwned.has(referenced) && !pairsOrganization(key)) {
         problems.push(
-          `composite-fk: ${table.name}.${key.name} references tenant-owned ${key.referencedTable}(${key.referencedColumns.join(", ")}) without pairing ${TENANT_COLUMN} with ${TENANT_COLUMN}`,
+          `composite-fk: ${table.key}.${key.name} references tenant-owned ${referenced}(${key.referencedColumns.join(", ")}) without pairing ${TENANT_COLUMN} with ${TENANT_COLUMN}`,
         );
       }
     }

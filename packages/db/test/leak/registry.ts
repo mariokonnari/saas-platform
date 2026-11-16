@@ -4,7 +4,9 @@ import type { TableDeclaration } from "../../src/schema/classification.js";
 // attack, so the list is written down here and CI checks it three ways (registry.test.ts):
 //
 //   1. every TENANT-OWNED table of the classification (ADR 0001 rule 6) has an entry, so a new tenant-owned table
-//      cannot ship without someone writing down what the suite does about it;
+//      cannot ship without someone writing down what the suite does about it (the audit tables waited on a frozen
+//      NOT_YET_REACHED list from stop 2 until `scope.audit.record` reached them in stop 4, when it emptied and was
+//      deleted with its guard: the owner's decision D11, notes N265 and N270);
 //   2. the operations of each scope equal the operations registered here, in both directions, so a NEW repository
 //      function with no test fails CI, and a registered operation that was removed fails too;
 //   3. every registered operation and path is carried by a test: a test whose TITLE contains the operation's tag,
@@ -24,10 +26,12 @@ export interface RegisteredOperation {
 }
 
 export interface RegisteredModel {
-  /** The tenant-owned table of the classification that this model stands for. */
+  /** The tenant-owned table of the classification that this model stands for, keyed `schema.table`. */
   table: string;
+  /** Other tenant-owned tables the model's operations write (the audit model writes audit_subjects with each event). */
+  alsoCovers?: readonly string[];
   /** Where the model sits in `OrganizationScope`. (The organization is `organization`, singular: one row.) */
-  scope: "projects" | "memberships" | "organization";
+  scope: "projects" | "memberships" | "organization" | "audit";
   /** One entry per function of the repository, by its real name: `Object.keys(scope.projects)` must equal these. */
   operations: Record<string, RegisteredOperation>;
   /** The other ways into the table that the suite attacks: constraints and the second organization. */
@@ -38,7 +42,7 @@ export interface RegisteredModel {
 
 export const REGISTRY = {
   projects: {
-    table: "projects",
+    table: "public.projects",
     scope: "projects",
     operations: {
       create: { kind: "create", covers: ["[projects.create]"] },
@@ -50,7 +54,7 @@ export const REGISTRY = {
     paths: ["[projects.unique]", "[projects.composite-key]", "[projects.catalog]"],
   },
   memberships: {
-    table: "memberships",
+    table: "public.memberships",
     scope: "memberships",
     operations: {
       get: { kind: "read", covers: ["[memberships.get]"] },
@@ -66,13 +70,32 @@ export const REGISTRY = {
       "removing a member or changing a role needs the audit writer in the same transaction (ADR 0002 rule 8), which does not exist yet",
   },
   organizations: {
-    table: "organizations",
+    table: "public.organizations",
     scope: "organization",
     operations: {
       get: { kind: "read", covers: ["[organizations.get]"] },
     },
     paths: [],
     noWritePath: "creating an organization has no organization context yet (register row 11)",
+  },
+  // The audit writer (audit foundation stop 4): one event of the context's organization, with its subject snapshots in
+  // audit_subjects. Its read (`list`, stop 5) pages the organization's events with the subjects joined, and is
+  // attacked by a cursor made in B, filters that name B's people, actions or times, and B's real event ids.
+  audit: {
+    table: "audit.audit_logs",
+    alsoCovers: ["audit.audit_subjects"],
+    scope: "audit",
+    operations: {
+      record: { kind: "create", covers: ["[audit.record]"] },
+      list: { kind: "list", covers: ["[audit.list]"] },
+    },
+    paths: [
+      "[audit.input-scope]",
+      "[audit.composite-key]",
+      "[audit.cursor]",
+      "[audit.filter]",
+      "[audit.guessed-id]",
+    ],
   },
 } satisfies Record<string, RegisteredModel>;
 
@@ -104,7 +127,9 @@ export function tablesWithoutEntry(
   declarations: Readonly<Record<string, TableDeclaration>>,
   registry: Registry = REGISTRY,
 ): string[] {
-  const registered = new Set(Object.values(registry).map((model) => model.table));
+  const registered = new Set(
+    Object.values(registry).flatMap((model) => [model.table, ...(model.alsoCovers ?? [])]),
+  );
   return Object.entries(declarations)
     .filter(([, declaration]) => declaration.kind === "tenant-owned")
     .map(([table]) => table)
@@ -118,8 +143,8 @@ export function entriesWithoutTable(
   registry: Registry = REGISTRY,
 ): string[] {
   return Object.values(registry)
-    .filter((model) => declarations[model.table]?.kind !== "tenant-owned")
-    .map((model) => model.table)
+    .flatMap((model) => [model.table, ...(model.alsoCovers ?? [])])
+    .filter((table) => declarations[table]?.kind !== "tenant-owned")
     .sort();
 }
 

@@ -465,3 +465,60 @@ sequenceDiagram
 
 - **Evidence:** the brief, notes N229 to N233.
 - **The original text above and every earlier amendment, with its embedded diagrams, are unchanged** (CLAUDE.md rule 10 as clarified on 2026-11-11: an embedded diagram is a dated snapshot, note N233).
+
+### Erratum 2026-11-16 (audit foundation stop 8): the diagram of the amendment of 2026-11-11 (auth stop 6), with its syntax fixed
+
+The diagram in the amendment above does not render, because a `;` in its message or note text ends a Mermaid statement; below is the same diagram with each such `;` replaced by `,` and nothing else changed: its content is unchanged, and the original snapshot is left as it was (CLAUDE.md rule 10).
+
+```mermaid
+sequenceDiagram
+    %% Jobs and email, sub-steps 5a and 5b: the start of a worker and the life of one job, from enqueue to completion, retry, the dead-letter queue, a killed worker and the cron scheduler (decision notes N166 to N169 and N171 to N175).
+    %% Source of the diagram embedded in docs/project-brief.md and in the 2026-11-03 amendment of ADR 0005. Keep the copies in sync.
+    autonumber
+    participant S as Scope (withUnscoped, runtime role)
+    participant DB as PostgreSQL (pgboss schema)
+    participant W as createJobWorker (packages/db, the only boss.work)
+    participant H as Handler (apps/worker)
+    participant L as JobLog (injected, no @saas/core in packages/db)
+
+    Note over W,DB: start() of the worker (sub-step 5b: the queue check, note N171)
+    W->>DB: boss.start() with supervise on, then getQueue(queue) and getQueue(deadLetter) for every queue of the registry
+    alt the pgboss schema or a queue is missing
+        W->>L: error "job queue is missing, run ops migrate" (the queue's name, from the registry)
+        W-->>W: start() rejects (code QUEUE_MISSING), apps/worker logs "worker failed to start" (class and code) and exits 69
+    else all queues exist
+        W->>DB: boss.work(queue) for every queue (a missing queue would raise no error here, so the check above is needed)
+    end
+    S->>DB: scope.jobs.enqueue(queue, ids) in the scope's transaction
+    Note over S,DB: commit keeps the job, rollback removes it (sub-step 3)
+    loop every poll, up to the queue's concurrency handlers at once
+        W->>DB: fetch 1 job (batchSize 1, includeMetadata, perJobResults)
+        W->>W: parse job.data with the queue's strict schema
+        alt payload invalid
+            W->>L: error "payload is invalid" (class InvalidPayload, no payload, no issues)
+            W-->>DB: settle as deadletter, no retries, the dead-letter queue gets the job
+        else payload valid
+            W->>L: info "job started" (queue, jobId, attempt, correlationId)
+            W->>H: handler({ jobId, attempt, correlationId, signal, payload }, { unscoped })
+            alt handler returns
+                W->>L: info "job completed" (durationMs, outcome)
+                W-->>DB: settle as completed
+            else handler throws PermanentJobError
+                W->>L: error "failed permanently" (class and code only)
+                W-->>DB: settle as deadletter, no retries
+            else handler throws anything else
+                alt attempts left (retryCount below retryLimit)
+                    W->>L: warn "will be retried" (class and code only, never the message)
+                    W-->>DB: settle as failed, start_after = now + delay (backoff and jitter)
+                    Note over DB,W: the same job is claimed again later, attempt + 1
+                else last attempt
+                    W->>L: error "failed on its last attempt, dead-lettered" (same correlationId)
+                    W-->>DB: settle as failed, pg-boss moves it to the dead-letter queue
+                end
+            end
+        end
+    end
+    Note over W,DB: stop(graceful): no new fetch, running handlers finish until the timeout, then their AbortSignal fires and their jobs are failed (retried by the policy). A worker killed instead leaves the job active until expireInSeconds, then the supervisor retries it (note N142 (d))
+    Note over W,DB: a worker killed with SIGKILL leaves its job active. A supervising worker (supervise true) finds it after expireInSeconds, on its next maintenance pass (superviseIntervalSeconds and monitorIntervalSeconds, a minute by default), moves it to retry, and the job runs once more with retry_count 1 (note N173)
+    Note over W,DB: cron: a schedule row in pgboss.schedule is fired by a worker started with schedule true, one job per minute slot, even when two workers have schedule true (note N172), the schedule rows are written from the registry's cron field by ensureQueues under ops migrate (auth stop 6, note N229, before it the field was read by nothing, N171), and every production worker has schedule true
+```

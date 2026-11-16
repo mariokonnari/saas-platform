@@ -203,7 +203,10 @@ export async function applyDatabaseAccess(
   await client.query(`REVOKE ALL ON DATABASE ${db} FROM PUBLIC`);
   await client.query(`REVOKE ALL ON DATABASE ${db} FROM ${runtime}, ${migration}, ${erasure}`);
   await client.query(`GRANT CONNECT ON DATABASE ${db} TO ${runtime}, ${migration}, ${erasure}`);
-  await client.query(`GRANT CREATE ON DATABASE ${db} TO ${migration}`);
+  // TEMPORARY (audit foundation stop 3, the owner's decision of stop 1, note N261): the DEFAULT repair of
+  // `ops audit-partitions` holds its copies in TEMPORARY ... ON COMMIT DROP tables, session-private and gone at
+  // commit. The migration role can already create permanent tables; a temporary one is strictly less.
+  await client.query(`GRANT CREATE, TEMPORARY ON DATABASE ${db} TO ${migration}`);
 }
 
 /** The schema-level access on `public`, run on a connection to the database itself. */
@@ -240,6 +243,9 @@ async function verifyAccess(client: pg.Client, database: string, names: RoleName
   add(names.migration, "migration", "database", "CREATE", true);
   add(names.runtime, "runtime", "database", "CREATE", false);
   add(names.erasure, "erasure", "database", "CREATE", false);
+  add(names.migration, "migration", "database", "TEMPORARY", true);
+  add(names.runtime, "runtime", "database", "TEMPORARY", false);
+  add(names.erasure, "erasure", "database", "TEMPORARY", false);
   add("public", "PUBLIC", "database", "CONNECT", false);
   add("public", "PUBLIC", "database", "TEMPORARY", false);
   add(names.runtime, "runtime", "schema", "USAGE", true);

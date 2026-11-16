@@ -93,6 +93,8 @@ export interface ConfigOptions {
   schema: string;
   out: string;
   tablesFilter?: string[];
+  /** Which database schemas `pull` and `push` look at (the real config names `["public"]`, decision D9, note N257). */
+  schemaFilter?: string[];
   databaseUrl?: string;
 }
 
@@ -105,6 +107,7 @@ export function writeConfig(dir: string, options: ConfigOptions): string {
     // `out` is resolved against the working directory (packages/db), so it is written relative to it.
     out: path.relative(packageRoot, options.out).replaceAll("\\", "/"),
     ...(options.tablesFilter ? { tablesFilter: options.tablesFilter } : {}),
+    ...(options.schemaFilter ? { schemaFilter: options.schemaFilter } : {}),
     ...(options.databaseUrl ? { dbCredentials: { url: options.databaseUrl } } : {}),
   };
   const file = path.join(dir, "drizzle.config.ts");

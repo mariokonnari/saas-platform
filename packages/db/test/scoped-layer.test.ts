@@ -11,6 +11,7 @@ import { TABLE_DECLARATIONS } from "../src/schema/classification.js";
 import { refused } from "./support/failure.js";
 import { trackClones, type CloneDatabase } from "./support/harness.js";
 import { openDatabase, twoOrganizations } from "./support/seed.js";
+import { AUDIT } from "./support/audit.js";
 
 // The repositories of the scoped layer (data foundation sub-step 5), through the PUBLIC API and as the RUNTIME
 // role. Each repository is bound to the verified context when the scope is built, and nothing takes an
@@ -88,7 +89,7 @@ describe("projects", SLOW, () => {
       createdByUserId: world.b.members.owner.id,
     } as unknown as { name: string };
     const created = await withOrganization(database, asAdminOfA, (scope) =>
-      scope.projects.create(hostile),
+      scope.projects.create(hostile, AUDIT),
     );
 
     expect(created.organizationId).toBe(world.a.organization.id);
@@ -125,18 +126,18 @@ describe("projects", SLOW, () => {
   it("an id that is not a uuid is 'no row', not an error that says something else", async () => {
     await withOrganization(database, asAdminOfA, async (scope) => {
       expect(await scope.projects.get("not-a-uuid")).toBeNull();
-      expect(await scope.projects.rename("not-a-uuid", "x")).toBeNull();
-      expect(await scope.projects.remove("not-a-uuid")).toBe(false);
+      expect(await scope.projects.rename("not-a-uuid", "x", AUDIT)).toBeNull();
+      expect(await scope.projects.remove("not-a-uuid", AUDIT)).toBe(false);
     });
   });
 
   it("rename changes the name and moves updated_at later, and leaves id, created_at, creator and organization alone", async () => {
     const created = await withOrganization(database, asAdminOfA, (scope) =>
-      scope.projects.create({ name: "Before the rename" }),
+      scope.projects.create({ name: "Before the rename" }, AUDIT),
     );
     await pause(30); // updated_at must be a later instant than the creation
     const renamed = await withOrganization(database, asAdminOfA, (scope) =>
-      scope.projects.rename(created.id, "After the rename"),
+      scope.projects.rename(created.id, "After the rename", AUDIT),
     );
 
     expect(renamed?.name).toBe("After the rename");
@@ -156,11 +157,13 @@ describe("projects", SLOW, () => {
 
     expect(
       await withOrganization(database, asAdminOfA, (scope) =>
-        scope.projects.rename(theirs.id, "Hijacked"),
+        scope.projects.rename(theirs.id, "Hijacked", AUDIT),
       ),
     ).toBeNull();
     expect(
-      await withOrganization(database, asAdminOfA, (scope) => scope.projects.remove(theirs.id)),
+      await withOrganization(database, asAdminOfA, (scope) =>
+        scope.projects.remove(theirs.id, AUDIT),
+      ),
     ).toBe(false);
 
     expect(await row(theirs.id)).toEqual(before); // untouched: same name, same updated_at
@@ -168,25 +171,29 @@ describe("projects", SLOW, () => {
 
   it("remove deletes this organization's project and reports it", async () => {
     const created = await withOrganization(database, asAdminOfA, (scope) =>
-      scope.projects.create({ name: "To be removed" }),
+      scope.projects.create({ name: "To be removed" }, AUDIT),
     );
     expect(
-      await withOrganization(database, asAdminOfA, (scope) => scope.projects.remove(created.id)),
+      await withOrganization(database, asAdminOfA, (scope) =>
+        scope.projects.remove(created.id, AUDIT),
+      ),
     ).toBe(true);
     expect(await row(created.id)).toBeUndefined();
     expect(
-      await withOrganization(database, asAdminOfA, (scope) => scope.projects.remove(created.id)),
+      await withOrganization(database, asAdminOfA, (scope) =>
+        scope.projects.remove(created.id, AUDIT),
+      ),
     ).toBe(false);
   });
 
   it("a name is unique within one organization and free in another (ADR 0001 rule 4)", async () => {
     const name = `Shared name ${Date.now()}`;
-    await withOrganization(database, asAdminOfA, (scope) => scope.projects.create({ name }));
+    await withOrganization(database, asAdminOfA, (scope) => scope.projects.create({ name }, AUDIT));
     // The same name in the other organization is fine.
-    await withOrganization(database, asOwnerOfB, (scope) => scope.projects.create({ name }));
+    await withOrganization(database, asOwnerOfB, (scope) => scope.projects.create({ name }, AUDIT));
     // Twice in one organization is refused by the database.
     const failure = await refused(() =>
-      withOrganization(database, asAdminOfA, (scope) => scope.projects.create({ name })),
+      withOrganization(database, asAdminOfA, (scope) => scope.projects.create({ name }, AUDIT)),
     );
     expect(failure.code).toBe(UNIQUE_VIOLATION);
   });
@@ -291,32 +298,42 @@ describe("the shape of the scopes", SLOW, () => {
       membersGet: scope.memberships.get.length,
       membersList: scope.memberships.list.length,
       organizationGet: scope.organization.get.length,
+      auditRecord: scope.audit.record.length,
+      auditList: scope.audit.list.length,
     }));
     expect(arity).toEqual({
-      create: 1, // { name }
+      create: 2, // { name }, the audit request (stop 4)
       get: 1, // id
       list: 0,
-      rename: 2, // id, name
-      remove: 1, // id
+      rename: 3, // id, name, the audit request
+      remove: 2, // id, the audit request
       membersGet: 1, // user id
       membersList: 0,
       organizationGet: 0,
+      auditRecord: 2, // the event (action, target id, metadata), the request: no organization, no actor
+      auditList: 1, // the options (limit, cursor, filters): no organization (stop 5)
     });
   });
 
-  it("the organization scope has exactly organization, memberships and projects, and jobs (the queue, not a table)", async () => {
+  it("the organization scope has exactly organization, memberships, projects and audit (the writer, stop 4), and jobs (the queue, not a table)", async () => {
     const keys = await withOrganization(database, asAdminOfA, async (scope) =>
       Object.keys(scope).sort(),
     );
-    expect(keys).toEqual(["jobs", "memberships", "organization", "projects"]);
+    expect(keys).toEqual(["audit", "jobs", "memberships", "organization", "projects"]);
   });
 
   it("the unscoped scope reaches the global tables of the classification and nothing else (ADR 0005 rule 8)", async () => {
     const keys = await withUnscoped(database, async (scope) => Object.keys(scope).sort());
-    const globalTables = Object.entries(TABLE_DECLARATIONS)
+    // The classification is keyed `schema.table` (audit foundation stop 2). Every global table is in `public`, and the
+    // mapping below names them without the schema.
+    const globalKeys = Object.entries(TABLE_DECLARATIONS)
       .filter(([, declaration]) => declaration.kind === "global")
-      .map(([name]) => name)
-      .sort();
+      .map(([key]) => key);
+    expect(
+      globalKeys.every((key) => key.startsWith("public.")),
+      globalKeys.join(", "),
+    ).toBe(true);
+    const globalTables = globalKeys.map((key) => key.slice("public.".length)).sort();
     // `jobs` is not a table: it reaches the queue (and no tenant row), so the table repositories are what is compared.
     const repositories = keys.filter((key) => key !== "jobs");
     // Every global table has its key, and the scope holds exactly those keys: no table without a repository, no repository

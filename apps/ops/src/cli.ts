@@ -1,4 +1,6 @@
+import { runAuditPartitions } from "./commands/audit-partitions.js";
 import { runBootstrap } from "./commands/bootstrap.js";
+import { runErasure } from "./commands/erasure.js";
 import { runMigrate } from "./commands/migrate.js";
 import type { Source } from "./env.js";
 import { EXIT_FAILURE, EXIT_OK, EXIT_USAGE, type CliIo, type CommandHandler } from "./io.js";
@@ -8,7 +10,7 @@ export type { CliIo, CommandHandler } from "./io.js";
 
 // The maintenance commands of ADR 0007's amendments. Each command reads only its own credentials, through
 // its own loader in env.ts, and only when it runs: this file never touches `process.env` (main.ts passes it
-// in), so `help` and a wrong command line read nothing. `partitions` and `erasure` are not implemented yet.
+// in), so `help` and a wrong command line read nothing. `erasure` is built in audit foundation stop 7.
 const COMMANDS = {
   bootstrap: {
     summary: "Create the three database roles and set who may enter the database (once per server)",
@@ -20,15 +22,17 @@ const COMMANDS = {
     credential: "MIGRATION_DATABASE_URL (migration role)",
     handler: runMigrate as CommandHandler | undefined,
   },
-  partitions: {
-    summary: "Create and drop audit-log partitions (ADR 0010)",
+  "audit-partitions": {
+    summary:
+      "Create the audit tables' month partitions ahead, drop expired ones, report headroom and the DEFAULT alarm (ADR 0010); subcommands: run (default), status, repair-default",
     credential: "MIGRATION_DATABASE_URL (migration role)",
-    handler: undefined as CommandHandler | undefined,
+    handler: runAuditPartitions as CommandHandler | undefined,
   },
   erasure: {
-    summary: "Erase one person's audit_subjects rows (ADR 0010)",
+    summary:
+      "Erase one person's personal snapshots (audit_subjects rows) in every organization; audit_logs unchanged (ADR 0010); usage: erasure --user <uuid>",
     credential: "ERASURE_DATABASE_URL (erasure role)",
-    handler: undefined as CommandHandler | undefined,
+    handler: runErasure as CommandHandler | undefined,
   },
 };
 
@@ -45,7 +49,7 @@ export function usage(): string {
       `  ${name.padEnd(width)}  ${summary}\n  ${" ".repeat(width)}  needs ${credential}`,
   );
   return [
-    "Usage: ops <command>",
+    "Usage: ops <command> [subcommand]",
     "",
     "Maintenance commands. Run by an operator or the deploy pipeline, never by the API or the worker.",
     "",
@@ -90,5 +94,5 @@ export async function runCli(
     io.err(`ops ${command}: not implemented yet. Nothing was changed.`);
     return EXIT_FAILURE;
   }
-  return handler({ io, env: context.env });
+  return handler({ io, env: context.env, args: argv.slice(1) });
 }

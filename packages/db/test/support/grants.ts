@@ -51,6 +51,12 @@ const aclJson = (aclColumn: string, defaultType: string, ownerColumn: string) =>
        'privilege', x.privilege_type))
      FROM aclexplode(COALESCE(${aclColumn}, acldefault(${defaultType}, ${ownerColumn}))) x), '[]'::json)`;
 
+/** A dated partition's name with its date written as a pattern: pg-boss's days, the audit schema's months. */
+export function normalizePartition(schema: string, name: string): string {
+  const daily = name.replace(/_\d{8}$/, "_YYYYMMDD");
+  return schema === "audit" ? daily.replace(/_\d{6}$/, "_YYYYMM") : daily;
+}
+
 /**
  * One line per schema, relation and function, sorted, read from the catalog of the database `client` is
  * connected to. Reading the catalog needs no privilege, so any role can run it; the tests use the admin.
@@ -76,9 +82,10 @@ export async function snapshotGrants(client: pg.Client): Promise<string[]> {
   for (const row of relations.rows) {
     const kind = RELATION_KIND[row.relkind] ?? row.relkind;
     // pg-boss makes one partition of queue_stats per day (queue_stats_20261026), at install and again every
-    // day. The manifest must not change with the date, so the date is written as YYYYMMDD and identical
+    // day, and `ops audit-partitions` one partition of each audit table per month (audit_logs_202611). The
+    // manifest must not change with the date, so the date is written as YYYYMMDD or YYYYMM and identical
     // lines are listed once; a partition with different grants would still show as a line of its own.
-    const name = row.name.replace(/_\d{8}$/, "_YYYYMMDD");
+    const name = normalizePartition(row.schema, row.name);
     lines.push(
       `${kind} ${row.schema}.${name} owner=${row.owner} grants: ${ACL(row.owner, row.acl)}`,
     );
@@ -97,7 +104,7 @@ export async function snapshotGrants(client: pg.Client): Promise<string[]> {
         AND a.attacl IS NOT NULL`,
   );
   for (const row of columns.rows) {
-    const table = row.table.replace(/_\d{8}$/, "_YYYYMMDD");
+    const table = normalizePartition(row.schema, row.table);
     lines.push(
       `column ${row.schema}.${table}.${row.name} owner=${row.owner} grants: ${ACL(row.owner, row.acl)}`,
     );
@@ -130,7 +137,9 @@ const HEADER = `# The grants manifest of packages/db (step c2, note N81 decision
 # purpose, so a rewrite can never pass by itself), and read the diff.
 # Known limit (note N83): PostgreSQL gives every role EXECUTE on a new function, so each pg-boss function
 # below is granted to PUBLIC. A role still needs USAGE on schema pgboss to call one, and only the runtime
-# and migration roles have it.
+# and migration roles have it. The trigger functions of schema audit have EXECUTE revoked from PUBLIC
+# (migration 0005). A dated partition is written with its date as a pattern (queue_stats_YYYYMMDD,
+# audit_logs_YYYYMM), so the file does not change with the calendar.
 `;
 
 export function renderManifest(lines: string[]): string {

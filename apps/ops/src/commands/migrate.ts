@@ -9,6 +9,7 @@ export interface MigrateDeps {
 
 /**
  * `ops migrate`: the reviewed SQL migrations, then the pg-boss schema, then the runtime role's grants on it, then the job queues,
+ * then the audit month partitions ahead (audit foundation stop 3),
  * under the migration role (ADR 0007, ADR 0008 rule 6). It reads only `MIGRATION_DATABASE_URL`. The URL must
  * use the migration role's user name: running it as the admin or as another role would make that role the
  * owner of every table, which is the one thing the roles exist to prevent.
@@ -59,6 +60,17 @@ export async function runMigrate(
     io.out(
       `ops migrate: the job schedules are in place (${schedules.created.length} created, ${schedules.updated.length} updated, ${schedules.unchanged.length} unchanged, ${schedules.removed.length} removed).`,
     );
+    const audit = result.auditPartitions;
+    io.out(
+      `ops migrate: audit month partitions created ahead: ${audit.createdMonths.length === 0 ? "none needed" : audit.createdMonths.join(", ")}.`,
+    );
+    // A skipped month means a DEFAULT partition holds rows of it: the deploy goes on (the schema is right), and the
+    // alarm is printed; `ops audit-partitions` exits non-zero on it and `repair-default` resolves it.
+    if (audit.skippedMonths.length > 0) {
+      io.err(
+        `ops migrate: ALARM DEFAULT: not created because a DEFAULT partition holds rows of the month: ${audit.skippedMonths.join(", ")}. Run \`ops audit-partitions repair-default\`.`,
+      );
+    }
     return EXIT_OK;
   } catch (error) {
     io.err(`ops migrate: failed. ${describeFailure(error, secrets)}`);

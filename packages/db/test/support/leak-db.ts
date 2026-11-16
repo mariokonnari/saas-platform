@@ -166,6 +166,61 @@ export function leakDb(owner: pg.Client, runtime: pg.Client) {
       );
     },
 
+    // ---- the audit tables (audit foundation stop 4) ----------------------------------------------------------
+    /** The events of one organization, read as the owner, oldest first. */
+    async auditEventsOf(organizationId: string) {
+      return rows<{
+        id: string;
+        organization_id: string;
+        action: string;
+        actor_user_id: string | null;
+        target_id: string | null;
+        correlation_id: string | null;
+      }>(
+        `SELECT id, organization_id, action, actor_user_id, target_id, correlation_id FROM audit.audit_logs
+          WHERE organization_id = $1 ORDER BY occurred_at, id`,
+        [organizationId],
+      );
+    },
+    /** One event's key, its time as TEXT (never a JavaScript Date: a Date would round the microseconds, note N262). */
+    async auditEventKey(id: string) {
+      return (
+        await rows<{ id: string; organization_id: string; occurred_at: string }>(
+          "SELECT id, organization_id, occurred_at::text AS occurred_at FROM audit.audit_logs WHERE id = $1",
+          [id],
+        )
+      )[0];
+    },
+    /**
+     * One event's position as the read writes it (stop 5): its id and its time as UTC text with microseconds, the
+     * form inside a cursor. What an attacker who guessed or saw one of B's events would know.
+     */
+    async auditEventPosition(id: string) {
+      return (
+        await rows<{ id: string; occurred_at: string }>(
+          `SELECT id::text AS id,
+                  to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS occurred_at
+             FROM audit.audit_logs WHERE id = $1`,
+          [id],
+        )
+      )[0];
+    },
+    /** The runtime role attaches a subject row to an event, naming `organizationId`: "ok" or the SQLSTATE. */
+    runtimeInsertSubject(
+      eventId: string,
+      occurredAt: string,
+      organizationId: string,
+      email: string,
+    ): Promise<string> {
+      return outcome(() =>
+        runtime.query(
+          `INSERT INTO audit.audit_subjects (audit_log_id, occurred_at, organization_id, subject_kind, email)
+           VALUES ($1, $2::timestamptz, $3, 'target', $4)`,
+          [eventId, occurredAt, organizationId, email],
+        ),
+      );
+    },
+
     // ---- the control: a read that does NOT go through the data layer, and does leak ------------------------
     /** Every project of every organization: what a forgotten `WHERE organization_id = ...` looks like. */
     async unscopedProjects(): Promise<{ id: string; organizationId: string }[]> {

@@ -14,6 +14,7 @@ import { createFaultyPool, type FaultyPool } from "./support/faulty-pool.js";
 import { refused } from "./support/failure.js";
 import { trackClones, type CloneDatabase } from "./support/harness.js";
 import { addMember, newOrganization, newUser, openDatabase } from "./support/seed.js";
+import { AUDIT } from "./support/audit.js";
 
 // The one transaction path (data foundation sub-step 5; register row 22, Drizzle issue #6241, note N64). The
 // pool here has TWO connections and a short wait, so a client that is never given back shows within a few calls
@@ -87,7 +88,7 @@ describe("a transaction that works", SLOW, () => {
     const name = `Rolled back ${randomUUID().slice(0, 8)}`;
     await expect(
       withOrganization(database, context, async (scope) => {
-        await scope.projects.create({ name });
+        await scope.projects.create({ name }, AUDIT);
         expect(await projectsNamed(name)).toBe(0); // not visible to another connection before the commit
         throw new Error("boom");
       }),
@@ -115,10 +116,10 @@ describe("the connection is released when the work fails", SLOW, () => {
 
   it("an error from the database (a unique violation) is released too, and carries its SQLSTATE", async () => {
     const name = `Twice ${randomUUID().slice(0, 8)}`;
-    await withOrganization(database, context, (scope) => scope.projects.create({ name }));
+    await withOrganization(database, context, (scope) => scope.projects.create({ name }, AUDIT));
     for (let call = 0; call < CALLS; call += 1) {
       const failure = await refused(() =>
-        withOrganization(database, context, (scope) => scope.projects.create({ name })),
+        withOrganization(database, context, (scope) => scope.projects.create({ name }, AUDIT)),
       );
       expect(failure.code).toBe("23505");
     }
@@ -144,7 +145,7 @@ describe("a failing BEGIN (Drizzle issue #6241, note N64)", SLOW, () => {
     // Not poisoned: the same pool, healthy again, runs a transaction and a write.
     expect(await withUnscoped(database, (scope) => scope.users.findById(randomUUID()))).toBeNull();
     const created = await withOrganization(database, context, (scope) =>
-      scope.projects.create({ name: `After the failures ${randomUUID().slice(0, 8)}` }),
+      scope.projects.create({ name: `After the failures ${randomUUID().slice(0, 8)}` }, AUDIT),
     );
     expect(created.organizationId).toBe(organizationId);
     expect(inUse()).toBe(0);

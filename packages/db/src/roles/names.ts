@@ -9,7 +9,10 @@ export const ROLE_NAMES = {
   runtime: "saas_runtime",
   /** Owns every table. Schema changes, partitions and the pg-boss schema migration. */
   migration: "saas_migration",
-  /** Only the erasure command of apps/ops. No grants yet: its table does not exist (ADR 0010). */
+  /**
+   * Only the erasure command of apps/ops. Holds USAGE on schema audit and SELECT, DELETE on audit.audit_subjects, its
+   * one table (migration 0005, ADR 0010); the subjects trigger lets a DELETE through for this name only (decision D7).
+   */
   erasure: "saas_erasure",
 } as const;
 

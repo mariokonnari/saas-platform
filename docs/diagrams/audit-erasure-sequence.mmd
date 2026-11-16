@@ -1,0 +1,24 @@
+sequenceDiagram
+    %% Audit foundation stop 7: ops erasure as built (notes N278 to N280; ADR 0010 amendment of 2026-11-16).
+    %% Source of the diagram embedded in docs/project-brief.md and, as a dated snapshot, in that amendment.
+    autonumber
+    actor Op as Operator
+    participant Cmd as ops erasure (only ERASURE_DATABASE_URL)
+    participant Er as audit-erasure.ts, its own client as saas_erasure
+    participant DB as PostgreSQL
+
+    Op->>Cmd: ops erasure --user <uuid>
+    Cmd->>Cmd: a uuid, the URL's user is saas_erasure, else exit 64 or 78 and nothing changed
+    Cmd->>Er: eraseAuditSubjects({ connectionString, userId })
+    Er->>DB: SELECT current_user (must be saas_erasure)
+    Er->>DB: BEGIN READ ONLY, SELECT DISTINCT organization_id FROM audit_subjects WHERE subject_user_id = $1, COMMIT
+    Note over Er,DB: register row 1: the one read across organizations, read-only, audit_subjects only
+    loop each organization found, its own transaction
+        Er->>DB: BEGIN, SET LOCAL lock_timeout
+        Er->>DB: DELETE FROM audit_subjects WHERE organization_id = $1 AND subject_user_id = $2
+        Note right of DB: the subjects trigger lets only saas_erasure delete (D7)<br/>locks audit_subjects only: a writer never waits, maintenance waits or makes it wait, no deadlock
+        Er->>DB: COMMIT
+    end
+    Er-->>Cmd: counts: organizations, rows per organization, total
+    Cmd-->>Op: counts only, never an id, an email or a name, exit 0 (a second run reports 0)
+    Note over Op,DB: unchanged: every audit_logs row with the person's user id, the users row, sessions and memberships.<br/>The reader shows "expired" where the snapshot was. A later event of the person records a new snapshot.

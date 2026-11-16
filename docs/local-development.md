@@ -18,7 +18,7 @@ flowchart LR
         web["apps/web, Vite dev server<br/>127.0.0.1:5180<br/>WEB_PORT, API_HOST, API_PORT"]
         api["apps/api, Fastify<br/>127.0.0.1:3100, GET /health<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>API_HOST, API_PORT, SHUTDOWN_TIMEOUT_MS"]
         worker["apps/worker, waits for jobs<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>SHUTDOWN_TIMEOUT_MS, NODE_ENV,<br/>MAIL_TRANSPORT, SMTP_*, MAIL_FROM,<br/>APP_BASE_URL"]
-        ops["apps/ops, command line<br/>bootstrap: ADMIN_DATABASE_URL and the 3 role URLs<br/>migrate: MIGRATION_DATABASE_URL<br/>erasure: ERASURE_DATABASE_URL (not built)"]
+        ops["apps/ops, command line<br/>bootstrap: ADMIN_DATABASE_URL and the 3 role URLs<br/>migrate: MIGRATION_DATABASE_URL<br/>erasure: ERASURE_DATABASE_URL"]
     end
 
     subgraph compose["Docker Desktop, compose.yaml (ports bound to 127.0.0.1 only)"]
@@ -594,7 +594,7 @@ If you change `POSTGRES_PORT`, also change the port inside the four `*_DATABASE_
 | `apps/ops` bootstrap | `ADMIN_DATABASE_URL`, `RUNTIME_DATABASE_URL`, `MIGRATION_DATABASE_URL`, `ERASURE_DATABASE_URL`, `LOG_LEVEL`. The only command that reads the admin credential, because it creates the three roles |
 | `apps/ops` migrate | `MIGRATION_DATABASE_URL`, `LOG_LEVEL`. The user in the URL must be `saas_migration` |
 | `apps/ops` partition maintenance | `MIGRATION_DATABASE_URL`, `LOG_LEVEL` (not read yet: the command is not implemented) |
-| `apps/ops` erasure | `ERASURE_DATABASE_URL`, `LOG_LEVEL` (not read yet: the command is not implemented) |
+| `apps/ops` erasure | `ERASURE_DATABASE_URL`, `LOG_LEVEL` (built in the audit foundation's stop 7; see "Erasing a person's audit details") |
 
 ### The database roles (step c2)
 
@@ -604,13 +604,94 @@ There are four database credentials, and they are four different users of the on
 |---|---|---|---|
 | `ADMIN_DATABASE_URL` | `saas_dev` (the compose superuser) | create roles and databases | `ops bootstrap` and the test harness, nobody else |
 | `RUNTIME_DATABASE_URL` | `saas_runtime` | data access only, no DDL | the API and the worker |
-| `MIGRATION_DATABASE_URL` | `saas_migration` | owns every table, changes the schema | `ops migrate` (and the partition command later) |
-| `ERASURE_DATABASE_URL` | `saas_erasure` | connect, and nothing else yet | the erasure command, later |
+| `MIGRATION_DATABASE_URL` | `saas_migration` | owns every table, changes the schema, may create temporary tables | `ops migrate` and `ops audit-partitions` |
+| `ERASURE_DATABASE_URL` | `saas_erasure` | connect, and read and delete the personal details of audit events (`audit.audit_subjects`, migration 0005), nothing else | `ops erasure` (audit foundation stop 7) |
 
 - **`ops bootstrap`** creates the three roles once per server and database, with the passwords in the three role URLs, and sets who may connect and use the `public` schema. Running it again is safe: it puts a changed role back and reports nothing created.
 - **`ops migrate`** applies the reviewed SQL migrations, installs or upgrades the pg-boss schema, and gives `saas_runtime` data access on the pg-boss tables. It refuses a URL whose user is not `saas_migration`, and it stops before changing anything if the roles do not exist yet.
 - The user names are fixed, because the migrations name them. No command prints a URL or a password.
 - **Limits, stated so they are not assumed away:** the passwords are fake values and are sent in `CREATE ROLE` statements, which a server that logs DDL would log, so a real host needs another way (the hosting step); the admin on a managed host usually is not a superuser (a `CREATEROLE` admin that owns the database works on PostgreSQL 18.6, shown in `packages/db/test/roles.test.ts`, and the hosting step has the final word); nothing here is tested on PostgreSQL 17.
+
+## Audit partition maintenance (`ops audit-partitions`)
+
+The two audit tables are split into one partition per month (ADR 0010). Each month needs its partition before the
+first event of that month is written. `ops migrate` already creates the current month and the six after it on every
+run, so a fresh database always has six months of room. Between deploys, `ops audit-partitions` keeps that room and
+removes what has expired. Nothing schedules it yet: that is the hosting step's job (a landing row of the brief).
+
+Run it with the migration role's URL only, from the repository root after `pnpm exec tsc -b`:
+
+```sh
+pnpm --filter @saas/ops audit-partitions            # run
+pnpm --filter @saas/ops audit-partitions status     # or: repair-default
+```
+
+The script reads `MIGRATION_DATABASE_URL` from `.env`; a value already in the environment wins (Node does not
+override it), which is how to point it at another database. The URL must name the user `saas_migration`: the command
+refuses any other.
+
+- **`ops audit-partitions`** (or `... audit-partitions run`): creates the missing months up to six ahead, drops the
+  personal-details partitions (`audit_subjects`) older than 12 months, then removes the event partitions
+  (`audit_logs`) older than 24 months by detaching and dropping them, and prints a report. It never deletes a row.
+- **`ops audit-partitions status`**: the report alone; changes nothing.
+- **`ops audit-partitions repair-default`**: moves rows out of the catch-all partitions into their months (see below).
+  It refuses to run when there is nothing to move.
+
+Running it twice changes nothing the second time. Two runs at once queue: the second waits for the first (at most the
+lock timeout, 5 seconds) and then has nothing left to do. A run that has to wait longer for a lock, for example behind a
+long open transaction, stops with `failed (55P03) and changed nothing`: run it again.
+
+What it prints is counts and months only, never a row. The exit code is 0 when all is well and **1** on any of these:
+
+| Line | What it means | What to do |
+|---|---|---|
+| `ALARM headroom: fewer than 3 months of partitions ahead` | The command has not run for months, or could not create partitions | Run it; if the alarm stays, read the other lines for the reason |
+| `ALARM DEFAULT: a DEFAULT partition holds rows` | An event was written in a month that had no partition: it went into the catch-all partition (nothing was lost) | `ops audit-partitions repair-default` |
+| `not created, because a DEFAULT partition holds rows of the month: ...` | That month cannot be created while the catch-all holds its rows (PostgreSQL refuses it) | `repair-default`, then run again |
+| `the logs retention stage failed (23503) and changed nothing` | An expired month of events still has personal details pointing at it, so it was kept | Normally impossible with the default periods; read note N267 |
+
+The repair needs the migration role to create temporary tables (`ops bootstrap` grants it since the audit foundation's
+stop 3; run `ops bootstrap` again on a database bootstrapped before).
+
+## Erasing a person's audit details (`ops erasure`)
+
+The audit log keeps people's emails and display names apart from the events, in `audit.audit_subjects` (ADR 0010).
+`ops erasure` deletes one person's rows there, in every organization that holds them. Run it when a person asks for
+their details to be removed from the audit history. It is an operator's command: never an API route, never a job.
+
+**What it does:** it finds, read-only, the organizations that hold the person's details, then deletes them one
+organization at a time (each delete names the organization and the person). It prints counts only:
+
+```text
+ops erasure: deleted 4 audit_subjects row(s) of this person in 2 organization(s) (3, 1).
+ops erasure: audit_logs is unchanged; ...
+```
+
+Running it again prints `deleted 0 ... in 0 organization(s)`. Where a person's details were, the audit reader shows
+"expired", the same word as for details removed by retention after 12 months.
+
+**What it does not do** (say so to whoever asked):
+
+- It does not change any event. Every `audit_logs` row stays, with the person's user id: the history says *that* user
+  `<id>` did something, no longer their email or name.
+- It does not delete the account. The `users` row, sessions and memberships stay; account deletion is not built.
+- While the person still has an account, their next audited action records a new snapshot of their email and name.
+  Run the command again after that if needed.
+- It cannot find details recorded for an invitee who never had an account (none exist yet: invitations are not built).
+
+**How to run it:** with the erasure role's URL as the ONLY database variable in the environment, from the repository
+root after `pnpm exec tsc -b`. There is no `pnpm` script for it on purpose: those load the whole `.env`, which holds the
+other three URLs too.
+
+```powershell
+$env:ERASURE_DATABASE_URL = "<the ERASURE_DATABASE_URL line of your .env>"
+node apps/ops/dist/src/main.js erasure --user <the person's user id>
+Remove-Item Env:ERASURE_DATABASE_URL
+```
+
+The URL must name the user `saas_erasure` (exit 78 otherwise). The id must be a uuid (exit 64 otherwise). Exit 1 means a
+statement failed: the line says how many organizations were already done, and running it again finishes the rest. A
+lock it waits for more than 5 seconds (for example behind `ops audit-partitions` creating months) is such a failure.
 
 ## PostgreSQL version and image tags
 

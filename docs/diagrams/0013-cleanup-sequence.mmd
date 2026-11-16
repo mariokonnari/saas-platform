@@ -10,20 +10,20 @@ sequenceDiagram
     participant R as A request (login, reset)
 
     O->>DB: ensureQueues: queues auth.cleanup and auth.cleanup.dead (policy short)
-    O->>DB: one schedule row: auth.cleanup, key "", "*/10 * * * *", UTC, payload {v, correlationId}; every other row removed
+    O->>DB: one schedule row: auth.cleanup, key "", "*/10 * * * *", UTC, payload {v, correlationId}, every other row removed
     Note over O,DB: Its own pool and no caller's transaction: each statement commits alone (S3 stays history). A second run finds the row as it is and writes nothing
     Note over W,DB: The API never schedules (its sender has schedule false, N152). Every worker runs pg-boss's scheduler
     loop every 30 s (cronMonitorIntervalSeconds), one worker wins the claim in pgboss.version
         W->>DB: forward each occurrence of the last 60 s once (one per slot, N172)
     end
-    Note over W,DB: A firing starts 0 to about 35 s after its minute (N183); fine for hygiene
+    Note over W,DB: A firing starts 0 to about 35 s after its minute (N183), fine for hygiene
     W->>DB: send auth.cleanup (no singleton key: under short, a second firing while one waits is dropped)
     W->>H: the job (payload parsed with the strict envelope schema)
     loop for each table: sessions, then auth_tokens, then rate_limits, until a batch comes back short
-        H->>DB: BEGIN; DELETE WHERE ctid = any(array(SELECT ctid ... WHERE expired LIMIT 1000 FOR UPDATE SKIP LOCKED)) AND expired; COMMIT
+        H->>DB: BEGIN, DELETE WHERE ctid = any(array(SELECT ctid ... WHERE expired LIMIT 1000 FOR UPDATE SKIP LOCKED)) AND expired, COMMIT
         Note over H,DB: One table, one statement, at most 1000 rows. A row a request holds is SKIPPED, never waited for
     end
     R->>DB: holds the users row, then tokens and sessions (the auth lock order)
     Note over H,R: The pass never waits, so it can never be part of a wait cycle: no 40P01. A request may wait for one statement of the pass
     H->>W: counts only: deletedLogins, deletedOneTimeCodes, deletedCounters, batches (no address, token or hash)
-    Note over H,DB: Expired sessions on either clock; expired tokens (a consumed one waits for its expiry, at most 24 h); windows older than 1 h + 5 min
+    Note over H,DB: Expired sessions on either clock, expired tokens (a consumed one waits for its expiry, at most 24 h), windows older than 1 h + 5 min

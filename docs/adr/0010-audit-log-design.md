@@ -378,3 +378,158 @@ erDiagram
 - **Caused by:** the audit foundation plan, approved by the owner on 2026-11-13 (notes N255 to N258).
 - **The original text above is unchanged.**
 - **Περίληψη:** οι πίνακες μπαίνουν σε ξεχωριστό schema `audit`· τα ids είναι uuid v4 (η N10 απαγορεύει το `uuidv7()`) και η ταξινόμηση γίνεται με `(occurred_at, id)`· ο runtime ρόλος δεν μπορεί να ορίσει `id` ή `occurred_at`· triggers αρνούνται κάθε αλλαγή, εκτός από το DELETE του ρόλου erasure στα subjects· η συντήρηση των partitions είναι εντολή `ops`, όχι job· τα snapshots τα διαβάζει ο writer από τους `users`. Το drop ή detach και το foreign key περιμένουν το S11.
+
+### 2026-11-13: S11 settles the partition behaviour; retention is detach-then-drop (the owner's option A); A7 applied; A8 raised and settled (notes N259 and N260)
+
+- **Original rule superseded:** "Retention": "the maintenance command ... **drops** partitions older than the retention period. Dropping a partition is table-level DDL under the table owner", and "Resolving a DEFAULT-partition alarm uses no `DELETE`: detach the default partition, create the missing partition, `INSERT ... SELECT` the detached rows back through the parent, and drop the detached table". Both are replaced by the rules below. Still in force: no `DELETE`, the retention periods, the DEFAULT partition as a safety net and an alarm, the headroom check.
+- **What changed (the owner's option A, 2026-11-13):**
+  1. **The composite foreign key stays.** S11 shows it works between the two partitioned tables: a subject that names another organization or another `occurred_at` than its event is refused (23503); a key without `organization_id` (the control) accepts the other organization's subject.
+  2. **Retention, subjects before logs, always.** An `audit_subjects` partition is dropped directly (nothing references it). An `audit_logs` partition is removed by **`DETACH PARTITION` then `DROP TABLE`, in one explicit transaction**. Evidence: a plain `DROP` of an `audit_logs` partition is refused (2BP01, "other objects depend on it") **even when no row references it**, because the foreign key holds one constraint per referenced partition; `DETACH` is refused (23503) while any subject row references the partition, also from a detached subjects table, which keeps its own copy of the key. That refusal is a built-in check: logs retention cannot run ahead of subjects retention. A failure after the `DETACH` and before the `DROP` changes nothing.
+  3. **The DEFAULT repair** runs in **one explicit transaction**: copy both DEFAULT partitions into `TEMPORARY ... ON COMMIT DROP` tables (session-private, never a plain table in any schema), detach and drop the subjects DEFAULT partition and then the logs DEFAULT partition, create the missed month partitions and new DEFAULT partitions, and insert the rows back through the parents. No `DELETE`. A failure after its first statement changes nothing and leaves no copy; after a commit no copy exists in any schema. **Finding:** the migration role as `ops bootstrap` creates it has no `TEMPORARY` privilege on the database (refused, 42501), so the repair needs that grant; the S11 test gives it on its clone only, and the decision is the owner's (note N259).
+  4. **Candidate amendment A7, applied.** Creating, detaching and dropping a partition wait on any open insert, and DDL on `audit_logs` also waits on an insert into `audit_subjects`, so the order subjects-then-logs is also the lock order. `lock_timeout` is set with **`SET LOCAL` inside the explicit transaction**, never in one query with other statements: a `SET` sent together with a failing statement is rolled back with it, and a command written that way waits forever (it happened in the exploratory probe). A timeout (55P03) changes nothing. `DETACH ... CONCURRENTLY` is refused while a DEFAULT partition exists (55000), so it is not used. A statement-level `TRUNCATE` trigger is not cloned to partitions, so each partition gets its own; an `audit_logs` partition is refused `TRUNCATE` anyway by the foreign key (0A000).
+  5. **Candidate amendment A8, raised and settled by option A:** the drop of a referenced partition failed as worded, and the answer is the retention mechanism above, not a change of the key.
+  6. **Also shown:** privileges are checked on the parent only. The runtime role cannot read a partition directly (42501), so partitions need no grants; and `TRUNCATE` granted on a parent empties every partition, so the trigger, not a missing grant on a partition, is what refuses it.
+- **Evidence:** `packages/db/test/audit-partitioning.test.ts` (S11, 23 tests on a clone of the real template, each result written next to its SQL, each guarantee with a control), and the mutation proofs of note N261.
+- **Diagram:** retention and the repair as decided (a dated snapshot; the living source is [docs/diagrams/audit-retention-sequence.mmd](../diagrams/audit-retention-sequence.mmd)):
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Ops as ops audit-partitions (migration role)
+    participant DB as PostgreSQL
+
+    Note over Ops,DB: Retention: subjects before logs, never DELETE
+    Ops->>DB: BEGIN, SET LOCAL lock_timeout
+    Ops->>DB: DROP TABLE audit_subjects_YYYYMM (older than 12 months, nothing references it)
+    Ops->>DB: COMMIT
+    Ops->>DB: BEGIN, SET LOCAL lock_timeout
+    Ops->>DB: ALTER TABLE audit_logs DETACH PARTITION audit_logs_YYYYMM (older than 24 months)
+    Note right of DB: a plain DROP is refused (2BP01): the foreign key holds one constraint per referenced partition.<br/>DETACH is refused (23503) while any subject row still references it: the built-in check
+    Ops->>DB: DROP TABLE audit_logs_YYYYMM
+    alt any statement fails, or the lock wait passes lock_timeout (55P03)
+        Ops->>DB: ROLLBACK, nothing changed
+    else
+        Ops->>DB: COMMIT
+    end
+
+    Note over Ops,DB: The DEFAULT repair (a row landed in a DEFAULT partition): one transaction, no DELETE
+    Ops->>DB: BEGIN, SET LOCAL lock_timeout
+    Ops->>DB: CREATE TEMPORARY TABLE ... ON COMMIT DROP AS SELECT * FROM each DEFAULT partition
+    Ops->>DB: DETACH and DROP audit_subjects_default, then audit_logs_default
+    Ops->>DB: CREATE the missed month partitions and new DEFAULT partitions, with their TRUNCATE triggers
+    Ops->>DB: INSERT the rows back through the parents
+    Ops->>DB: COMMIT, the temporary copies are dropped with it (or ROLLBACK: nothing changed, no copy left)
+```
+
+- **Caused by:** S11, run in the audit foundation's stop 1, and the owner's choice of option A with four conditions (one transaction with a halfway-failure test; temporary copies only; `SET LOCAL lock_timeout` with a timeout test; the 23503 check test), all four tested.
+- **The original text above is unchanged.**
+- **Περίληψη:** το composite foreign key δουλεύει και μένει. Επειδή όμως ένα partition του audit_logs δεν γίνεται drop όσο υπάρχει το key (2BP01), η διατήρηση γίνεται με DETACH και μετά DROP σε ένα transaction, πάντα πρώτα τα subjects. Το DETACH αρνείται (23503) όσο υπάρχουν subjects που το αναφέρουν, άρα λειτουργεί και ως ενσωματωμένος έλεγχος. Η επισκευή του DEFAULT γίνεται σε ένα transaction με προσωρινά αντίγραφα ON COMMIT DROP, που χρειάζονται TEMPORARY για τον migration ρόλο (απόφαση του owner). Το lock_timeout μπαίνει με SET LOCAL. Το A7 εφαρμόστηκε, το A8 έκλεισε με την επιλογή A.
+
+### 2026-11-13: partition maintenance as built (stop 3); the LOCK order corrected; TEMPORARY for the migration role (notes N267 to N269)
+
+- **Original text refined:** the amendment of 2026-11-13 on S11, item 4 (A7): "DDL on `audit_logs` also waits on an insert into `audit_subjects`, so the order subjects-then-logs is also the lock order", and item 3 ("detach and drop the subjects DEFAULT partition and then the logs DEFAULT partition").
+- **What changed:**
+  1. **The retention ORDER stays subjects before logs; the LOCK order is logs, then subjects.** The audit writer inserts into `audit_logs` first and `audit_subjects` second. A maintenance transaction that locked `audit_subjects` first could hold it while waiting for `audit_logs`, which a writer half way through an event holds while it waits for `audit_subjects`: a deadlock, which PostgreSQL breaks by aborting one of the two, possibly the writer, and so the business change (rule 3). Shown: locking subjects first deadlocks with such a writer (40P01, a test); the built order makes the run wait holding nothing, the writer finishes, the run then succeeds (a test); and the subjects-first order as a mutation of the real module turns that test red (N268). Every maintenance transaction that changes something takes `LOCK TABLE audit.audit_logs, audit.audit_subjects IN ACCESS EXCLUSIVE MODE` first, under `SET LOCAL lock_timeout`. This item corrects a sentence I wrote in the amendment above; the amendment itself is not edited.
+  2. **Two runs at once queue.** Each transaction takes a transaction-level advisory lock after its `SET LOCAL` statements: a second run waits for the first, bounded by the lock timeout, then finds nothing left to do or fails with 55P03 having changed nothing (tests for both).
+  3. **The DEFAULT repair drops the subjects DEFAULT partition directly** (nothing references it, as for retention), then detaches and drops the logs one. Its copies live in `TEMPORARY ... ON COMMIT DROP` tables, and `ops bootstrap` now grants `TEMPORARY` on the database to the migration role (the owner's decision after S11's finding; `verifyAccess` checks it for all three roles).
+  4. **A month the DEFAULT partition holds rows of is skipped** by the create-ahead (creating it would fail, 23514) and reported; the command exits non-zero until `repair-default` has run.
+  5. **The command reports counts, months and SQLSTATEs only**, never a row or a driver message (a 23503 message carries key values).
+- **Unchanged:** the retention periods, detach-then-drop for logs, no `DELETE`, the DEFAULT partition as a safety net and an alarm, the headroom alarm under 3 months, six months ahead.
+- **Evidence:** `packages/db/test/audit-maintenance.test.ts`, `packages/db/test/schema-drift.test.ts` (the calendar normalised), the mutation proofs of note N268.
+- **Diagram:** maintenance as built (a dated snapshot; the living source is [docs/diagrams/audit-retention-sequence.mmd](../diagrams/audit-retention-sequence.mmd)):
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Ops as ops audit-partitions (migration role)
+    participant DB as PostgreSQL
+
+    Note over Ops,DB: Every transaction starts the same way
+    Ops->>DB: BEGIN, SET LOCAL lock_timeout, SET LOCAL TimeZone UTC (each its own statement)
+    Ops->>DB: pg_advisory_xact_lock (a second run waits here, up to lock_timeout, then 55P03)
+
+    Note over Ops,DB: 1. Create ahead: the current month and 6 after it
+    Ops->>DB: read the partitions, nothing missing: COMMIT, no table lock
+    Ops->>DB: LOCK TABLE audit_logs, audit_subjects (the writer's order: no deadlock)
+    Ops->>DB: per missing month: CREATE ... PARTITION OF, its own TRUNCATE trigger (skip a month the DEFAULT holds rows of)
+    Ops->>DB: COMMIT
+
+    Note over Ops,DB: 2. Subjects older than 12 months
+    Ops->>DB: LOCK TABLE audit_logs, audit_subjects, then DROP TABLE audit_subjects_YYYYMM (nothing references it)
+    Ops->>DB: COMMIT
+
+    Note over Ops,DB: 3. Logs older than 24 months (only if step 2 did not fail)
+    Ops->>DB: LOCK TABLE audit_logs, audit_subjects
+    Ops->>DB: ALTER TABLE audit_logs DETACH PARTITION audit_logs_YYYYMM, then DROP TABLE
+    alt a subject row still references it (23503), or a lock wait passes lock_timeout (55P03)
+        Ops->>DB: ROLLBACK, nothing changed, the stage and its SQLSTATE are reported
+    else
+        Ops->>DB: COMMIT
+    end
+
+    Note over Ops,DB: 4. Report (no lock): headroom on both tables, rows in the DEFAULT partitions, exit 1 under 3 months or on any DEFAULT row
+
+    Note over Ops,DB: repair-default (refuses when the DEFAULT partitions are empty), one transaction, no DELETE
+    Ops->>DB: LOCK TABLE audit_logs, audit_subjects
+    Ops->>DB: CREATE TEMPORARY TABLE ... ON COMMIT DROP AS SELECT * FROM each DEFAULT partition
+    Ops->>DB: DROP audit_subjects_default, DETACH and DROP audit_logs_default
+    Ops->>DB: CREATE the rows' months and new DEFAULT partitions, each with its TRUNCATE trigger
+    Ops->>DB: INSERT the rows back through the parents, check the counts
+    Ops->>DB: COMMIT, the temporary copies go with it (or ROLLBACK: nothing changed, no copy left)
+```
+
+- **Caused by:** audit foundation stop 3, and my own check of the lock order of the amendment above against the writer's (CLAUDE.md rule 16 on my own plans).
+- **The original text above is unchanged.**
+- **Περίληψη:** η σειρά διατήρησης μένει πρώτα τα subjects και μετά τα logs, αλλά η σειρά των locks γίνεται πρώτα audit_logs και μετά audit_subjects, όπως τα παίρνει ο writer, γιατί η αντίθετη σειρά προκαλεί deadlock (δείχτηκε με test)· δύο ταυτόχρονες εκτελέσεις μπαίνουν σε ουρά με advisory lock· η επισκευή του DEFAULT κάνει drop το subjects default απευθείας· ο migration ρόλος παίρνει TEMPORARY από το bootstrap· η εντολή τυπώνει μόνο πλήθη, μήνες και SQLSTATE.
+
+### 2026-11-16: erasure as built (stop 7); what erasure means; the reader says "expired", not "erased" (notes N278 to N280)
+
+- **Original text refined:** rules 9 and 10, "Erasure path", the roles table (the erasure role's row), and the amendment of 2026-10-21 that states the erasure path's limits. Nothing above is edited.
+- **What was built:**
+  1. **`ops erasure --user <uuid>`** (`apps/ops/src/commands/erasure.ts`) reads only `ERASURE_DATABASE_URL`, refuses a URL whose user is not `saas_erasure` (exit 78) and a missing or malformed id (exit 64), and calls the one module `packages/db/src/audit-erasure.ts` (register row 30), which opens its own client and refuses to run unless `current_user` is `saas_erasure`. The module has no other caller (a scan, and the `@saas/db/ops` import boundary).
+  2. **The lookup** of register row 1 is one `SELECT DISTINCT organization_id FROM audit.audit_subjects WHERE subject_user_id = $1`, in a `READ ONLY` transaction. **Each organization found** is then erased in its own transaction, with `SET LOCAL lock_timeout`, by one `DELETE FROM audit.audit_subjects WHERE organization_id = $1 AND subject_user_id = $2`. An organization done is committed; after a failure the command exits 1, says what was already erased, and a second run finishes the rest.
+  3. **Counts only:** the output names the rows deleted, the organizations, and the rows per organization in the lookup's order; never an id, an email, a name or a driver message. A second run reports zero (idempotent).
+  4. **Locks:** an erasure transaction locks `audit_subjects` and nothing else (the role cannot even name `audit_logs`). A writer recording a new event inserts new rows and neither waits for the other; the maintenance command (`audit_logs`, then `audit_subjects`, `ACCESS EXCLUSIVE`) waits for an open erasure or makes it wait, and since the erasure never asks for `audit_logs` they cannot deadlock. Each order is a test.
+- **What erasure means, plainly.** It removes the **personal snapshots** of past events, the email and display name that `audit_subjects` holds for that person, in every organization. It does **not**:
+  - change any `audit_logs` row. Every event stays, byte for byte, with the person's **user id**: the log is pseudonymous, not anonymous. While the `users` row exists, whoever can join that id to `users` still knows who it was;
+  - delete the account. The `users` row, sessions and memberships stay (account deletion is out of scope, a stretch item; the amendment of 2026-10-21);
+  - prevent new snapshots. While the person still has an account, **a later event records a new snapshot**, which a later erasure removes again;
+  - find invitee-only snapshots that have no user id (the amendment of 2026-10-21). No invitation exists yet, so there are none today.
+- **The marker: "expired", not "erased". No new column and no tombstone.** Where a subject row is gone, the reader says `"expired"`, whether retention dropped it or erasure deleted it (ADR 0010 rule 10).
+  - *Why:* (a) erasure leaves no trace by design. A distinct "erased" needs a record that an erasure happened: a tombstone row (the erasure role holds no `INSERT`, the subjects CHECK requires an email or a name, and the trigger forbids `UPDATE`) or a ledger table. Either is a new store of data about a person. (b) Showing an organization's admins "erased" tells them this person made an erasure request, which is itself information about the person.
+  - *Strongest argument against:* on a recent event, "expired" is misleading. An auditor cannot tell a deliberate erasure from data lost to a bug or a mistaken retention run, and the word suggests time passed when it did not.
+  - *Considered and rejected:* inferring "erased" when a subject is missing from an event younger than the subjects' retention. That needs no column, but it couples the reader to a configurable policy and stays ambiguous for older events.
+  - Choosing "erased" instead is a new decision: it needs a tombstone or a ledger.
+- **Evidence:** `packages/db/test/audit-erasure.test.ts`, `apps/ops/test/erasure.test.ts`, `tools/test/audit-erasure-callers.test.ts`, and the mutation proofs of note N279.
+- **Diagram:** erasure as built (a dated snapshot; the living source is [docs/diagrams/audit-erasure-sequence.mmd](../diagrams/audit-erasure-sequence.mmd)):
+
+```mermaid
+sequenceDiagram
+    %% Audit foundation stop 7: ops erasure as built (notes N278 to N280; ADR 0010 amendment of 2026-11-16).
+    %% Source of the diagram embedded in docs/project-brief.md and, as a dated snapshot, in that amendment.
+    autonumber
+    actor Op as Operator
+    participant Cmd as ops erasure (only ERASURE_DATABASE_URL)
+    participant Er as audit-erasure.ts, its own client as saas_erasure
+    participant DB as PostgreSQL
+
+    Op->>Cmd: ops erasure --user <uuid>
+    Cmd->>Cmd: a uuid, the URL's user is saas_erasure, else exit 64 or 78 and nothing changed
+    Cmd->>Er: eraseAuditSubjects({ connectionString, userId })
+    Er->>DB: SELECT current_user (must be saas_erasure)
+    Er->>DB: BEGIN READ ONLY, SELECT DISTINCT organization_id FROM audit_subjects WHERE subject_user_id = $1, COMMIT
+    Note over Er,DB: register row 1: the one read across organizations, read-only, audit_subjects only
+    loop each organization found, its own transaction
+        Er->>DB: BEGIN, SET LOCAL lock_timeout
+        Er->>DB: DELETE FROM audit_subjects WHERE organization_id = $1 AND subject_user_id = $2
+        Note right of DB: the subjects trigger lets only saas_erasure delete (D7)<br/>locks audit_subjects only: a writer never waits, maintenance waits or makes it wait, no deadlock
+        Er->>DB: COMMIT
+    end
+    Er-->>Cmd: counts: organizations, rows per organization, total
+    Cmd-->>Op: counts only, never an id, an email or a name, exit 0 (a second run reports 0)
+    Note over Op,DB: unchanged: every audit_logs row with the person's user id, the users row, sessions and memberships.<br/>The reader shows "expired" where the snapshot was. A later event of the person records a new snapshot.
+```
+
+- **Caused by:** audit foundation stop 7, the owner's instruction of 2026-11-16 (that erasure be said plainly, and that a reader marker be decided).
+- **The original text above is unchanged.**
+- **Περίληψη:** η εντολή `ops erasure --user <uuid>` τρέχει μόνο ως ρόλος erasure. Βρίσκει, μόνο με ανάγνωση, τους οργανισμούς που κρατούν snapshots του προσώπου και τα σβήνει έναν οργανισμό τη φορά. Τυπώνει μόνο πλήθη, και μια δεύτερη εκτέλεση βγάζει μηδέν. Το erasure σβήνει τα email και τα ονόματα των παλιών events. Κάθε γραμμή του audit_logs μένει όπως ήταν, με το user id του προσώπου (ψευδωνυμία, όχι ανωνυμία). Ο λογαριασμός μένει, και ένα νέο event γράφει νέο snapshot. Ο reader δείχνει "expired" και όχι "erased": το "erased" θα χρειαζόταν tombstone ή ledger και θα αποκάλυπτε ότι το πρόσωπο ζήτησε διαγραφή.

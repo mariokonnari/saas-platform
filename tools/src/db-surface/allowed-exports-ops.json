@@ -1,4 +1,13 @@
 [
+  "AUDIT_PARTITION_POLICY",
+  "AuditErasureError",
+  "AuditErasureOptions",
+  "AuditErasureReport",
+  "AuditMaintenanceError",
+  "AuditMaintenanceOptions",
+  "AuditPartitionReport",
+  "AuditPartitionStatus",
+  "AuditRepairReport",
   "BootstrapError",
   "BootstrapOptions",
   "BootstrapResult",
@@ -11,8 +20,13 @@
   "MigrateOptions",
   "ROLE_NAMES",
   "RoleKind",
+  "StageFailure",
+  "auditPartitionStatus",
   "bootstrapRoles",
   "ensureQueues",
+  "eraseAuditSubjects",
+  "maintainAuditPartitions",
   "migrateDatabase",
+  "repairAuditDefault",
   "runMigrations"
 ]

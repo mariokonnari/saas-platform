@@ -22,4 +22,4 @@ sequenceDiagram
         G->>G: the suite ran at least minTests tests
     end
     G-->>Dev: exit 0, or 1 with each violation, or 2 if the manifest is unreadable or empty
-    Note over Dev,G: Today the classification test and the cross-tenant leak suite are protected suites; the route-policy check joins when it exists.
+    Note over Dev,G: Today the protected suites of tools/protected-suites.json cover six workspaces, from the classification test and the cross-tenant leak suite to the audit log's, and the route permission check joins when it exists.

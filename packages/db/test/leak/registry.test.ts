@@ -54,25 +54,42 @@ describe("rule 1: every tenant-owned table of the classification has an entry", 
       Object.values(REGISTRY)
         .map((model) => model.table)
         .sort(),
-    ).toEqual(["memberships", "organizations", "projects"]);
+    ).toEqual([
+      "audit.audit_logs",
+      "public.memberships",
+      "public.organizations",
+      "public.projects",
+    ]);
+  });
+
+  it("[registry] the audit model stands for both audit tables: record writes the event and its subjects (the NOT_YET_REACHED list of stop 2 emptied here and is gone, D11)", () => {
+    expect(REGISTRY.audit).toMatchObject({
+      table: "audit.audit_logs",
+      alsoCovers: ["audit.audit_subjects"],
+      scope: "audit",
+    });
+    const withoutSubjects = { ...REGISTRY, audit: { ...REGISTRY.audit, alsoCovers: [] } };
+    expect(tablesWithoutEntry(TABLE_DECLARATIONS, withoutSubjects)).toEqual([
+      "audit.audit_subjects",
+    ]);
   });
 
   it("[registry] control: a tenant-owned scratch table added to the classification, with no entry, is reported", () => {
-    const withScratch = { ...TABLE_DECLARATIONS, scratch_widgets: scratchTenantOwned };
-    expect(tablesWithoutEntry(withScratch)).toEqual(["scratch_widgets"]);
+    const withScratch = { ...TABLE_DECLARATIONS, "public.scratch_widgets": scratchTenantOwned };
+    expect(tablesWithoutEntry(withScratch)).toEqual(["public.scratch_widgets"]);
     // A global table needs no entry, so the rule is about tenant-owned tables and not about every table.
     const withGlobal = {
       ...TABLE_DECLARATIONS,
-      scratch_plain: { kind: "global", reason: "A scratch table." } as const,
+      "public.scratch_plain": { kind: "global", reason: "A scratch table." } as const,
     };
     expect(tablesWithoutEntry(withGlobal)).toEqual([]);
   });
 
   it("[registry] control: an entry whose table is not tenant-owned (stale or mis-declared) is reported", () => {
     const withoutProjects = Object.fromEntries(
-      Object.entries(TABLE_DECLARATIONS).filter(([name]) => name !== "projects"),
+      Object.entries(TABLE_DECLARATIONS).filter(([name]) => name !== "public.projects"),
     );
-    expect(entriesWithoutTable(withoutProjects)).toEqual(["projects"]);
+    expect(entriesWithoutTable(withoutProjects)).toEqual(["public.projects"]);
   });
 });
 
@@ -85,6 +102,7 @@ describe("rule 2: the operations of each scope equal the registered ones, in bot
         projects: Object.keys(scope.projects).sort(),
         memberships: Object.keys(scope.memberships).sort(),
         organization: Object.keys(scope.organization).sort(),
+        audit: Object.keys(scope.audit).sort(),
       }));
       // `jobs` is the queue, not a model: its rules are in jobs-enqueue.test.ts.
       expect(found.scopes.filter((key) => key !== "jobs")).toEqual(

@@ -2,6 +2,7 @@ import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { AUTH_TOKEN_PURPOSES, ROLES } from "@saas/shared";
 import { afterAll, describe, expect, inject, it } from "vitest";
+import { createAuditPartitionsAhead } from "../src/audit-maintenance.js";
 import { runMigrations } from "../src/ops.js";
 import { dumpCatalog } from "./support/catalog.js";
 import { trackThrowawayDatabases } from "./support/database.js";
@@ -129,9 +130,14 @@ describe("drift prong 2: the migrated database matches the expected catalog (S6)
     }
   });
 
-  it("from scratch: the real folder applied to an EMPTY database gives the same catalog, and a second run applies nothing", async () => {
+  it("from scratch: the real folder applied to an EMPTY database, with the audit months of ops migrate, gives the same catalog, and a second run applies nothing", async () => {
     const database = await databases.create();
     await runMigrations({ connectionString: database.url, migrationsFolder: realMigrations });
+    // The create-ahead of ops migrate, at a fixed month far from the template's (the next test uses two more).
+    await createAuditPartitionsAhead({
+      connectionString: database.url,
+      now: new Date("2026-01-15T12:00:00Z"),
+    });
     const client = await database.connect();
     try {
       expect(await dumpCatalog(client)).toBe(expectedCatalog());
@@ -145,6 +151,40 @@ describe("drift prong 2: the migrated database matches the expected catalog (S6)
     } finally {
       await client.end();
     }
+  });
+
+  it("the calendar is normalised: databases migrated in two different months (2026-12 and 2031-07, across a year end) dump the same catalog as the template; CONTROL: a partition with a wrong bound is not hidden", async () => {
+    const dumps: string[] = [];
+    for (const now of ["2026-12-31T23:59:59Z", "2031-07-01T00:00:00Z"]) {
+      const database = await databases.create();
+      await runMigrations({ connectionString: database.url, migrationsFolder: realMigrations });
+      const made = await createAuditPartitionsAhead({
+        connectionString: database.url,
+        now: new Date(now),
+      });
+      expect(made.createdMonths, now).toHaveLength(7);
+      const client = await database.connect();
+      try {
+        dumps.push(await dumpCatalog(client));
+        if (now.startsWith("2031")) {
+          // CONTROL: a month partition of two months is not "that month", so its bound is written as it is.
+          await client.query(
+            `CREATE TABLE audit.audit_logs_203206 PARTITION OF audit.audit_logs
+               FOR VALUES FROM ('2032-06-01 00:00:00+00') TO ('2032-08-01 00:00:00+00')`,
+          );
+          const wrong = await dumpCatalog(client);
+          expect(wrong).not.toBe(expectedCatalog());
+          expect(wrong).toContain(
+            "FOR VALUES FROM ('2032-06-01 00:00:00+00') TO ('2032-08-01 00:00:00+00')",
+          );
+        }
+      } finally {
+        await client.end();
+      }
+    }
+    expect(dumps[0]).toBe(dumps[1]);
+    expect(dumps[0]).toBe(expectedCatalog());
+    expect(dumps[0]).toContain("table audit.audit_logs_YYYYMM (x7)");
   });
 
   it("negative control: a migration whose SQL was edited by hand no longer matches, and generate cannot see it", async () => {

@@ -4,6 +4,7 @@ import { refused } from "../support/failure.js";
 import { trackClones } from "../support/harness.js";
 import { assertOnlyOwnOrganization } from "../support/leak-detect.js";
 import { ROLES, startLeakWorld, type LeakWorld } from "../support/leak-world.js";
+import { AUDIT } from "../support/audit.js";
 
 // THE CROSS-TENANT LEAK SUITE, ISOLATION UNDER LOAD AND UNDER ATTACK (sub-step 6). Two properties that no single
 // call can show:
@@ -100,10 +101,12 @@ describe("isolation: a pool shared by both organizations", () => {
         } else {
           const name = `Pool test ${call}`;
           await withOrganization(world.database, context, (scope) =>
-            scope.projects.create({ name }),
+            scope.projects.create({ name }, AUDIT),
           );
           const failure = await refused(() =>
-            withOrganization(world.database, context, (scope) => scope.projects.create({ name })),
+            withOrganization(world.database, context, (scope) =>
+              scope.projects.create({ name }, AUDIT),
+            ),
           );
           expect(failure.code).toBe("23505");
         }
@@ -139,7 +142,7 @@ describe("isolation: text that looks like SQL is data", () => {
       const countBefore = await world.db.projectCount();
 
       const created = await withOrganization(world.database, world.ctx.a.owner, (scope) =>
-        scope.projects.create({ name }),
+        scope.projects.create({ name }, AUDIT),
       );
       expect(created.name).toBe(name); // returned as typed
       expect((await world.db.projectRow(created.id))?.name).toBe(name); // and stored as typed
@@ -170,12 +173,12 @@ describe("isolation: text that looks like SQL is data", () => {
 
       await withOrganization(world.database, world.ctx.a.admin, async (scope) => {
         expect(await scope.projects.get(hostile)).toBeNull(); // text in the place of an id
-        expect(await scope.projects.remove(hostile)).toBe(false);
-        expect(await scope.projects.rename(hostile, "x")).toBeNull();
+        expect(await scope.projects.remove(hostile, AUDIT)).toBe(false);
+        expect(await scope.projects.rename(hostile, "x", AUDIT)).toBeNull();
         // B's real ids, with a hostile new name: still B's, still untouched.
         for (const id of theirIds) {
-          expect(await scope.projects.rename(id, hostile)).toBeNull();
-          expect(await scope.projects.remove(id)).toBe(false);
+          expect(await scope.projects.rename(id, hostile, AUDIT)).toBeNull();
+          expect(await scope.projects.remove(id, AUDIT)).toBe(false);
         }
       });
       expect(

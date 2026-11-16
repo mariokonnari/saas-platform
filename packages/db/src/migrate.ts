@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import pg from "pg";
+import { createAuditPartitionsAhead } from "./audit-maintenance.js";
 import { applyJobsGrants, assertRolesExist, migrateJobsSchema } from "./jobs/install.js";
 import type { MigrateJobsResult } from "./jobs/install.js";
 import { ensureQueues, type EnsureQueuesResult } from "./jobs/queues.js";
@@ -61,6 +62,8 @@ export interface MigrateDatabaseOptions {
   migrationsFolder?: string;
   /** The role that gets data access on the pg-boss tables. Defaults to the runtime role. */
   runtimeRole?: string;
+  /** The clock of the audit create-ahead (its UTC month is the current one). Tests inject it; the command passes nothing. */
+  now?: Date;
 }
 
 export interface MigrateDatabaseResult {
@@ -70,6 +73,8 @@ export interface MigrateDatabaseResult {
   grantedJobTables: number;
   /** The queues of the registry (and their dead-letter queues): which this call created, updated or found as they were. */
   queues: EnsureQueuesResult;
+  /** The audit months created ahead (the current UTC month and six after it), and those a DEFAULT row blocked. */
+  auditPartitions: { createdMonths: string[]; skippedMonths: string[] };
 }
 
 /**
@@ -80,17 +85,24 @@ export interface MigrateDatabaseResult {
  *   2. the pg-boss schema, installed or upgraded by pg-boss itself;
  *   3. the grants of the runtime role on the pg-boss tables, which must follow step 2 every time;
  *   4. the queues of the job registry with their policies and dead-letter queues (the runtime role sends to them; by
- *      convention only this step creates them, though the role could, note N156; jobs-and-email step, sub-step 3).
+ *      convention only this step creates them, though the role could, note N156; jobs-and-email step, sub-step 3);
+ *   5. the audit partitions of the current month and six ahead (the create-ahead part of `ops audit-partitions`,
+ *      decision D6), so a fresh database and the test template always have headroom. Retention is not run here.
  */
 export async function migrateDatabase({
   connectionString,
   migrationsFolder = defaultMigrationsFolder(),
   runtimeRole = ROLE_NAMES.runtime,
+  now,
 }: MigrateDatabaseOptions): Promise<MigrateDatabaseResult> {
   await assertRolesExist(connectionString, [runtimeRole]);
   await runMigrations({ connectionString, migrationsFolder });
   const jobsSchema = await migrateJobsSchema({ connectionString });
   const grantedJobTables = await applyJobsGrants({ connectionString, runtimeRole });
   const queues = await ensureQueues({ connectionString });
-  return { jobsSchema, grantedJobTables, queues };
+  const auditPartitions = await createAuditPartitionsAhead({
+    connectionString,
+    ...(now ? { now } : {}),
+  });
+  return { jobsSchema, grantedJobTables, queues, auditPartitions };
 }

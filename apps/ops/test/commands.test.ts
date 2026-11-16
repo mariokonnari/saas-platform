@@ -57,10 +57,12 @@ describe("ops migrate", () => {
     unchanged: [],
     schedules: { created: ["auth.cleanup"], updated: [], unchanged: [], removed: [] },
   };
+  const auditPartitions = { createdMonths: ["2026-11", "2026-12"], skippedMonths: [] as string[] };
   const ok = async () => ({
     jobsSchema: { before: null, after: 30 },
     grantedJobTables: 14,
     queues,
+    auditPartitions,
   });
 
   it("passes the migration URL, and only that one, to the database function", async () => {
@@ -84,7 +86,28 @@ describe("ops migrate", () => {
     expect(lines.join("\n")).toContain(
       "the job schedules are in place (1 created, 0 updated, 0 unchanged, 0 removed)",
     );
+    expect(lines.join("\n")).toContain("audit month partitions created ahead: 2026-11, 2026-12.");
+    expect(lines.join("\n")).not.toContain("ALARM");
     expectNoSecrets(lines.join("\n"));
+  });
+
+  it("prints the DEFAULT alarm for a month it could not create, and still exits 0 (the schema is right; ops audit-partitions exits 1 on it)", async () => {
+    const { io, lines } = capture();
+    const code = await runMigrate(
+      { io, env: fullEnv },
+      {
+        migrateDatabase: async () => ({
+          ...(await ok()),
+          auditPartitions: { createdMonths: [], skippedMonths: ["2027-08"] },
+        }),
+      },
+    );
+    expect(code).toBe(EXIT_OK);
+    const text = lines.join("\n");
+    expect(text).toContain("audit month partitions created ahead: none needed.");
+    expect(text).toContain(
+      "ALARM DEFAULT: not created because a DEFAULT partition holds rows of the month: 2027-08.",
+    );
   });
 
   it("reports an upgrade and an already-current schema in words", async () => {
@@ -95,7 +118,14 @@ describe("ops migrate", () => {
       const { io, lines } = capture();
       await runMigrate(
         { io, env: fullEnv },
-        { migrateDatabase: async () => ({ jobsSchema: result, grantedJobTables: 1, queues }) },
+        {
+          migrateDatabase: async () => ({
+            jobsSchema: result,
+            grantedJobTables: 1,
+            queues,
+            auditPartitions,
+          }),
+        },
       );
       expect(lines.join("\n")).toContain(words);
     }

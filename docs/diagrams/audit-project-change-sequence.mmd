@@ -1,0 +1,24 @@
+%% A project change and its audit event AS BUILT in audit foundation stop 4 (notes N270 to N272): projects.create (rename and
+%% remove follow the same path) in the caller's transaction, with the event and its subjects written by ONE statement.
+%% packages/db/src/repositories/projects.ts and audit.ts; ADR 0010 rules 3 to 8, ADR 0002 rule 8, decisions D4 and D5.
+sequenceDiagram
+    autonumber
+    participant Caller as API route (later) or test
+    participant Scope as withOrganization scope (runtime role)
+    participant DB as PostgreSQL
+
+    Caller->>Scope: projects.create({ name }, { correlationId })
+    Note over Caller,Scope: the audit argument is required: leaving it out is a type error
+    Scope->>DB: BEGIN (withOrganization, the VerifiedContext of one member)
+    Scope->>DB: INSERT INTO projects (organization from the context) RETURNING id
+    Scope->>Scope: check the event against the registry: project.created, ids only, no name
+    Scope->>DB: WITH event AS (INSERT INTO audit.audit_logs ... RETURNING id, occurred_at)<br/>INSERT INTO audit.audit_subjects SELECT ... FROM event JOIN users
+    Note over Scope,DB: one statement: locks audit_logs, then audit_subjects (the maintenance order)<br/>the time never leaves the database, the snapshot is read from users
+    alt any statement fails, the event included (rule 3)
+        DB-->>Scope: error (a SQLSTATE)
+        Scope->>DB: ROLLBACK, neither the project nor the event
+        Scope-->>Caller: DataError with the operation and the SQLSTATE only
+    else
+        Scope->>DB: COMMIT, the project and exactly one event with its subject
+        Scope-->>Caller: the project
+    end

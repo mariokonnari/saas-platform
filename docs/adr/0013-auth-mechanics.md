@@ -891,6 +891,42 @@ sequenceDiagram
 - **The original text above and every earlier amendment, with its embedded diagrams, are unchanged** (CLAUDE.md rule 10 as clarified on 2026-11-11: an embedded diagram is a dated snapshot, note N233).
 - **Caused by:** stop 6 of the auth step (notes N229 to N233 in the brief).
 
+### 2026-11-16: erratum to the amendment of 2026-11-11 (stop 6): its diagram, with its syntax fixed (audit foundation stop 8)
+
+The first diagram in the amendment above (the cleanup sequence) does not render, because a `;` in its message or note text ends a Mermaid statement; below is the same diagram with each such `;` replaced by `,` and nothing else changed: its content is unchanged, and the original snapshot is left as it was (CLAUDE.md rule 10).
+
+```mermaid
+sequenceDiagram
+    %% ADR 0013, stop 6: the auth cleanup AS BUILT (2026-11-11; decision D5, note N229). Where the schedule comes from, who turns it into a
+    %% job, and how the pass holds locks so it cannot deadlock with a request.
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md and in docs/project-brief.md. Keep the copies in sync.
+    autonumber
+    participant O as ops migrate (migration role)
+    participant DB as PostgreSQL
+    participant W as Every worker (schedule true)
+    participant H as auth.cleanup handler (runtime role, unscoped scope)
+    participant R as A request (login, reset)
+
+    O->>DB: ensureQueues: queues auth.cleanup and auth.cleanup.dead (policy short)
+    O->>DB: one schedule row: auth.cleanup, key "", "*/10 * * * *", UTC, payload {v, correlationId}, every other row removed
+    Note over O,DB: Its own pool and no caller's transaction: each statement commits alone (S3 stays history). A second run finds the row as it is and writes nothing
+    Note over W,DB: The API never schedules (its sender has schedule false, N152). Every worker runs pg-boss's scheduler
+    loop every 30 s (cronMonitorIntervalSeconds), one worker wins the claim in pgboss.version
+        W->>DB: forward each occurrence of the last 60 s once (one per slot, N172)
+    end
+    Note over W,DB: A firing starts 0 to about 35 s after its minute (N183), fine for hygiene
+    W->>DB: send auth.cleanup (no singleton key: under short, a second firing while one waits is dropped)
+    W->>H: the job (payload parsed with the strict envelope schema)
+    loop for each table: sessions, then auth_tokens, then rate_limits, until a batch comes back short
+        H->>DB: BEGIN, DELETE WHERE ctid = any(array(SELECT ctid ... WHERE expired LIMIT 1000 FOR UPDATE SKIP LOCKED)) AND expired, COMMIT
+        Note over H,DB: One table, one statement, at most 1000 rows. A row a request holds is SKIPPED, never waited for
+    end
+    R->>DB: holds the users row, then tokens and sessions (the auth lock order)
+    Note over H,R: The pass never waits, so it can never be part of a wait cycle: no 40P01. A request may wait for one statement of the pass
+    H->>W: counts only: deletedLogins, deletedOneTimeCodes, deletedCounters, batches (no address, token or hash)
+    Note over H,DB: Expired sessions on either clock, expired tokens (a consumed one waits for its expiry, at most 24 h), windows older than 1 h + 5 min
+```
+
 ### 2026-11-11: stop 7a built the first web screens; what the build settled
 
 - **Nothing decided above was reversed.** Stop 7 is split in two (the owner's instruction): **7a** is the router, the API client, the session and the gate, the form components, and the screens for sign-up, check your email, verify, login, an account page and logout; **7b** is forgot password, reset, change password and log out everywhere. The code is in `apps/web/src` (`api/`, `session/`, `navigation/`, `verify/`, `forms/`, `screens/`, `routes.tsx`, `start.tsx`, `components/alert.tsx` and `components/link.tsx`).

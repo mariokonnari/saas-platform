@@ -4,6 +4,7 @@ import { usersScope, type UsersScope } from "../email.js";
 import type { Tx } from "../handle.js";
 import type { JobLayer, OrganizationJobs, UnscopedJobs } from "../jobs/layer.js";
 import type { JobSender } from "../jobs/sender.js";
+import { auditRepository, type AuditScope } from "./audit.js";
 import { authTokensRepository, type AuthTokensScope } from "./auth-tokens.js";
 import { credentialsRepository, type CredentialsScope } from "./credentials.js";
 import { membershipsRepository, type MembershipsScope } from "./memberships.js";
@@ -20,6 +21,8 @@ export interface OrganizationScope<R extends QueueRegistry = JobQueues> {
   organization: OrganizationReader;
   memberships: MembershipsScope;
   projects: ProjectsScope;
+  /** Write an audit event of this organization, by this member, in THIS transaction (ADR 0010, audit foundation stop 4). */
+  audit: AuditScope;
   /** Enqueue a tenant job in THIS transaction (ADR 0005 rule 1): a rollback removes it, a commit keeps it. */
   jobs: OrganizationJobs<R>;
 }
@@ -55,6 +58,7 @@ export function organizationScope<R extends QueueRegistry>(
     organization: organizationRepository(tx, context),
     memberships: membershipsRepository(tx, context),
     projects: projectsRepository(tx, context),
+    audit: auditRepository(tx, context),
     jobs: layer.organizationJobs(tx, context, sender),
   });
 }

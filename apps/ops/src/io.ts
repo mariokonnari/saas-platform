@@ -18,6 +18,8 @@ export interface CliIo {
 export interface CommandContext {
   io: CliIo;
   env: Source;
+  /** The words after the command name (`ops audit-partitions status` gives ["status"]). */
+  args?: readonly string[];
 }
 
 export type CommandHandler = (context: CommandContext) => Promise<number>;

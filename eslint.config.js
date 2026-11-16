@@ -820,6 +820,27 @@ export const DB_EXCEPTIONS = [
     reason:
       "The credentials repository sets password_changed_at to the database's now() in the upsert with the sql tag.",
   },
+  {
+    file: "packages/db/src/repositories/audit.ts",
+    lifts: [RAW_SQL.tag, RAW_CALL.tag],
+    register: 31,
+    reason:
+      "The audit writer inserts the event and its subjects in ONE statement (WITH event AS (INSERT ... RETURNING) ... INSERT ... SELECT FROM event JOIN users) with the sql tag and .execute(): the time never leaves the database, and the audit tables are not described in schema.ts. The read (scope.audit.list, stop 5) is one keyset SELECT with two LEFT JOINs to audit_subjects, its time formatted as text in SQL, on the same tables.",
+  },
+  {
+    file: "packages/db/src/audit-maintenance.ts",
+    lifts: [DB_CONNECTION.tag, RAW_CALL.tag],
+    register: 29,
+    reason:
+      "The audit partition maintenance (ops audit-partitions and the create-ahead of ops migrate) runs partition DDL with computed names and bounds, the advisory lock, LOCK TABLE and the DEFAULT repair on its own client under the migration role: SQL text the query builder cannot express.",
+  },
+  {
+    file: "packages/db/src/audit-erasure.ts",
+    lifts: [DB_CONNECTION.tag, RAW_CALL.tag],
+    register: 30,
+    reason:
+      "The audit erasure (ops erasure) runs on its own client under the erasure role, which the application's pool never holds: the read-only lookup of register row 1 and one DELETE on audit.audit_subjects per organization, with organization_id and subject_user_id in every statement; the audit tables are not described in schema.ts.",
+  },
 ];
 
 const exceptionBlocks = DB_EXCEPTIONS.map(({ file, lifts }) => ({
