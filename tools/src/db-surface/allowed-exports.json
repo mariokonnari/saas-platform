@@ -1,5 +1,9 @@
 [
+  "AuditRecordInput",
+  "AuditRequest",
+  "AuditScope",
   "AuthCleanupCounts",
+  "DataError",
   "Database",
   "EnqueueResult",
   "JobContext",

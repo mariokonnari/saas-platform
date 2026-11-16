@@ -4,10 +4,9 @@ import type { TableDeclaration } from "../../src/schema/classification.js";
 // attack, so the list is written down here and CI checks it three ways (registry.test.ts):
 //
 //   1. every TENANT-OWNED table of the classification (ADR 0001 rule 6) has an entry, so a new tenant-owned table
-//      cannot ship without someone writing down what the suite does about it; a table that no scope reaches yet is
-//      listed in NOT_YET_REACHED instead, with its reason; that list is frozen (it may only shrink), a test fails
-//      the moment a listed table is reachable from a scope or a repository, and it must be empty by audit
-//      foundation stop 5 (the owner's decision D11, note N265; the auth step's temporary list is the precedent);
+//      cannot ship without someone writing down what the suite does about it (the audit tables waited on a frozen
+//      NOT_YET_REACHED list from stop 2 until `scope.audit.record` reached them in stop 4, when it emptied and was
+//      deleted with its guard: the owner's decision D11, notes N265 and N270);
 //   2. the operations of each scope equal the operations registered here, in both directions, so a NEW repository
 //      function with no test fails CI, and a registered operation that was removed fails too;
 //   3. every registered operation and path is carried by a test: a test whose TITLE contains the operation's tag,
@@ -29,8 +28,10 @@ export interface RegisteredOperation {
 export interface RegisteredModel {
   /** The tenant-owned table of the classification that this model stands for, keyed `schema.table`. */
   table: string;
+  /** Other tenant-owned tables the model's operations write (the audit model writes audit_subjects with each event). */
+  alsoCovers?: readonly string[];
   /** Where the model sits in `OrganizationScope`. (The organization is `organization`, singular: one row.) */
-  scope: "projects" | "memberships" | "organization";
+  scope: "projects" | "memberships" | "organization" | "audit";
   /** One entry per function of the repository, by its real name: `Object.keys(scope.projects)` must equal these. */
   operations: Record<string, RegisteredOperation>;
   /** The other ways into the table that the suite attacks: constraints and the second organization. */
@@ -77,61 +78,18 @@ export const REGISTRY = {
     paths: [],
     noWritePath: "creating an organization has no organization context yet (register row 11)",
   },
+  // The audit writer (audit foundation stop 4): one event of the context's organization, with its subject snapshots in
+  // audit_subjects. Its read (`list`) and the read's attacks (cursor, filter, guessed id) come in stop 5.
+  audit: {
+    table: "audit.audit_logs",
+    alsoCovers: ["audit.audit_subjects"],
+    scope: "audit",
+    operations: {
+      record: { kind: "create", covers: ["[audit.record]"] },
+    },
+    paths: ["[audit.input-scope]", "[audit.composite-key]"],
+  },
 } satisfies Record<string, RegisteredModel>;
-
-/**
- * Tenant-owned tables that exist and that NO scope reaches yet, so the suite has nothing to attack there: no
- * repository function reads or writes them (registry.test.ts scans the repositories to hold this true). Each entry
- * names the stop that brings its model; an entry may only leave this list by becoming a model of REGISTRY.
- * FROZEN (decision D11): an entry may be removed, never added; NOT_YET_REACHED_AT_BIRTH is what it may hold at most,
- * and the list must be EMPTY by audit foundation stop 5 (a landing row of the brief says so).
- */
-export const NOT_YET_REACHED: Readonly<Record<string, string>> = {
-  "audit.audit_logs":
-    "built in audit foundation stop 2 with no repository; scope.audit.record (stop 4) and scope.audit.list (stop 5) bring its model",
-  "audit.audit_subjects":
-    "built in audit foundation stop 2 with no repository; written by scope.audit.record (stop 4) and read by scope.audit.list (stop 5)",
-};
-
-/** The list as it was born in audit foundation stop 2. Never edit this line except to empty it with the list. */
-export const NOT_YET_REACHED_AT_BIRTH: readonly string[] = [
-  "audit.audit_logs",
-  "audit.audit_subjects",
-];
-
-/** Entries of a not-yet-reached list that were not in it at birth: the growth that decision D11 forbids. */
-export function notYetReachedGrowth(
-  list: Readonly<Record<string, string>>,
-  birth: readonly string[] = NOT_YET_REACHED_AT_BIRTH,
-): string[] {
-  return Object.keys(list)
-    .filter((key) => !birth.includes(key))
-    .sort();
-}
-
-/**
- * The listed tables that something can already reach: a source file (a repository or the scope that assembles them)
- * names the table or its schema, or a scope has a key named after the table or its schema. A text check, like the
- * other scans of this repository: a name built from parts would pass it (the strongest argument against D11's A).
- */
-export function reachedWhileListed(
-  list: Readonly<Record<string, string>>,
-  sources: Readonly<Record<string, string>>,
-  scopeKeys: readonly string[],
-): string[] {
-  const reached: string[] = [];
-  for (const key of Object.keys(list).sort()) {
-    const [schema, table] = key.split(".") as [string, string];
-    const camel = table.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase());
-    const inSource = Object.entries(sources).filter(([, text]) =>
-      new RegExp(`\\b${table}\\b|\\b${schema}\\.|["'\`]${schema}["'\`]`).test(text),
-    );
-    const inScope = scopeKeys.filter((name) => [schema, table, camel].includes(name));
-    for (const [file] of inSource) reached.push(`${key}: named in ${file}`);
-    for (const name of inScope) reached.push(`${key}: a scope has the key ${name}`);
-  }
-  return reached;
-}
 
 /** Paths that belong to no model: the door, the lock on it, the pool, hostile input, and the registry itself. */
 export const CROSS_CUTTING = [
@@ -160,13 +118,14 @@ export function registeredTags(registry: Registry = REGISTRY): string[] {
 export function tablesWithoutEntry(
   declarations: Readonly<Record<string, TableDeclaration>>,
   registry: Registry = REGISTRY,
-  notYetReached: Readonly<Record<string, string>> = NOT_YET_REACHED,
 ): string[] {
-  const registered = new Set(Object.values(registry).map((model) => model.table));
+  const registered = new Set(
+    Object.values(registry).flatMap((model) => [model.table, ...(model.alsoCovers ?? [])]),
+  );
   return Object.entries(declarations)
     .filter(([, declaration]) => declaration.kind === "tenant-owned")
     .map(([table]) => table)
-    .filter((table) => !registered.has(table) && !(table in notYetReached))
+    .filter((table) => !registered.has(table))
     .sort();
 }
 
@@ -176,8 +135,8 @@ export function entriesWithoutTable(
   registry: Registry = REGISTRY,
 ): string[] {
   return Object.values(registry)
-    .filter((model) => declarations[model.table]?.kind !== "tenant-owned")
-    .map((model) => model.table)
+    .flatMap((model) => [model.table, ...(model.alsoCovers ?? [])])
+    .filter((table) => declarations[table]?.kind !== "tenant-owned")
     .sort();
 }
 

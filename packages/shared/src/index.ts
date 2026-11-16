@@ -41,6 +41,21 @@ export {
 } from "./auth-tokens.js";
 export { ROLES, roleSchema, type Role } from "./roles.js";
 export {
+  AUDIT_EVENTS,
+  AUDIT_TARGETS,
+  ORGANIZATION_SETTING_KEYS,
+  defineAuditEvents,
+  parseAuditEvent,
+  type AuditAction,
+  type AuditActorType,
+  type AuditEventDefinition,
+  type AuditEvents,
+  type AuditMetadata,
+  type AuditTarget,
+  type ParsedAuditEvent,
+  type UserAuditAction,
+} from "./audit.js";
+export {
   EMAIL_TEMPLATES,
   JOB_QUEUES,
   PAYLOAD_VERSION,

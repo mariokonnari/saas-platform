@@ -12,6 +12,8 @@ export type { VerifiedContext } from "./context.js";
 export type { Database } from "./handle.js";
 export type { EnqueueResult, JobEnqueueOptions } from "./jobs/layer.js";
 export type { OrganizationScope, UnscopedScope } from "./repositories/scope.js";
+export type { AuditRecordInput, AuditRequest, AuditScope } from "./repositories/audit.js";
+export { DataError } from "./data-error.js";
 export type {
   Membership,
   Organization,

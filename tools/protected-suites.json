@@ -16,7 +16,8 @@
         "test/leak/verify.test.ts",
         "test/leak/isolation.test.ts",
         "test/leak/registry.test.ts",
-        "test/leak/control.test.ts"
+        "test/leak/control.test.ts",
+        "test/leak/audit.test.ts"
       ],
       "minTests": 108
     },

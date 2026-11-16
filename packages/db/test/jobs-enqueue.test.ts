@@ -13,6 +13,7 @@ import { ensureQueuesFor } from "../src/jobs/queues.js";
 import { trackClones, type CloneDatabase } from "./support/harness.js";
 import { TEST_JOB_QUEUES, testScopes } from "./support/job-registry.js";
 import { openDatabase, twoOrganizations } from "./support/seed.js";
+import { AUDIT } from "./support/audit.js";
 
 // Atomic enqueue through the scopes (jobs-and-email step, sub-step 3; ADR 0005 rule 1, design A, notes N143 and N152),
 // through the PUBLIC API and as the RUNTIME role. `scope.jobs.enqueue` runs on the scope's own transaction, so a job and
@@ -117,7 +118,7 @@ describe("atomic enqueue: a job and the business write commit or roll back toget
     async () => {
       const name = uniqueName("commit");
       const result = await testScopes.withOrganization(database, asAdminOfA, async (scope) => {
-        const project = await scope.projects.create({ name });
+        const project = await scope.projects.create({ name }, AUDIT);
         const queued = await scope.jobs.enqueue("test.tenant-touch", { projectId: project.id });
         return { project, queued };
       });
@@ -145,7 +146,7 @@ describe("atomic enqueue: a job and the business write commit or roll back toget
       let projectId = "";
       await expect(
         testScopes.withOrganization(database, asAdminOfA, async (scope) => {
-          const project = await scope.projects.create({ name });
+          const project = await scope.projects.create({ name }, AUDIT);
           projectId = project.id;
           await scope.jobs.enqueue("test.tenant-touch", { projectId });
           throw new Error("the request failed after the enqueue");
@@ -253,10 +254,10 @@ describe("a failed statement aborts the transaction, and a swallowed error canno
   const swallowThenEnqueue = async (name: string, firstProject: string, secondProject: string) => {
     let laterEnqueue = "";
     const outcome = await testScopes.withOrganization(database, asAdminOfA, async (scope) => {
-      const kept = await scope.projects.create({ name });
+      const kept = await scope.projects.create({ name }, AUDIT);
       await scope.jobs.enqueue("test.tenant-touch", { projectId: firstProject });
       try {
-        await scope.projects.create({ name }); // the same name in the same organization: 23505
+        await scope.projects.create({ name }, AUDIT); // the same name in the same organization: 23505
       } catch {
         /* swallowed on purpose: this is the case under test */
       }
@@ -306,7 +307,7 @@ describe("a failed statement aborts the transaction, and a swallowed error canno
       const name = uniqueName("clean");
       const projectId = randomUUID();
       await testScopes.withOrganization(database, asAdminOfA, async (scope) => {
-        await scope.projects.create({ name });
+        await scope.projects.create({ name }, AUDIT);
         await scope.jobs.enqueue("test.tenant-touch", { projectId });
       });
       expect(await projectNamed(name)).toHaveLength(1);
@@ -409,7 +410,13 @@ describe("tenant and system queues stay on their own scope (ADR 0005 rule 8)", (
         Object.keys(scope).sort(),
       );
       const unscopedKeys = await withUnscoped(database, async (scope) => Object.keys(scope).sort());
-      expect(organizationKeys).toEqual(["jobs", "memberships", "organization", "projects"]);
+      expect(organizationKeys).toEqual([
+        "audit",
+        "jobs",
+        "memberships",
+        "organization",
+        "projects",
+      ]);
       // The system queue is on the unscoped scope beside its global-table repositories (the mapping is in scoped-layer.test.ts).
       expect(unscopedKeys).toEqual([
         "authTokens",

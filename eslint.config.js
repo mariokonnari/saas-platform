@@ -821,6 +821,13 @@ export const DB_EXCEPTIONS = [
       "The credentials repository sets password_changed_at to the database's now() in the upsert with the sql tag.",
   },
   {
+    file: "packages/db/src/repositories/audit.ts",
+    lifts: [RAW_SQL.tag, RAW_CALL.tag],
+    register: 31,
+    reason:
+      "The audit writer inserts the event and its subjects in ONE statement (WITH event AS (INSERT ... RETURNING) ... INSERT ... SELECT FROM event JOIN users) with the sql tag and .execute(): the time never leaves the database, and the audit tables are not described in schema.ts.",
+  },
+  {
     file: "packages/db/src/audit-maintenance.ts",
     lifts: [DB_CONNECTION.tag, RAW_CALL.tag],
     register: 29,

@@ -43,7 +43,11 @@ const FROZEN_SNAPSHOT: readonly string[] = [
   "organization.projects.remove",
 ];
 
-/** What is still unguarded. Remove an entry in the same commit that wraps its function. */
+/**
+ * What is still unguarded. Remove an entry in the same commit that wraps its function. `projects.create`, `rename` and
+ * `remove` left in audit foundation stop 4 (the owner's decision D4): they are audited and wrapped with the neutral
+ * DataError, and `audit.record` was born guarded.
+ */
 const PENDING_UNGUARDED: readonly string[] = [
   "verifyMembership",
   "unscoped.jobs.enqueue",
@@ -51,11 +55,8 @@ const PENDING_UNGUARDED: readonly string[] = [
   "organization.organization.get",
   "organization.memberships.get",
   "organization.memberships.list",
-  "organization.projects.create",
   "organization.projects.get",
   "organization.projects.list",
-  "organization.projects.rename",
-  "organization.projects.remove",
 ];
 
 type Arguments = () => unknown[];
@@ -96,11 +97,15 @@ const ORGANIZATION_CALLS: Readonly<Record<string, Arguments>> = {
   "organization.get": () => [],
   "memberships.get": () => [randomUUID()],
   "memberships.list": () => [],
-  "projects.create": () => [{ name: "A project" }],
+  "projects.create": () => [{ name: "A project" }, { correlationId: null }],
   "projects.get": () => [randomUUID()],
   "projects.list": () => [],
-  "projects.rename": () => [randomUUID(), "Another name"],
-  "projects.remove": () => [randomUUID()],
+  "projects.rename": () => [randomUUID(), "Another name", { correlationId: null }],
+  "projects.remove": () => [randomUUID(), { correlationId: null }],
+  "audit.record": () => [
+    { action: "project.created", targetId: randomUUID(), metadata: {} },
+    { correlationId: randomUUID() },
+  ],
   "jobs.enqueue": () => ["email.send", { userId: randomUUID(), template: "test-email" }],
 };
 
@@ -119,7 +124,10 @@ const call = (scope: Scope, name: string, args: unknown[]) => {
 
 /** True when the error holds only the operation and the SQLSTATE of the failed statement: nothing a log line could leak. */
 function isGuardedFailure(error: unknown): boolean {
-  if (!(error instanceof Error) || error.name !== "AuthDataError") return false;
+  // AuthDataError (the auth repositories) or DataError (the neutral one of the tenant repositories, audit foundation
+  // stop 4): the same shape, an operation and a SQLSTATE and nothing else.
+  if (!(error instanceof Error) || !["AuthDataError", "DataError"].includes(error.name))
+    return false;
   const own = Object.getOwnPropertyNames(error).sort();
   return (
     own.join(",") === "code,message,name,operation,stack" &&
@@ -208,7 +216,7 @@ describe("the pending list is frozen", () => {
     () => {
       for (const entry of PENDING_UNGUARDED) expect(FROZEN_SNAPSHOT).toContain(entry);
       expect(new Set(PENDING_UNGUARDED).size).toBe(PENDING_UNGUARDED.length);
-      expect(PENDING_UNGUARDED.length).toBeLessThanOrEqual(11);
+      expect(PENDING_UNGUARDED.length).toBeLessThanOrEqual(8);
     },
   );
 });
