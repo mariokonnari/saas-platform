@@ -12,6 +12,7 @@ import {
 } from "../src/index.js";
 import { refused } from "./support/failure.js";
 import { trackClones, type CloneDatabase } from "./support/harness.js";
+import { relationLocks, untilSomeoneWaits, waitingLocks } from "./support/locks.js";
 import { addMember, newOrganization, newUser, openDatabase } from "./support/seed.js";
 
 // The read of the audit log, `scope.audit.list` (audit foundation stop 5; ADR 0010 rules 10 and 18, "Reading the log",
@@ -679,24 +680,19 @@ describe("locks: a read never blocks the writer; a maintenance run with work wai
     await ready;
     return { release, done };
   }
-  /** The lock modes on audit relations held or asked for by anyone but the probe. */
-  const auditLocks = async () =>
-    (
-      await own.probe.query<{ mode: string; granted: boolean }>(
-        `SELECT DISTINCT l.mode, l.granted FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
-          WHERE c.relnamespace = 'audit'::regnamespace AND l.pid <> pg_backend_pid() ORDER BY 1, 2`,
-      )
-    ).rows;
-  const someoneWaits = async () => {
-    for (let i = 0; i < 400; i += 1) {
-      const { rows } = await own.probe.query<{ n: number }>(
-        "SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted",
-      );
-      if (rows[0]!.n > 0) return;
-      await new Promise((resolve) => setTimeout(resolve, 25));
+  /**
+   * The distinct lock modes on audit relations held or asked for by this database's other sessions. Through
+   * test/support/locks.ts: pg_locks is server-wide and the clones share oids (note N277).
+   */
+  const auditLocks = async () => {
+    const seen = new Map<string, { mode: string; granted: boolean }>();
+    for (const { mode, granted } of await relationLocks(own.probe, "audit")) {
+      seen.set(`${mode}:${granted}`, { mode, granted });
     }
-    throw new Error("nobody waited on a lock");
+    return [...seen.values()];
   };
+  const someoneWaits = () => untilSomeoneWaits(own.probe);
+  const waitingHere = () => waitingLocks(own.probe);
   const settled = async (promise: Promise<unknown>, ms: number) =>
     Promise.race([
       promise.then(() => true),
@@ -708,6 +704,83 @@ describe("locks: a read never blocks the writer; a maintenance run with work wai
         "SELECT count(*)::int AS n FROM pg_inherits WHERE inhparent = 'audit.audit_logs'::regclass",
       )
     ).rows[0]!.n;
+
+  it(
+    "the lock helpers read THIS database only: another clone of the same template, with an open INSERT and a waiting lock on its own audit_logs (same oid), is not seen here; CONTROL: a server-wide read of pg_locks sees both (the CI failure after stop 5, note N277)",
+    SLOW,
+    async () => {
+      const other = await clones.create();
+      const holder = await other.connect("migration");
+      const waiter = await other.connect("migration");
+      const org = await freshOrganization(own);
+      let waiting: Promise<unknown> | undefined;
+      const read = await openRead(org.actor);
+      try {
+        // The two clones' audit_logs share one oid: the catalog is a copy of the template's.
+        const oid = async (client: pg.Client) =>
+          (
+            await client.query<{ rel: number; db: number }>(
+              `SELECT 'audit.audit_logs'::regclass::oid::int AS rel,
+                      (SELECT oid::int FROM pg_database WHERE datname = current_database()) AS db`,
+            )
+          ).rows[0]!;
+        const [mine, theirs] = [await oid(own.probe), await oid(holder)];
+        expect(theirs.rel).toBe(mine.rel);
+        expect(theirs.db).not.toBe(mine.db);
+        // In the other clone: an open INSERT (ROW EXCLUSIVE on its audit_logs) and a LOCK TABLE that waits behind it.
+        const otherOrg = await newOrganization(holder);
+        await holder.query("BEGIN");
+        await holder.query(
+          `INSERT INTO audit.audit_logs (organization_id, action, actor_type, actor_label, target_type, metadata)
+           VALUES ($1, 'plan.changed', 'system', 'stripe-webhook', 'organization', '{}')`,
+          [otherOrg.id],
+        );
+        await waiter.query("BEGIN");
+        waiting = waiter
+          .query("LOCK TABLE audit.audit_logs IN ACCESS EXCLUSIVE MODE")
+          .catch(() => undefined);
+        for (let i = 0; i < 400; i += 1) {
+          const { rows } = await holder.query<{ n: number }>(
+            `SELECT count(*)::int AS n FROM pg_locks
+              WHERE NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
+          );
+          if (rows[0]!.n > 0) break;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        // CONTROL, the shape of the CI failure: read server-wide, the other clone's locks look like locks on this table.
+        const serverWide = (
+          await own.probe.query<{ mode: string; granted: boolean }>(
+            `SELECT DISTINCT l.mode, l.granted FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+              WHERE c.relnamespace = 'audit'::regnamespace AND l.pid <> pg_backend_pid() ORDER BY 1, 2`,
+          )
+        ).rows;
+        expect(serverWide).toEqual(
+          expect.arrayContaining([
+            { mode: "RowExclusiveLock", granted: true },
+            { mode: "AccessExclusiveLock", granted: false },
+          ]),
+        );
+        expect(
+          (
+            await own.probe.query<{ n: number }>(
+              "SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted",
+            )
+          ).rows[0]!.n,
+        ).toBeGreaterThan(0);
+        // The helpers: only this database's open read, and nobody waiting here.
+        expect(await auditLocks()).toEqual([{ mode: "AccessShareLock", granted: true }]);
+        expect(await waitingHere()).toBe(0);
+      } finally {
+        read.release();
+        await read.done;
+        await holder.query("ROLLBACK").catch(() => undefined);
+        await waiting;
+        await waiter.query("ROLLBACK").catch(() => undefined);
+        await waiter.end();
+        await holder.end();
+      }
+    },
+  );
 
   it(
     "an open read holds ACCESS SHARE and nothing else, and a write finishes while it is open; CONTROL: a SHARE lock held the same way makes the write wait",

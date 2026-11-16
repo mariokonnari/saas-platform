@@ -14,6 +14,7 @@ import {
 import { projectsRepository } from "../src/repositories/projects.js";
 import { refused } from "./support/failure.js";
 import { trackClones, type CloneDatabase } from "./support/harness.js";
+import { relationLocks, untilSomeoneWaits } from "./support/locks.js";
 import { packageRoot } from "./support/kit.js";
 import { addMember, newOrganization, newUser, openDatabase } from "./support/seed.js";
 
@@ -415,18 +416,10 @@ describe("no input can choose the organization, the actor, the role or the time"
 });
 
 describe("the writer and the maintenance command never deadlock, in either order (the lock order of ADR 0010's amendment of stop 3)", () => {
-  const waitingOnALock = async () => {
-    for (let i = 0; i < 400; i += 1) {
-      const { rows } = await probe.query<{ n: number }>(
-        // pg_locks, not pg_stat_activity: a non-superuser cannot see another role's wait columns there (the writer is
-        // the runtime role, the probe the migration role), while an ungranted lock is visible to everyone.
-        "SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted",
-      );
-      if (rows[0]!.n > 0) return;
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-    throw new Error("nobody waited on a lock");
-  };
+  // pg_locks, not pg_stat_activity's wait columns: a non-superuser cannot see another role's wait columns (the writer is
+  // the runtime role, the probe the migration role), while an ungranted lock is visible to everyone. Only THIS
+  // database's sessions are counted: pg_locks is server-wide and the clones share oids (note N277).
+  const waitingOnALock = () => untilSomeoneWaits(probe);
 
   it(
     "maintenance first: it holds audit_logs, the writer waits holding nothing on audit_subjects, maintenance then takes audit_subjects, and both finish",
@@ -467,10 +460,10 @@ describe("the writer and the maintenance command never deadlock, in either order
       });
       // Wait until the event is written (the transaction is open), then start a run that has months to create.
       for (let i = 0; i < 400; i += 1) {
-        const { rows } = await probe.query<{ n: number }>(
-          "SELECT count(*)::int AS n FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE c.relname = 'audit_subjects' AND l.mode = 'RowExclusiveLock'",
-        );
-        if (rows[0]!.n > 0) break;
+        const locks = await relationLocks(probe, "audit");
+        if (locks.some((l) => l.relation === "audit_subjects" && l.mode === "RowExclusiveLock")) {
+          break;
+        }
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
       const at = Number(firstMonth.slice(0, 4)) * 12 + Number(firstMonth.slice(5)) - 1 + 9;
