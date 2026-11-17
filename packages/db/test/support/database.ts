@@ -343,10 +343,18 @@ export function createdAt(name: string): number | undefined {
  * Drops throwaway databases that a killed or hung run left behind: older than `maxAgeMs`, and with no open
  * session. A database whose age cannot be read, or that anyone is connected to, is never touched.
  * Returns the names it dropped.
+ *
+ * The drop has NO `FORCE` (note N266): the listing is already stale when the drop runs, because every test process
+ * sweeps once and several do so at once, so a database listed with no session can have gained one since. With FORCE
+ * the drop ended that session (an uncaught 57P01 in another file); without it PostgreSQL refuses the drop (55006,
+ * object in use) and the sweep skips that database. A database a killed run left with a leaked session is then not
+ * swept until that session ends; the harness's leak check names such sessions.
+ * `beforeDrop` is a seam for the test of that window: it runs after the listing, just before each drop.
  */
 export async function dropStaleThrowawayDatabases(
   maxAgeMs = 60 * 60 * 1000,
   now = Date.now(),
+  { beforeDrop }: { beforeDrop?: (name: string) => Promise<void> } = {},
 ): Promise<string[]> {
   const admin = new pg.Client({ connectionString: adminUrl() });
   await admin.connect();
@@ -360,7 +368,14 @@ export async function dropStaleThrowawayDatabases(
       const created = createdAt(datname);
       if (created === undefined || sessions > 0 || now - created < maxAgeMs) continue;
       assertSpikeDatabaseName(datname);
-      await admin.query(`DROP DATABASE IF EXISTS ${datname} WITH (FORCE)`);
+      await beforeDrop?.(datname);
+      try {
+        await admin.query(`DROP DATABASE IF EXISTS ${datname}`);
+      } catch (error) {
+        // Somebody connected after the listing: theirs now, not stale. Any other error is a real one.
+        if ((error as { code?: unknown }).code === "55006") continue;
+        throw error;
+      }
       dropped.push(datname);
     }
   } finally {

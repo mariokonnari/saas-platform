@@ -1,0 +1,20 @@
+sequenceDiagram
+    %% Test-reliability branch (note N288, observation N266): the throwaway sweep drops WITHOUT FORCE.
+    %% Source of the diagram embedded in docs/project-brief.md (test-reliability decision notes). Keep the two in sync.
+    autonumber
+    participant A as Test file A (throwaway-sweep)
+    participant B as Test process B (its first database)
+    participant PG as PostgreSQL
+    A->>PG: CREATE DATABASE spike_(older than B's sweep age)_x
+    B->>PG: list spike_* databases with their session counts
+    PG-->>B: spike_..._x, 0 sessions, stale by its name
+    A->>PG: connect to spike_..._x (a session now exists)
+    B->>PG: DROP DATABASE spike_..._x (no FORCE)
+    alt the database has a session
+        PG-->>B: 55006 object in use
+        Note over B: skipped, not dropped, not an error
+        Note over A: the session lives on
+    else nobody connected
+        PG-->>B: dropped
+    end
+    Note over A,PG: Before the fix the drop had FORCE: PG ended A's session (57P01, uncaught in A).<br/>If B's drop landed before A's connect, the connect failed (3D000): closed by the ages, A's names are 50 minutes old and swept at 45, so B (one hour) never lists them (N293).

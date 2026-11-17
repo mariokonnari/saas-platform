@@ -1,0 +1,21 @@
+sequenceDiagram
+    %% Test-reliability branch (note N286, observation N264): why the 1.4 s scenario of jobs-worker-cron.test.ts depends on ONE pass.
+    %% Virtual time, B = the first minute boundary after the start S = B - 1.4 s. pg-boss 12.38.0: a pass every 30 s, anchored
+    %% to its claim, files each occurrence inside its 60 s due window, and the send-it worker turns a forward into a job within 5 s.
+    %% Source of the diagram embedded in docs/project-brief.md (test-reliability decision notes). Keep the two in sync.
+    autonumber
+    participant T as Test (TestClock)
+    participant W as Worker 1 (scheduler)
+    participant PG as pgboss schema
+    T->>W: start at S = B - 1.4 s
+    W->>PG: pass 1 at S claims cron_on, files the occurrence B - 60 (window S - 60 to S)
+    Note over W,PG: the ONLY pass whose window holds B - 60, and only for 1.4 virtual seconds
+    W->>PG: pass 2 at B + 28.6 files B
+    W->>PG: pass 3 at B + 58.6 sees B again (one per slot, no second job)
+    W->>PG: passes at B + 88.6 and B + 148.6 file B + 60 and B + 120
+    Note over W,PG: B + 180 is crossed but not yet filed when the run ends at B + 185.1
+    T->>PG: read: 4 jobs for 4 boundaries (B, B + 60, B + 120, B + 180)
+    alt pass 1 fails or loses its claim (reproduced: a refused claim)
+        W->>PG: the retry, about 20 s later, files B, not B - 60
+        T->>PG: read: 3 jobs for 4 boundaries, "expected 3 to be greater than or equal to 4" (N264)
+    end

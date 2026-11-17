@@ -14,9 +14,10 @@ import {
 // The sweep of stale throwaway databases (`dropStaleThrowawayDatabases` in test/support/database.ts). It runs once
 // per test process, from the first `trackThrowawayDatabases().create()`, and it DROPs databases, so its safety is
 // tested here (the test that held this was deleted with the spike, note N132). Like the sweep test of the harness
-// (note N119) it asserts the FINAL STATE only: test files run in several processes at once and each of them sweeps
-// when it creates its first database, so another process may drop the stale one before this test's own call. What
-// is asserted is which databases exist at the end, never who dropped them.
+// (note N119) it asserts the final state: test files run in several processes at once and each of them sweeps when it
+// creates its first database (with the one-hour default). So this file's databases are named 50 minutes old and swept
+// here at 45 (note N288): the other processes leave them alone for ten more minutes, nobody else can drop one between
+// this test's CREATE and its connect (which used to fail the connect, 3D000), and this call is the one that drops.
 //
 // Names: a stale or fresh throwaway name carries its creation time in base 36 (`spike_<time>_<8 hex>`). The decoy
 // stands for a developer's own database. It is NOT named `saas_dev`: this server holds the developer's real one,
@@ -24,6 +25,10 @@ import {
 // in the same state at the end.
 
 const HOUR = 3_600_000;
+const MINUTE = 60_000;
+/** How old this file's stale names say they are, and the age this file sweeps at: under the default hour, over 45 minutes. */
+const STALE_AGE = 50 * MINUTE;
+const SWEPT_AT = 45 * MINUTE;
 const SLOW = { timeout: 120_000 }; // five databases are created and dropped while other files load the server
 const suffix = () => randomBytes(4).toString("hex");
 
@@ -66,7 +71,7 @@ describe("the sweep of stale throwaway databases", () => {
     SLOW,
     async () => {
       const now = Date.now();
-      const old = (now - 2 * HOUR).toString(36);
+      const old = (now - STALE_AGE).toString(36);
       const stale = `spike_${old}_${suffix()}`;
       const staleInUse = `spike_${old}_${suffix()}`;
       const fresh = `spike_${now.toString(36)}_${suffix()}`;
@@ -81,13 +86,20 @@ describe("the sweep of stale throwaway databases", () => {
       try {
         // The control for the names: the stale one is old enough to be swept, and the others are not swept for
         // other reasons (a session, its age, a name the sweep cannot read, a name that is not a throwaway's).
-        expect(createdAt(stale)).toBe(now - 2 * HOUR);
+        expect(createdAt(stale)).toBe(now - STALE_AGE);
         expect(createdAt(fresh)).toBe(now);
         expect(createdAt(unreadable)).toBeUndefined();
         expect(createdAt(decoy)).toBeUndefined();
 
-        await dropStaleThrowawayDatabases(HOUR, now);
+        // CONTROL for the ages: the sweep every other process runs (one hour) does not reach this file's stale name,
+        // so nothing but the call below can drop it.
+        expect(await dropStaleThrowawayDatabases(HOUR, now)).not.toContain(stale);
+        expect(await databaseExists(stale)).toBe(true);
 
+        const dropped = await dropStaleThrowawayDatabases(SWEPT_AT, now);
+
+        expect(dropped).toContain(stale); // this call dropped it: no other process could
+        expect(dropped).not.toContain(staleInUse);
         expect(await databaseExists(stale)).toBe(false);
         expect(await databaseExists(staleInUse)).toBe(true); // somebody is connected: not touched
         expect(await databaseExists(fresh)).toBe(true); // not old enough: not touched
@@ -97,6 +109,48 @@ describe("the sweep of stale throwaway databases", () => {
       } finally {
         await inUse.end();
         for (const name of everything) await dropAnyway(name);
+      }
+    },
+  );
+
+  it(
+    "a database that gains a session between the listing and the drop is skipped, and that session is not ended (note N266); CONTROL: one with no session, listed in the same call, is dropped",
+    SLOW,
+    async () => {
+      // Named 50 minutes old and swept here at 45: the other processes' sweeps (one hour) leave both alone, so nothing but
+      // this call decides their fate, and this call reaches only throwaway databases older than 45 minutes.
+      const now = Date.now();
+      const old = (now - STALE_AGE).toString(36);
+      const gainsASession = `spike_${old}_${suffix()}`;
+      const lone = `spike_${old}_${suffix()}`;
+      const late = new pg.Client({ connectionString: urlForDatabase(gainsASession) });
+      const lateErrors: string[] = [];
+      late.on("error", (error) =>
+        lateErrors.push(`${(error as { code?: string }).code} ${error.message}`),
+      );
+      let injected = false;
+      try {
+        for (const name of [gainsASession, lone]) await create(name);
+        const dropped = await dropStaleThrowawayDatabases(SWEPT_AT, now, {
+          // After the listing (which saw no session on it), before its drop: the window of N266.
+          beforeDrop: async (name) => {
+            if (name !== gainsASession) return;
+            await late.connect();
+            injected = true;
+          },
+        });
+        expect(injected).toBe(true); // the case was reached: the session came after the listing
+        expect(dropped).not.toContain(gainsASession);
+        expect(await databaseExists(gainsASession)).toBe(true);
+        // The session is alive and was never ended (with FORCE it got 57P01 and "Connection terminated unexpectedly").
+        expect((await late.query<{ ok: number }>("SELECT 1 AS ok")).rows[0]!.ok).toBe(1);
+        expect(lateErrors).toEqual([]);
+        // CONTROL: the same call, the same age, no session: dropped (the skip above is the session's doing).
+        expect(dropped).toContain(lone);
+        expect(await databaseExists(lone)).toBe(false);
+      } finally {
+        await late.end().catch(() => undefined);
+        for (const name of [gainsASession, lone]) await dropAnyway(name);
       }
     },
   );
