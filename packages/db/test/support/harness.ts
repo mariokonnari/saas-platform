@@ -238,10 +238,16 @@ export async function databaseExists(name: string): Promise<boolean> {
  * Drops harness databases that a killed or hung run left behind: older than `maxAgeMs` and with no open
  * session. A database that is younger, that anyone is connected to, or whose name is not a harness name is
  * never touched. Returns the names it dropped.
+ *
+ * The drop has NO `FORCE` (the test-reliability branch, note N292; the throwaway sweep's fix, N288): the listing is
+ * already stale when the drop runs (another run's global setup, or the browser suite's, may sweep at the same time),
+ * so a database listed with no session can have gained one since. PostgreSQL then refuses the drop (55006, object in
+ * use) and the sweep skips it, instead of ending that session. `beforeDrop` is a seam for the test of that window.
  */
 export async function sweepStaleDatabases(
   maxAgeMs = 60 * 60 * 1000,
   now = Date.now(),
+  { beforeDrop }: { beforeDrop?: (name: string) => Promise<void> } = {},
 ): Promise<string[]> {
   return withAdmin(async (admin) => {
     const listed = await admin.query<{ datname: string; sessions: number }>(
@@ -253,7 +259,14 @@ export async function sweepStaleDatabases(
       const started = startedAt(datname);
       if (started === undefined || sessions > 0 || now - started < maxAgeMs) continue;
       assertHarnessDatabase(datname);
-      await admin.query(`DROP DATABASE IF EXISTS ${admin.escapeIdentifier(datname)} WITH (FORCE)`);
+      await beforeDrop?.(datname);
+      try {
+        await admin.query(`DROP DATABASE IF EXISTS ${admin.escapeIdentifier(datname)}`);
+      } catch (error) {
+        // Somebody connected after the listing: theirs now, not stale. Any other error is a real one.
+        if ((error as { code?: unknown }).code === "55006") continue;
+        throw error;
+      }
       dropped.push(datname);
     }
     return dropped;

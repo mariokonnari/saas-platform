@@ -323,6 +323,52 @@ describe("cleanup of the clones and of the leftovers (ADR 0008 rule 9)", SLOW, (
     }
   });
 
+  it(
+    "the sweep skips a database that gains a session between the listing and the drop, and that session is not ended (note N292); CONTROL: one with no session, listed in the same call, is dropped",
+    SLOW,
+    async () => {
+      // Named 50 minutes old and swept here at 45: every other sweep (a run's global setup, the browser suite's) uses
+      // one hour and leaves both alone, so only this call decides their fate.
+      const now = Date.now();
+      const named = () => `saas_test_${(now - 50 * 60_000).toString(36)}_${hex(3)}_${hex(4)}`;
+      const gainsASession = named();
+      const lone = named();
+      for (const name of [gainsASession, lone]) assertHarnessDatabase(name);
+      const late = new pg.Client({ connectionString: urlForDatabase(gainsASession) });
+      const lateErrors: string[] = [];
+      late.on("error", (error) =>
+        lateErrors.push(`${(error as { code?: string }).code} ${error.message}`),
+      );
+      let injected = false;
+      try {
+        await withAdmin(async (admin) => {
+          for (const name of [gainsASession, lone])
+            await admin.query(`CREATE DATABASE ${admin.escapeIdentifier(name)}`);
+        });
+        const dropped = await sweepStaleDatabases(45 * 60_000, now, {
+          // After the listing (which saw no session on it), before its drop: the window.
+          beforeDrop: async (name) => {
+            if (name !== gainsASession) return;
+            await late.connect();
+            injected = true;
+          },
+        });
+        expect(injected).toBe(true); // the case was reached: the session came after the listing
+        expect(dropped).not.toContain(gainsASession);
+        expect(await databaseExists(gainsASession)).toBe(true);
+        // Alive and never ended (with FORCE it got 57P01 and "Connection terminated unexpectedly").
+        expect((await late.query<{ ok: number }>("SELECT 1 AS ok")).rows[0]!.ok).toBe(1);
+        expect(lateErrors).toEqual([]);
+        // CONTROL: the same call, the same age, no session: dropped (the skip above is the session's doing).
+        expect(dropped).toContain(lone);
+        expect(await databaseExists(lone)).toBe(false);
+      } finally {
+        await late.end().catch(() => undefined);
+        for (const name of [gainsASession, lone]) await dropDatabase(name);
+      }
+    },
+  );
+
   it("only harness databases can be dropped: saas_dev, a spike database and a malformed name are refused", () => {
     for (const refused of [
       "saas_dev",

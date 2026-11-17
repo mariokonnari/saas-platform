@@ -142,12 +142,16 @@ describe("a route's declaration", () => {
 });
 
 describe("when the limiter's own database call fails", () => {
-  const build = (logStream?: { write(line: string): void }) => {
+  // The test app's database is a stand-in, so the limiter's call throws ("this is not a Database made by createDatabase"):
+  // that is the limiter-down case. Every app here logs into a capture, never to the run's output, and the tests assert
+  // what it logged (the test-reliability branch: a passing run prints no unexplained error).
+  const build = () => {
     let runs = 0;
+    const capture = createLogCapture();
     const app = track(
       buildTestApp({
         logLevel: "info",
-        ...(logStream === undefined ? {} : { logStream }),
+        logStream: capture.stream,
         plugins: [
           async (scope) => {
             scope.post(
@@ -163,28 +167,43 @@ describe("when the limiter's own database call fails", () => {
         ],
       }),
     );
-    return { app, runs: () => runs };
+    return { app, runs: () => runs, capture };
   };
+  const errorsOf = (capture: ReturnType<typeof createLogCapture>) =>
+    capture
+      .lines()
+      .filter((line) => (line["level"] as number) >= 50)
+      .map((line) => ({
+        msg: line["msg"],
+        err: (line["err"] as { message?: unknown } | undefined)?.message,
+      }));
 
   it("fails closed: 503 with Retry-After, the handler does not run", async () => {
-    const { app, runs } = build();
+    const { app, runs, capture } = build();
     const response = await app.inject({ method: "POST", url: "/limited", headers: SAME_ORIGIN });
     expect(response.statusCode).toBe(503);
     expect(response.headers["retry-after"]).toBe("30");
     expect(response.json()).toMatchObject({ error: { code: "temporarily_unavailable" } });
     expect(runs()).toBe(0);
+    // The one error it logs is the limiter's, caused by the stand-in database: expected, and kept out of the run's output.
+    expect(errorsOf(capture)).toEqual([
+      {
+        msg: "the rate limiter failed, refusing the request",
+        err: "this is not a Database made by createDatabase",
+      },
+    ]);
   });
 
   it("control: a route with no buckets never reaches the limiter, so it answers with the same broken database", async () => {
-    const { app } = build();
+    const { app, capture } = build();
     expect(
       (await app.inject({ method: "POST", url: "/free", headers: SAME_ORIGIN })).statusCode,
     ).toBe(200);
+    expect(errorsOf(capture)).toEqual([]); // nothing failed, so nothing was logged as an error
   });
 
   it("logs the failure with a fixed message", async () => {
-    const capture = createLogCapture();
-    const { app } = build(capture.stream);
+    const { app, capture } = build();
     await app.inject({ method: "POST", url: "/limited", headers: SAME_ORIGIN });
     expect(capture.raw()).toContain("the rate limiter failed, refusing the request");
   });

@@ -371,13 +371,15 @@ function listFiles(repoRoot: string, dir: string): string[] {
   });
 }
 
+/** Every file below `apps`, `packages` and `tools`, repository-relative with forward slashes (also read by the scan of server-wide views, note N277). */
+export const listSourceFiles = (repoRoot: string): string[] =>
+  ["apps", "packages", "tools"].flatMap((dir) => listFiles(repoRoot, dir));
+
 export function scanSecretLiterals(repoRoot: string): {
   literals: SecretLiteral[];
   filesRead: number;
 } {
-  const files = ["apps", "packages", "tools"]
-    .flatMap((dir) => listFiles(repoRoot, dir))
-    .filter(isTestFile);
+  const files = listSourceFiles(repoRoot).filter(isTestFile);
   return {
     literals: files.flatMap((file) =>
       secretLiterals(file, readFileSync(path.join(repoRoot, file), "utf8")),

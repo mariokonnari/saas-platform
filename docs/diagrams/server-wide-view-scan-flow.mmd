@@ -1,0 +1,13 @@
+flowchart TD
+    %% Test-reliability branch (note N289, the landing row of N277): the scan of test reads of server-wide views.
+    %% Source of the diagram embedded in docs/project-brief.md (test-reliability decision notes). Keep the two in sync.
+    file["A test or support file below apps, packages or tools<br/>(not lint or guard fixtures, not node_modules or build output)"] --> text["Each string literal and template literal<br/>(a ${NAME} is read through a const NAME of the same file)"]
+    text --> read{"pg_locks or pg_stat_activity<br/>after FROM, JOIN or a comma?"}
+    read -->|"no"| skip["Not a read (a title, a message, prose)"]
+    read -->|"yes"| filter{"Compares something with<br/>current_database()?"}
+    filter -->|"yes"| pass["Passes"]
+    filter -->|"no"| listed{"An allowlist entry of this file<br/>whose fragment is in the text?"}
+    listed -->|"no"| fail["FAILS: unlisted, with file and line"]
+    listed -->|"yes"| count{"The entry's count equals<br/>the reads it matches?"}
+    count -->|"yes"| allowed["Passes: a deliberate server-wide read, with its reason"]
+    count -->|"no"| failCount["FAILS: wrong count (a new read, or an entry whose read is gone)"]
