@@ -214,3 +214,75 @@ erDiagram
 - **What changed:** the authorization sequence diagram shows "403 Forbidden (fail closed)" for "No membership row", and the "Scoping stays separate" test accepts "404 or 403". ADR 0011 decides that a user with no membership (a non-member, or an unknown organization) gets the same **404**, and a member who lacks the permission gets **403**. So the "Scoping stays separate" test now expects 404 for another organization's resources. Deny by default and the rest of the model are unchanged.
 - **Caused by:** ADR 0011 (active organization selection).
 - **The original text and the diagram above are unchanged.**
+
+### 2026-11-17: the permission matrix, `authorize` and the role-assignment rules (authorization foundation, stop 1)
+
+- **What changed:** the step this ADR left open ("Permission-matrix step") is built. The matrix the owner approved (decision D3, brief note N297) is data in `packages/shared/src/authorization.ts`, together with `authorize`, the one authorization function of rule 1, and the role-assignment rules of rule 4. The lint ban of "Required tests" (no role compared by name outside the authorization module) is `authz:role-name`. The handlers, the route registry and the organization group that call `authorize` come in the next stops of the same step (ADR 0011 amendment of stop 2).
+- **The matrix** (✓ allowed, — denied; `own`: the resource's `created_by_user_id` is the caller; holding `:any` satisfies `:own`):
+
+  | Permission | owner | admin | member | viewer |
+  |---|---|---|---|---|
+  | `project:read` (lists use it, rule 9) | ✓ | ✓ | ✓ | ✓ |
+  | `project:create` | ✓ | ✓ | ✓ | — |
+  | `project:update:any` | ✓ | ✓ | — | — |
+  | `project:update:own` | ✓ (through any) | ✓ (through any) | ✓ | — |
+  | `project:delete` (`any` only: rule 3 allows one `own` rule) | ✓ | ✓ | — | — |
+  | `member:read` | ✓ | ✓ | ✓ | ✓ |
+  | `member:update_role` | ✓ | ✓ † | — | — |
+  | `member:remove` | ✓ | ✓ † | — | — |
+  | `member:leave` (oneself; the last-owner rule applies) | ✓ | ✓ | ✓ | ✓ |
+  | `invitation:read` | ✓ | ✓ | — | — |
+  | `invitation:create` | ✓ | ✓ † | — | — |
+  | `invitation:revoke` | ✓ | ✓ † | — | — |
+  | `settings:read` | ✓ | ✓ | — | — |
+  | `settings:update` (the organization's name) | ✓ | ✓ | — | — |
+  | `organization:delete` | ✓ | — | — | — |
+  | `billing:manage` (owner only, confirmed default) | ✓ | — | — | — |
+  | `audit:read` (ADR 0010: admins and owners only) | ✓ | ✓ | — | — |
+
+  † The role-assignment rules: an admin acts only on members and viewers and grants only `member` or `viewer`; only an owner grants, revokes or changes `owner` and acts on admins; nobody grants a role above their own.
+- **How `authorize` decides** (the diagram below): an unknown permission or an unknown role is denied (own-property checks, so `__proto__` or `constructor` is unknown, not inherited). An unscoped or `:any` permission is allowed when the role lists it, and a resource passed with it changes nothing. **An `:own` check without the resource is denied for every role, the owner included:** rule 3 says so without exception, and it makes a handler load the resource before it asks. With the resource, the `:any` twin allows it; otherwise the role must list `:own` and the creator must equal the actor's user id (both non-empty strings, compared exactly). The matrix is frozen to its last array, so nothing can add a permission at run time. `authorize` is built by `createAuthorizer(matrix)`: a test builds one over an empty matrix (rule 2's "empty permission set"), and a move to option B changes only where that matrix comes from.
+- **How the role-assignment rules decide:** `mayInvite`, `mayRevokeInvitation`, `mayChangeRole` (act on the current role, grant the new one) and `mayRemoveMember` first ask the matrix for the action's permission, then check a frozen reach table (`ROLE_ASSIGNMENT`), and then, independently of that table, that neither the target role nor the new role is above the actor's own. The rank check is proven on its own by a test that feeds an over-granting table. Three readings of the approved text, written down so they can be corrected: **(1)** an admin revokes only invitations for `member` or `viewer` ("acts only on members and viewers"); **(2)** an admin cannot change their own role through `member:update_role` (they act only on members and viewers), and leaves with `member:leave`; **(3)** an owner may act on another owner. Acting on oneself and the last owner (ADR 0002) need the organization's data and are enforced in the orgs-and-invites step.
+- **The lint ban** (`authz:role-name`, `eslint-rules/role-name.js`, its own block in `eslint.config.js` so no profile block replaces it, like note N121): in every code file except `packages/shared/src/authorization.ts` (an exact path) and the test files, it flags a role name (one of the four, as a string or a template without expressions) or a role value (an identifier or property named `role` or ending in `Role`) on either side of `==`, `===`, `!=` or `!==`, in a `case` or a `switch` discriminant, in `Object.is`, and as an argument of `includes`, `indexOf`, `lastIndexOf` or `has` or an element of the array they are called on. A role value compared with `null` or `undefined` is not flagged. **Known gaps:** a role value under another name, a lookup keyed by role, a regex or `startsWith`; their second guard is that permissions only come from `authorize`, whose test pins every cell. A role name compared with something that is not a role (`kind === "member"`) is flagged and must be reworded (there is no inline exception, note N26).
+- **Tests:** `packages/shared/src/authorization.test.ts`, 341 tests: the matrix by hand, compared cell by cell with `authorize` for every role by every permission with no resource, the actor's own and someone else's (204 cells), and printed as a table; the matrix and the reach table pinned; deny by default (unknown roles and permissions, an empty and a partial matrix); own vs any; every invitation, revocation, removal and the 64 role changes; escalation. `tools/test/role-name-rule.test.ts` (28) and the fixtures of `tools/test/lint-boundaries.test.ts` for the lint ban. Both new files are protected suites.
+- **Caused by:** the authorization foundation's plan and decision D3 (brief notes N296 to N298).
+- **The original text and the diagrams above are unchanged.**
+
+Decision flow of `authorize` and of the role-assignment rules (source: [docs/diagrams/0004-authorize-decision.mmd](../diagrams/0004-authorize-decision.mmd)):
+
+```mermaid
+flowchart TD
+    subgraph AUTH["authorize(actor, permission, resource?)"]
+        A0(["A permission check"]) --> A1{"Permission one of the 17 known?"}
+        A1 -->|no| DENY1["Deny"]
+        A1 -->|yes| A2{"Role one of the four,<br/>and listed in the matrix?"}
+        A2 -->|no| DENY1
+        A2 -->|yes| A3{"Scoped :own?"}
+        A3 -->|"no (unscoped or :any)"| A4{"Role lists it?"}
+        A4 -->|yes| ALLOW1["Allow<br/>(a resource passed is ignored)"]
+        A4 -->|no| DENY1
+        A3 -->|yes| A5{"Resource given?"}
+        A5 -->|"no, for every role"| DENY1
+        A5 -->|yes| A6{"Role lists the :any twin?"}
+        A6 -->|yes| ALLOW1
+        A6 -->|no| A7{"Role lists :own, and<br/>created_by_user_id is the actor?"}
+        A7 -->|yes| ALLOW1
+        A7 -->|no| DENY1
+    end
+
+    subgraph ASSIGN["mayInvite / mayRevokeInvitation / mayChangeRole / mayRemoveMember"]
+        B0(["An action on someone's role"]) --> B1{"Actor's role holds the action's permission<br/>(invitation:create, invitation:revoke,<br/>member:update_role, member:remove)?"}
+        B1 -->|no| DENY2["Deny"]
+        B1 -->|yes| B2{"Target role and new role<br/>not above the actor's own?"}
+        B2 -->|no| DENY2
+        B2 -->|yes| B3{"Reach table: acts on the target role,<br/>grants the new role?<br/>owner: every role; admin: member, viewer;<br/>member and viewer: none"}
+        B3 -->|no| DENY2
+        B3 -->|yes| ALLOW2["Allow<br/>(the last-owner rule needs data:<br/>orgs-and-invites step)"]
+    end
+
+    MATRIX[("PERMISSION_MATRIX<br/>frozen data, 4 roles x 17 permissions")] -.-> A2
+    MATRIX -.-> B1
+    LINT["Lint authz:role-name:<br/>no role compared by name<br/>outside authorization.ts"] -.-> AUTH
+```
+
+**Περίληψη:** η μήτρα δικαιωμάτων που ενέκρινε ο owner υλοποιήθηκε ως δεδομένα, μαζί με τη μία συνάρτηση `authorize` και τους κανόνες ανάθεσης ρόλων. Ό,τι δεν είναι γνωστό απορρίπτεται· ένας έλεγχος `own` χωρίς το resource απορρίπτεται για κάθε ρόλο· κανείς δεν δίνει ρόλο πάνω από τον δικό του, ακόμη κι αν ο πίνακας το επέτρεπε. Ένας κανόνας lint απαγορεύει τη σύγκριση ονομάτων ρόλων έξω από το authorization module.

@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import tseslint from "typescript-eslint";
 import relativeWorkspace from "./eslint-rules/relative-workspace.js";
+import roleName from "./eslint-rules/role-name.js";
 
 // ---------------------------------------------------------------------------------------------
 // Boundary rules (ADR 0001 rule 7, ADR 0007 rule 1 and its apps/ops amendment) and the
@@ -357,6 +358,8 @@ function boundaryRules(boundaries, { tests, extra = [] }) {
 
 const CODE_FILES = ["**/*.{js,mjs,cjs,ts,tsx}"];
 const TEST_FILES = ["**/*.test.{ts,tsx}", "**/test/**/*.{ts,tsx}"];
+/** The one file where a role may be compared by name (ADR 0004 rule 1). */
+export const AUTHORIZATION_MODULE = "packages/shared/src/authorization.ts";
 
 // What packages/db/src may not do (note N71). The tests under packages/db are outside this list on
 // purpose: they are not reachable through the package's `exports`.
@@ -884,6 +887,16 @@ export default defineConfig([
     files: CODE_FILES,
     plugins: { workspace: relativeWorkspace },
     rules: { "workspace/no-cross-workspace-relative-import": "error" },
+  },
+  // Every code file but the authorization module and the tests: no role compared by name (ADR 0004 rule 1,
+  // `authz:role-name`, eslint-rules/role-name.js). Its own rule key, like the block above, so no profile replaces it.
+  // The exempt module is named by its exact path, not a glob; tools/test/role-name-rule.test.ts checks this block.
+  {
+    name: "authz/role-name",
+    files: CODE_FILES,
+    ignores: [AUTHORIZATION_MODULE, ...TEST_FILES],
+    plugins: { authz: roleName },
+    rules: { "authz/no-role-check": "error" },
   },
   ...designBlocks,
   // Last, so that they replace the packages-db-src block for their one file (see boundaryRules).

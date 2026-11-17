@@ -202,6 +202,18 @@
       "workspace": "tools",
       "files": ["test/audit-maintenance-callers.test.ts", "test/audit-erasure-callers.test.ts"],
       "minTests": 6
+    },
+    {
+      "name": "the permission matrix, authorize and the role-assignment rules: every role by every permission with no, own and someone else's resource, deny by default, own vs any, no escalation (ADR 0004; authorization foundation stop 1)",
+      "workspace": "packages/shared",
+      "files": ["src/authorization.test.ts"],
+      "minTests": 341
+    },
+    {
+      "name": "the role-name lint ban is aimed at the real roles and the real authorization module (ADR 0004 rule 1; authorization foundation stop 1)",
+      "workspace": "tools",
+      "files": ["test/role-name-rule.test.ts"],
+      "minTests": 28
     }
   ]
 }

@@ -41,6 +41,18 @@ export {
 } from "./auth-tokens.js";
 export { ROLES, roleSchema, type Role } from "./roles.js";
 export {
+  PERMISSIONS,
+  authorize,
+  mayChangeRole,
+  mayInvite,
+  mayRemoveMember,
+  mayRevokeInvitation,
+  type Actor,
+  type Authorize,
+  type OwnedResource,
+  type Permission,
+} from "./authorization.js";
+export {
   AUDIT_EVENTS,
   AUDIT_TARGETS,
   ORGANIZATION_SETTING_KEYS,

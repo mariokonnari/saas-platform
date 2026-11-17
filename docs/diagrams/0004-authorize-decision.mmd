@@ -1,0 +1,32 @@
+flowchart TD
+    subgraph AUTH["authorize(actor, permission, resource?)"]
+        A0(["A permission check"]) --> A1{"Permission one of the 17 known?"}
+        A1 -->|no| DENY1["Deny"]
+        A1 -->|yes| A2{"Role one of the four,<br/>and listed in the matrix?"}
+        A2 -->|no| DENY1
+        A2 -->|yes| A3{"Scoped :own?"}
+        A3 -->|"no (unscoped or :any)"| A4{"Role lists it?"}
+        A4 -->|yes| ALLOW1["Allow<br/>(a resource passed is ignored)"]
+        A4 -->|no| DENY1
+        A3 -->|yes| A5{"Resource given?"}
+        A5 -->|"no, for every role"| DENY1
+        A5 -->|yes| A6{"Role lists the :any twin?"}
+        A6 -->|yes| ALLOW1
+        A6 -->|no| A7{"Role lists :own, and<br/>created_by_user_id is the actor?"}
+        A7 -->|yes| ALLOW1
+        A7 -->|no| DENY1
+    end
+
+    subgraph ASSIGN["mayInvite / mayRevokeInvitation / mayChangeRole / mayRemoveMember"]
+        B0(["An action on someone's role"]) --> B1{"Actor's role holds the action's permission<br/>(invitation:create, invitation:revoke,<br/>member:update_role, member:remove)?"}
+        B1 -->|no| DENY2["Deny"]
+        B1 -->|yes| B2{"Target role and new role<br/>not above the actor's own?"}
+        B2 -->|no| DENY2
+        B2 -->|yes| B3{"Reach table: acts on the target role,<br/>grants the new role?<br/>owner: every role; admin: member, viewer;<br/>member and viewer: none"}
+        B3 -->|no| DENY2
+        B3 -->|yes| ALLOW2["Allow<br/>(the last-owner rule needs data:<br/>orgs-and-invites step)"]
+    end
+
+    MATRIX[("PERMISSION_MATRIX<br/>frozen data, 4 roles x 17 permissions")] -.-> A2
+    MATRIX -.-> B1
+    LINT["Lint authz:role-name:<br/>no role compared by name<br/>outside authorization.ts"] -.-> AUTH
