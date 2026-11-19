@@ -35,7 +35,7 @@ const table = (app: FastifyInstance) =>
     .sort();
 
 describe("the real app: every route declares a policy", () => {
-  it("lists every route, /health included, and each one declares public or session", async () => {
+  it("lists every route, /health and the audit log read included, and each one declares public, session or organization", async () => {
     const app = track(buildTestApp({ logLevel: "silent" }));
     await app.ready();
     const entries = routeTable(app);
@@ -43,8 +43,10 @@ describe("the real app: every route declares a policy", () => {
     expect(table(app)).toEqual([
       "GET /auth/me session",
       "GET /health public",
+      "GET /organizations/:organizationId/audit-events organization",
       "HEAD /auth/me session",
       "HEAD /health public",
+      "HEAD /organizations/:organizationId/audit-events organization",
       "POST /auth/change-password session",
       "POST /auth/forgot-password public",
       "POST /auth/login public",
@@ -76,9 +78,11 @@ describe("the real app: every route declares a policy", () => {
     expect(table(app)).toEqual([
       "GET /auth/me session",
       "GET /health public",
+      "GET /organizations/:organizationId/audit-events organization",
       "GET /x/y/a session",
       "HEAD /auth/me session",
       "HEAD /health public",
+      "HEAD /organizations/:organizationId/audit-events organization",
       "HEAD /x/y/a session",
       "POST /auth/change-password session",
       "POST /auth/forgot-password public",
@@ -302,8 +306,10 @@ describe("CSRF exemptions (ADR 0013 D3): only policy webhook may be exempt, and 
     expect(status).toEqual([
       "GET /auth/me safe",
       "GET /health safe",
+      "GET /organizations/:organizationId/audit-events safe",
       "HEAD /auth/me safe",
       "HEAD /health safe",
+      "HEAD /organizations/:organizationId/audit-events safe",
       "POST /auth/change-password checked",
       "POST /auth/forgot-password checked",
       "POST /auth/login checked",

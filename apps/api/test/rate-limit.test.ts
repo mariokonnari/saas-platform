@@ -125,8 +125,10 @@ describe("a route's declaration", () => {
     expect(listed).toEqual([
       "GET /auth/me []",
       "GET /health []",
+      "GET /organizations/:organizationId/audit-events []",
       "HEAD /auth/me []",
       "HEAD /health []",
+      "HEAD /organizations/:organizationId/audit-events []",
       "POST /auth/change-password [change-password-account]",
       "POST /auth/forgot-password [forgot-address,forgot-account]",
       "POST /auth/login [login-address,login-account]",

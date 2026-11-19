@@ -58,7 +58,10 @@ describe("organization routes are declared with one permission of the matrix, in
       ],
     });
     await app.ready();
-    const mine = routeTable(app).filter((entry) => entry.policy === "organization");
+    // Since stop 3 the real app has its own organization route; this test is about the two added here.
+    const mine = routeTable(app).filter(
+      (entry) => entry.policy === "organization" && entry.url.endsWith("/things"),
+    );
     expect(
       mine
         .map((e) => `${e.method} ${e.url} ${String(e.permission)} ${e.inOrganizationGroup}`)
@@ -339,12 +342,24 @@ describe("ADR 0011 rule 7: the routes with no organization are an explicit list,
     expect(actual).toEqual(Object.keys(NO_ORGANIZATION_ROUTES).sort());
   });
 
-  it("the real app has no organization route yet (stop 3 adds the audit log read), and the group is registered", async () => {
+  it("the real app's organization routes are exactly the audit log read (stop 3), GET and its HEAD, behind audit:read, inside the group", async () => {
     const app = build();
     await app.ready();
-    expect(routeTable(app).filter((entry) => entry.policy === "organization")).toEqual([]);
-    // The group is there even with no routes: its prefix answers with the session guard's 401 for a route that exists, and
-    // with the generic 404 otherwise. An OPTIONS has no route at all.
+    expect(
+      routeTable(app)
+        .filter((entry) => entry.policy === "organization")
+        .map(
+          (e) =>
+            `${e.method} ${e.url} ${String(e.permission)} ${String(e.ownership)} ${e.inOrganizationGroup}`,
+        )
+        .sort(),
+    ).toEqual([
+      `GET ${ORGANIZATION_PREFIX}/audit-events audit:read undefined true`,
+      `HEAD ${ORGANIZATION_PREFIX}/audit-events audit:read undefined true`,
+    ]);
+    // With no session, the real route answers with the session guard's 401, and a path under the prefix that no route matches
+    // with the generic 404.
+    expect((await app.inject({ method: "GET", url: ORG("/audit-events") })).statusCode).toBe(401);
     expect((await app.inject({ method: "GET", url: ORG("/nothing") })).statusCode).toBe(404);
   });
 

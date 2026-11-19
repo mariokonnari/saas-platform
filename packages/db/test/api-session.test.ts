@@ -16,7 +16,7 @@ import {
 } from "./support/api-server.js";
 import { spellings } from "./support/auth.js";
 import { trackClones, type CloneDatabase } from "./support/harness.js";
-import { newUser, openDatabase } from "./support/seed.js";
+import { addMember, newOrganization, newUser, openDatabase } from "./support/seed.js";
 
 // The session cookie and lookup, through the real API on a real database (auth stop 3b; ADR 0003, ADR 0013). The API runs as a child
 // process over real HTTP; sessions are made through the data layer as the runtime role; rows are backdated as the migration role, with no
@@ -317,8 +317,8 @@ describe("the route audit: no GET handler changes data", () => {
     const response = await api.request("GET", "/test/routes");
     const table = JSON.parse(response.body) as { method: string; url: string }[];
     // Test-only routes live under /test/ and, since the authorization foundation's stop 2, under the organization prefix too
-    // (registered inside the real group by the test server). A real organization GET route (stop 3) will need a member to
-    // reach it, so this audit then grows a member's session.
+    // (registered inside the real group by the test server). A real organization GET route (the audit log read, stop 3) needs a
+    // member who may use it, so the audit below calls each one as the owner of an organization, on that organization's path.
     const testOnly = (url: string) =>
       url.startsWith("/test/") || url.startsWith("/organizations/:organizationId/test/");
     return table.filter((r) => r.method === "GET" && !testOnly(r.url)).map((r) => r.url);
@@ -327,7 +327,11 @@ describe("the route audit: no GET handler changes data", () => {
   it(
     "lists the real GET routes (so a new one is a visible edit of this test)",
     async () => {
-      expect((await realGets()).sort()).toEqual(["/auth/me", "/health"]);
+      expect((await realGets()).sort()).toEqual([
+        "/auth/me",
+        "/health",
+        "/organizations/:organizationId/audit-events",
+      ]);
     },
     SLOW.timeout,
   );
@@ -335,10 +339,13 @@ describe("the route audit: no GET handler changes data", () => {
   it(
     "every real GET route leaves every table of the database identical",
     async () => {
-      const { cookie } = await newSession();
+      const { user, cookie } = await newSession();
+      const organization = await newOrganization(owner);
+      await addMember(owner, organization.id, user.id, "owner");
       const before = await fingerprint(owner);
       for (const url of await realGets()) {
-        expect((await api.request("GET", url, { headers: { cookie } })).status, url).toBe(200);
+        const path = url.replace(":organizationId", organization.id);
+        expect((await api.request("GET", path, { headers: { cookie } })).status, url).toBe(200);
       }
       expect(await fingerprint(owner)).toEqual(before);
     },

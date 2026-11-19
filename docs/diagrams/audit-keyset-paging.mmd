@@ -2,7 +2,7 @@ sequenceDiagram
     %% Audit foundation stop 5: keyset paging of the audit log, scope.audit.list (notes N273 to N276).
     %% Source of the diagram embedded in docs/project-brief.md. Keep the two in sync.
     autonumber
-    participant Caller as API route (later) or test
+    participant Caller as The audit log read route (authorization foundation stop 3) or a test
     participant Scope as scope.audit.list (runtime role, the context's organization)
     participant DB as PostgreSQL
 

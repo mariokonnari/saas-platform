@@ -70,6 +70,14 @@ export {
   type UserAuditAction,
 } from "./audit.js";
 export {
+  AUDIT_EVENTS_PAGE_MAX,
+  auditEventSchema,
+  auditEventsQuerySchema,
+  auditEventsResponseSchema,
+  type AuditEventsQuery,
+  type AuditEventsResponse,
+} from "./audit-api.js";
+export {
   EMAIL_TEMPLATES,
   JOB_QUEUES,
   PAYLOAD_VERSION,

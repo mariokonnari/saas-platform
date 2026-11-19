@@ -489,6 +489,84 @@ Changing the password while logged in is `POST /auth/change-password` with `{ cu
 | `400` with `invalid_current_password` | Change password: the current password is wrong, or it was changed (by a reset, say) since you typed it. The session is kept. |
 | No email in Mailpit | The worker is not running, or `SMTP_HOST` and `SMTP_PORT` differ from `.env.example`. |
 
+## Try the organization routes
+
+The organization routes live under `/organizations/:organizationId`. Today there is one, the audit log read: `GET /organizations/:organizationId/audit-events`, for owners and admins (`audit:read`). This section calls it as each of the four roles from **Windows PowerShell 5.1**, and shows the `404` that a stranger, an unknown organization and a malformed id all get. *Written on 2026-11-19 from what the automated tests show (`packages/db/test/api-audit-events.test.ts`); not yet run by hand from start to end. If a step does not answer as written, the step is wrong: say so.*
+
+**How the four roles are made.** The API has no route that creates an organization or adds a member yet (that is the orgs-and-invites step). So the organization and the membership are written with SQL, as the container's superuser (a local shortcut, never a production path). You use **one** account and change its role between calls. That also shows that a role change takes effect on the very next request with the same session. The cookie is a real session from the real login.
+
+**Before you start.** Do steps 1 to 4 of "Try the auth flow without the web app" above, in the same PowerShell window, so that `$api`, `$origin`, `$email` and `$session` are set and you are logged in. The API and PostgreSQL are as in that section. **If your local database was migrated before the audit foundation** (no `audit` schema: `docker compose exec postgres psql -U saas_dev -d saas_dev -c "\dn"`), run `pnpm --filter "@saas/ops" migrate` again; it is safe to repeat, and migration 0005 adds the audit tables.
+
+**1. Make organization A, make yourself its owner, and add one event to read.** `-T` gives `psql` no terminal, and `-qtA` prints only the value. The event is written the way the API's writer writes it: the event, then your snapshot (your address and name) as its actor.
+
+```powershell
+function Sql($text) { (docker compose exec -T postgres psql -U saas_dev -d saas_dev -v ON_ERROR_STOP=1 -qtAc $text | Out-String).Trim() }
+$me   = Sql "SELECT id FROM users WHERE email = '$email'"
+$orgA = Sql "INSERT INTO organizations (name) VALUES ('Try org A') RETURNING id"
+$orgB = Sql "INSERT INTO organizations (name) VALUES ('Try org B') RETURNING id"
+Sql "INSERT INTO memberships (organization_id, user_id, role) VALUES ('$orgA', '$me', 'owner')"
+Sql "WITH e AS (INSERT INTO audit.audit_logs (organization_id, action, actor_type, actor_user_id, actor_role, target_type, target_id) VALUES ('$orgA', 'project.created', 'user', '$me', 'owner', 'project', gen_random_uuid()) RETURNING id, occurred_at, organization_id) INSERT INTO audit.audit_subjects (audit_log_id, occurred_at, organization_id, subject_kind, subject_user_id, email, display_name) SELECT e.id, e.occurred_at, e.organization_id, 'actor', u.id, u.email, u.name FROM e JOIN users u ON u.id = '$me'"
+"me=$me orgA=$orgA orgB=$orgB"
+```
+
+**2. A helper that prints the status and the body**, for the answers that `Invoke-WebRequest` treats as errors (`4xx`). The session cookie goes with `-WebSession $session`. A `GET` needs no CSRF token: the CSRF check does not apply to `GET` and `HEAD` (ADR 0013 D3). The `Origin` header is sent anyway, as a browser would; leaving it out changes nothing on a `GET`.
+
+```powershell
+function Try-Org($org, $query = '', $web = $session) {
+  $uri = "$api/organizations/$org/audit-events$query"
+  try {
+    $r = Invoke-WebRequest -UseBasicParsing -Uri $uri -WebSession $web -Headers $origin
+    "$($r.StatusCode) cache-control=$($r.Headers['Cache-Control']) $($r.Content)"
+  } catch {
+    "$($_.Exception.Response.StatusCode.value__) $($_.ErrorDetails.Message)"
+  }
+}
+function Set-Role($role) { Sql "UPDATE memberships SET role = '$role' WHERE organization_id = '$orgA' AND user_id = '$me'" }
+```
+
+**3. As each role.** The answers should be:
+
+```powershell
+Try-Org $orgA                 # owner:  200 cache-control=no-store {"events":[{... "action":"project.created" ... your email and name ...}],"nextCursor":null}
+Set-Role 'admin';  Try-Org $orgA   # admin:  200, the same page
+Set-Role 'member'; Try-Org $orgA   # member: 403 {"error":{"code":"forbidden","message":"Forbidden"},"requestId":"..."}
+Set-Role 'viewer'; Try-Org $orgA   # viewer: 403, the same body
+Set-Role 'owner'                   # back to owner for the next steps
+```
+
+**4. The one 404.** A stranger, an unknown organization and a malformed id get the same answer as a path that matches no route, so a caller cannot tell which organizations exist:
+
+```powershell
+Try-Org $orgB                                   # not a member of B:     404 {"error":{"code":"not_found","message":"Not found"},...}
+Try-Org ([guid]::NewGuid().ToString())          # unknown organization:  404, the same body
+Try-Org 'not-a-uuid'                            # malformed id:          404, the same body
+```
+
+**5. The query string.** The six parameters are `limit` (1 to 100), `cursor` (the `nextCursor` of the previous page), `action` (an event name such as `project.created`), `actorUserId`, `occurredFrom` and `occurredBefore` (`2026-11-19T10:00:00Z`). Anything else is one `400` that names nothing, `organizationId` included: the organization comes from the path and your membership, never from the query.
+
+```powershell
+Try-Org $orgA '?limit=1&action=project.created'   # 200, one event
+Try-Org $orgA '?limit=0'                          # 400 {"error":{"code":"bad_request","message":"Bad request"},...}
+Try-Org $orgA "?organizationId=$orgB"             # 400, the same body
+```
+
+**6. Removal and no session.** Removed, you get the `404` on the very next request with the same cookie; with no cookie at all, the `401` comes first, before any membership check.
+
+```powershell
+Sql "DELETE FROM memberships WHERE organization_id = '$orgA' AND user_id = '$me'"
+Try-Org $orgA                                                        # 404
+Try-Org $orgA '' (New-Object Microsoft.PowerShell.Commands.WebRequestSession)   # 401 {"error":{"code":"unauthorized",...}}
+```
+
+To clean up, delete organization B: `Sql "DELETE FROM organizations WHERE id = '$orgB'"`. Organization A cannot be deleted: its audit event refers to it (`ON DELETE RESTRICT`), and the log is append-only, so the event stays until retention drops its month (`ops audit-partitions`). Leave A in your local database, or start from an empty one.
+
+| What you see | What it means |
+|---|---|
+| `401` on every call | The cookie is not sent or the session ended: repeat step 4 of the auth section. |
+| `404` as the owner | The membership is missing (step 1), or the id in the path is not `$orgA`. |
+| `403` as owner or admin | The role is not what you think: `Sql "SELECT role FROM memberships WHERE user_id = '$me'"`. |
+| `ERROR: permission denied` from `Sql` | The command did not run as `saas_dev`, the container's superuser. |
+
 ## Checks
 
 Run from the repository root. `pnpm test` includes the `packages/db` tests, which use a real PostgreSQL: start it first with `docker compose up -d --wait`. They create and drop their own throwaway `spike_*` databases with the `ADMIN_DATABASE_URL` of your `.env` (the server's superuser), and some of them run the real `ops` command line against those databases with the three role URLs, so `apps/ops` has to be built: `pnpm test` builds first, and a test run by hand refuses to go on, with the command that fixes it, when TypeScript says the build is out of date. When the database is down they fail with a message that says so. They never skip.

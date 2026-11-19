@@ -1,7 +1,7 @@
 import nodeCrypto from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
 import { checkPassword, warmUpPasswords } from "@saas/core";
-import { createDatabase } from "@saas/db";
+import { createDatabase, withOrganization } from "@saas/db";
 import type { FastifyInstance, FastifyPluginAsync } from "fastify";
 import { buildApp } from "../../src/app.js";
 import { issueSession, setSessionCookie } from "../../src/auth/session.js";
@@ -115,6 +115,9 @@ const testRoutes: FastifyPluginAsync = async (scope) => {
     return { released: last === undefined ? 0 : 1 };
   });
   scope.get("/test/routes", { config: { policy: "public" } }, async () => routeTable(root));
+  // A SECOND list of the routes, kept by this program's own `onRoute` hook (below), not by the registry: the generated leak
+  // test of stop 3 compares the two, so a route the registry's table failed to list cannot escape the attacks.
+  scope.get("/test/fastify-routes", { config: { policy: "public" } }, async () => fastifyRoutes);
   // Whatever the real logger does with these names, the test reads it from this process's standard output.
   scope.post<{ Body: Record<string, string> }>(
     "/test/log",
@@ -144,6 +147,21 @@ const organizationTestRoutes: FastifyPluginAsync = async (group) => {
       ...context(r),
       body: r.body,
     }),
+  );
+  // Stop 3: the CONTROL of "the read has committed before the answer is sent". The same read as the real audit route, but it
+  // answers from INSIDE its transaction, so a test that holds the COMMIT on the wire sees this answer arrive anyway.
+  group.get(
+    "/test/answer-before-commit",
+    { config: { policy: "organization", permission: "audit:read" } },
+    async (request, reply) => {
+      const organization = request.organization;
+      if (organization === null) throw new Error("no context");
+      await withOrganization(database, organization, async (scope) => {
+        const page = await scope.audit.list({ limit: 1 });
+        void reply.send({ events: page.events.length });
+      });
+      return reply;
+    },
   );
   // member:read: every role.
   group.get(
@@ -227,6 +245,17 @@ const root: FastifyInstance = buildApp({
   rateLimitKey: env.RATE_LIMIT_KEY_SECRET,
   plugins: [testRoutes],
   organizationPlugins: [organizationTestRoutes],
+});
+
+// Every route Fastify registers from here on, one entry per method, as Fastify hands it to an `onRoute` hook. buildApp
+// registers its route plugins (the auth routes, the organization group and the seams) with `register`, which runs them at
+// `listen`, after this hook is added, so each of them is seen; only `/health`, added at the root inside buildApp itself, is
+// not, and it is outside the organization prefix.
+const fastifyRoutes: { method: string; url: string }[] = [];
+root.addHook("onRoute", (options) => {
+  for (const method of Array.isArray(options.method) ? options.method : [options.method]) {
+    fastifyRoutes.push({ method, url: options.url });
+  }
 });
 
 // As main.ts does before it listens, so the first unknown-account login costs what the others cost.

@@ -237,6 +237,24 @@
         "test/authorization-reach.test.ts"
       ],
       "minTests": 113
+    },
+    {
+      "name": "the audit log read through the real API: the 401 first, one 404, 403 for member and viewer, HEAD equal to GET, the query string as the options one to one with one 400, the read alone in a transaction committed before the answer, no person in the log, the leak attacks through HTTP (landing row \"The audit query route\"; decision D1; authorization foundation stop 3)",
+      "workspace": "packages/db",
+      "files": ["test/api-audit-events.test.ts"],
+      "minTests": 24
+    },
+    {
+      "name": "the cross-tenant attacks generated from the route registry: every route under the organization prefix, cross-checked against an independent route list, gets the 401, the one 404 and no foreign identifier (ADR 0011 \"Required tests\"; ADR 0008 rule 5; authorization foundation stop 3)",
+      "workspace": "packages/db",
+      "files": ["test/api-organization-leak.test.ts"],
+      "minTests": 5
+    },
+    {
+      "name": "the wire contract of the audit log read: the six options and nothing else, one string each, the shape of a page (authorization foundation stop 3)",
+      "workspace": "packages/shared",
+      "files": ["src/audit-api.test.ts"],
+      "minTests": 12
     }
   ]
 }

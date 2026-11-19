@@ -9,6 +9,7 @@ import { installRequestGuards } from "./auth/guards.js";
 import { installRateLimiter } from "./auth/rate-limit.js";
 import { authRoutes } from "./auth/routes.js";
 import { createLoggerOptions } from "./logger.js";
+import { auditEventsRoutes } from "./organizations/audit-events.js";
 import { organizationGroup } from "./organizations/group.js";
 import { installRoutePolicy, ORGANIZATION_PREFIX } from "./route-policy.js";
 import { installSecurityHeaders } from "./security-headers.js";
@@ -99,11 +100,11 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   void app.register(authRoutes({ database: options.database, session: options.session }));
 
-  // ADR 0011: every organization route lives in this one group, under its one prefix.
+  // ADR 0011: every organization route lives in this one group, under its one prefix. The production routes come first.
   void app.register(
     organizationGroup(app, {
       database: options.database,
-      routes: [...(options.organizationPlugins ?? [])],
+      routes: [auditEventsRoutes(options.database), ...(options.organizationPlugins ?? [])],
     }),
     { prefix: ORGANIZATION_PREFIX },
   );
