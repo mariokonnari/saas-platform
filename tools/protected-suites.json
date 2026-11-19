@@ -222,10 +222,10 @@
       "minTests": 34
     },
     {
-      "name": "the organization group through the real API: one 404 with one counted membership statement, the 401 first, one 403 body, the body never read, own-scoped routes, a context per request (ADR 0011 rules 2 to 4; decisions D2, D4 and D5; authorization foundation stop 2)",
+      "name": "the organization group through the real API: one 404 with one counted membership statement, the 401 first, one 403 body, the body never read, own-scoped routes, a context per request, nothing outside the group (ADR 0011 rules 2 to 4; decisions D2, D4 and D5; authorization foundation stops 2 and 4)",
       "workspace": "packages/db",
       "files": ["test/api-organizations.test.ts"],
-      "minTests": 25
+      "minTests": 26
     },
     {
       "name": "who may call, cast to or keep a VerifiedContext, and who may read a role or name the matrix: the hook alone calls verifyMembership and reads the role, no cast outside context.ts, nothing outlives the request, the matrix named only in its module (register row 23; ADR 0011 rule 3; ADR 0004 rule 1; decision D7; authorization foundation stop 2)",
@@ -255,6 +255,24 @@
       "workspace": "packages/shared",
       "files": ["src/audit-api.test.ts"],
       "minTests": 12
+    },
+    {
+      "name": "deny by default at registration: every route declares public, session or organization, a missing or malformed policy is refused and not served, HEAD and OPTIONS only as Fastify's own HEAD of a GET, the CSRF exemptions (ADR 0004 rule 2, ADR 0011 rule 5, ADR 0013 D3; notes N205 and N214; authorization foundation stop 4)",
+      "workspace": "apps/api",
+      "files": ["test/route-policy.test.ts"],
+      "minTests": 36
+    },
+    {
+      "name": "the lint fixtures that must fail: every banned form of the boundary, raw-SQL, role-name and VerifiedContext-cast rules is reported, and the controls are not (ADR 0001 rule 7, ADR 0004 rule 1, ADR 0007 rule 1, ADR 0011 rule 3; authorization foundation stop 4)",
+      "workspace": "tools",
+      "files": ["test/lint-boundaries.test.ts"],
+      "minTests": 215
+    },
+    {
+      "name": "production cannot reach the test seams: apps/api/src/main.ts is the only shipped caller of buildApp and passes exactly its six settings, so neither plugins nor organizationPlugins (test routes inside the organization group) nor a log stream; the password warm-up before listen (notes N211 and N303; authorization foundation stop 4, the owner's decision N319)",
+      "workspace": "tools",
+      "files": ["test/api-wiring.test.ts"],
+      "minTests": 22
     }
   ]
 }

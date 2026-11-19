@@ -253,7 +253,6 @@ describe("the log contains neither the signature, nor the secret, nor the payloa
           scope.addContentTypeParser("application/json", { parseAs: "buffer" }, rawBodyParser);
           scope.post(
             "/unsafe/stripe",
-            { config: { spikePolicy: { kind: "public" } } },
             async (request) =>
               Stripe.webhooks.constructEvent(
                 request.body as Buffer,

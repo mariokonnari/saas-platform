@@ -34,9 +34,10 @@ export function registerStripeWebhook(
       scope.addContentTypeParser("application/json", { parseAs: "buffer" }, rawBodyParser);
     }
 
+    // No route policy: the spike app has no registry since S8 was retired (brief note N316); the real Stripe route will
+    // declare the `webhook` policy that the real registry reserves today.
     scope.post(
       "/webhooks/stripe",
-      { config: { spikePolicy: { kind: "public", auth: "stripe-signature" } } },
       async (request, reply) => {
         const header = request.headers["stripe-signature"];
         try {

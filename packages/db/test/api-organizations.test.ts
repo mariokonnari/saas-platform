@@ -603,6 +603,26 @@ describe("a VerifiedContext lives for one request: every request asks the databa
   );
 });
 
+describe("outside the group: no membership check and no organization (the retired spike S9's control, note N316)", () => {
+  it(
+    "a session route outside the group, called right after a group request on the same session, runs no membership statement and sees no organization",
+    SLOW,
+    async () => {
+      const inside = await counted(() => call(inA.owner, "GET", at(orgA, "/test/members")));
+      expect(inside.response.status).toBe(200);
+      expect(inside.membership).toBe(1);
+      const outside = await counted(() => call(inA.owner, "GET", "/test/outside-group"));
+      expect(outside.response.status).toBe(200);
+      expect(JSON.parse(outside.response.body)).toEqual({ organization: null });
+      expect(outside.membership).toBe(0);
+      // A user with no membership anywhere reaches it too: nothing about organizations is asked outside the group.
+      const stranger = await counted(() => call(nobody, "GET", "/test/outside-group"));
+      expect(stranger.response.status).toBe(200);
+      expect(stranger.membership).toBe(0);
+    },
+  );
+});
+
 describe("HEAD and OPTIONS on organization URLs (the landing rows of note N214)", () => {
   it(
     "OPTIONS has no route anywhere: a member and a non-member get the identical generic 404, and no membership statement runs",

@@ -83,6 +83,12 @@ const testRoutes: FastifyPluginAsync = async (scope) => {
     handler: async (request) => ({ userId: request.identity?.userId }),
   });
   scope.post("/test/public", { config: { policy: "public" } }, async () => ({ reached: true }));
+  // OUTSIDE the organization group (the control of the retired spike S9, authorization foundation stop 4, brief note N316): a
+  // session route that answers with whatever organization it can see. The group decorates `organization` and adds its hook in
+  // its own scope only, so here nothing runs the membership check and nothing is visible.
+  scope.get("/test/outside-group", { config: { policy: "session" } }, async (request) => ({
+    organization: request.organization ?? null,
+  }));
   scope.get("/test/derivations", { config: { policy: "public" } }, async () => ({ derivations }));
   // Fills the password gate with derivations that wait: two running and 32 queued (the constants of packages/core).
   scope.post("/test/gate/fill", { config: { policy: "public" } }, async () => {
