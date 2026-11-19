@@ -1,0 +1,50 @@
+sequenceDiagram
+    %% ADR 0011, amended 2026-11-19 (authorization foundation stop 2, decisions D2, D4 and D5): the membership check and the
+    %% permission check are ONE preParsing hook of the organization group, after the root guards. Source of the diagram embedded
+    %% in the Amendments section of docs/adr/0011-active-organization-selection.md. The earlier diagrams (0011-request-sequence.mmd,
+    %% 0011-request-sequence-amended.mmd) are dated snapshots and are unchanged. Keep this one and its embedded copy in sync.
+    autonumber
+    actor User as Browser
+    participant Guards as Root guards (preParsing)
+    participant Hook as Organization hook (preParsing, the group)
+    participant DB as PostgreSQL
+    participant Body as Body parsing and validation
+    participant H as Handler and scoped data layer
+
+    User->>Guards: POST /organizations/ORG_ID/route (head first, body may follow)
+    Guards->>Guards: CSRF layer 1 (Fetch metadata, Origin, JSON)
+    Guards->>DB: Resolve the session cookie to a user (ADR 0003)
+    alt No valid session
+        Guards-->>User: 401, before any membership statement
+    else Valid session
+        Guards->>Guards: CSRF layer 2 (the session's token)
+        Guards->>Hook: The user, the route's permission, the payload stream (unread)
+        alt ORG_ID is not a uuid
+            Hook-->>User: 404 not_found, no statement
+        else A uuid
+            Hook->>DB: verifyMembership: ONE statement on memberships (user, ORG_ID)
+            DB-->>Hook: The row with its role, or no row
+            alt No row: an unknown organization or a non-member
+                Hook-->>User: 404 not_found, the same status, body and headers as an unknown route
+            else Member
+                Hook->>Hook: authorize(context, permission), or holdsAtSomeScope(role, permission) on an ownership route
+                alt Not allowed
+                    Hook-->>User: 403 forbidden, one fixed body that names no permission
+                else Allowed
+                    Hook->>Body: request.organization = the context (this request only), the stream handed on untouched
+                    alt The body is malformed or invalid
+                        Body-->>User: 400, only ever seen by a member allowed on this route
+                    else The body is valid
+                        Body->>H: The context and the parsed body
+                        opt Ownership route (decision D5)
+                            H->>H: authorizeOwnedResource(request, the loaded row)
+                            Note over H: An ownership route that answers 2xx without asking gets 500 (the group's onSend)
+                        end
+                        H->>DB: withOrganization(context): reads and writes by the context's organization
+                        H-->>User: 2xx, Cache-Control no-store
+                    end
+                end
+            end
+        end
+    end
+    Note over User,H: The next request asks the database again: a removed member gets the 404, a demoted one the 403, at once

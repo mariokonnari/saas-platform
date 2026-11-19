@@ -21,8 +21,8 @@ export interface VerifiedOrganization {
 
 declare module "fastify" {
   interface FastifyRequest {
-    /** Set by the organization group's hook. Null on every route outside the group. */
-    organization: VerifiedOrganization | null;
+    /** Set by the SPIKE group's hook (renamed from `organization`, which the real group now declares; note N303). */
+    spikeOrganization: VerifiedOrganization | null;
   }
 }
 
@@ -94,7 +94,7 @@ export function registerOrganizationRoutes(
         // them apart, and nothing here asks it to.
         if (membership === undefined) return reply.code(404).send(errorBody(404, request.id));
         // Built from the membership row, never from the raw path parameter.
-        request.organization = {
+        request.spikeOrganization = {
           id: membership.organizationId,
           role: membership.role,
           __brand: "verified-organization",

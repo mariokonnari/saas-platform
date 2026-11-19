@@ -43,12 +43,14 @@ export { ROLES, roleSchema, type Role } from "./roles.js";
 export {
   PERMISSIONS,
   authorize,
+  holdsAtSomeScope,
   mayChangeRole,
   mayInvite,
   mayRemoveMember,
   mayRevokeInvitation,
   type Actor,
   type Authorize,
+  type HoldsAtSomeScope,
   type OwnedResource,
   type Permission,
 } from "./authorization.js";

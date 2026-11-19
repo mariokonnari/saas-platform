@@ -64,12 +64,18 @@ export interface ApiServer {
   stop(): Promise<void>;
   /** The key this child's limiter hashes with, so a test can recompute what the table should hold. */
   rateLimitKey: string;
+  /** The child's port on 127.0.0.1, for a test that writes the request itself on a raw socket. */
+  port: number;
 }
 
 export async function startApiServer(
   clones: ReturnType<typeof trackClones>,
   clone: CloneDatabase,
-  options: { trustedProxyHops?: number } = {},
+  options: {
+    trustedProxyHops?: number;
+    /** Another runtime connection string for the child, e.g. a statement counter in front of the clone (statement-counter.ts). */
+    runtimeUrl?: string;
+  } = {},
 ): Promise<ApiServer> {
   if (!existsSync(ENTRY)) throw new Error("apps/api is not built. Run `pnpm build` from the root.");
   const problems = buildProblems(TSCONFIG);
@@ -82,7 +88,7 @@ export async function startApiServer(
   Object.assign(env, {
     NODE_ENV: "test",
     LOG_LEVEL: "trace",
-    RUNTIME_DATABASE_URL: clone.url.runtime,
+    RUNTIME_DATABASE_URL: options.runtimeUrl ?? clone.url.runtime,
     APP_BASE_URL: API_ORIGIN,
     RATE_LIMIT_KEY_SECRET: rateLimitKey,
     ...(options.trustedProxyHops === undefined
@@ -121,6 +127,7 @@ export async function startApiServer(
   let markers = 0;
   const server: ApiServer = {
     rateLimitKey,
+    port,
     logs: () => output,
     async flushLogs() {
       markers += 1;

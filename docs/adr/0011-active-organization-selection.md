@@ -244,3 +244,109 @@ sequenceDiagram
 
 - **Caused by:** candidate amendment A14 of the project brief, status "ready to apply" after the runnable spike (sub-step G), applied in the amendments pass of 2026-10-23.
 - **The original text and the original sequence diagram above are unchanged.**
+
+### 2026-11-19: the membership and permission checks are one `preParsing` hook of the organization group, and the registry enforces rules 1, 5 and 7 (authorization foundation, stop 2)
+
+- **Original rules refined:** rule 2 ("a single pre-handler"), rule 3 (the branded context and the lint rule against casting to it), rule 4 (404, 403, 401), rule 5 (the registry and CI), rule 7 (the no-organization list), and the amendment of 2026-10-23 (A14), whose `onRequest` stage this replaces. The two earlier diagrams above are dated snapshots and are not edited.
+- **What changed, in plain words first.** Think of a building. The root guards are the front door: they check that the visitor's badge is real (CSRF, then the session). The organization group is a floor with its own reception desk. The desk asks the register one question, "is this person a member of this organization?", once per visit, and either gives them a visitor pass for this visit only or says the floor does not exist. Then it reads the sign on the door they asked for (the route's permission) and lets them in or says "not for you". All of this happens before anyone opens the parcel they carry (the request body).
+- **The stage is `preParsing`, not `onRequest` (decision D2, note N296 R2).** @fastify/cookie fills the cookies in its own `onRequest` hook, so the session is resolved in a root `preParsing` hook (ADR 0013, note N215), and an `onRequest` membership hook would run before any user is known. Fastify runs a parent's hooks before a child's at the same stage, so the group's `preParsing` hook runs after the root guards: a request with no session gets the 401 and runs no membership statement. `preParsing` still runs before a single body byte is read, which is what A14 protected: a stranger who sends malformed JSON gets the 404, never the parser's 400. The hook receives the payload stream and returns it untouched; a test holds the body back on a raw socket and the 404 (and the 403) arrive anyway, and a probe after the hook finds the stream never flowing, never read and with no listener.
+- **One lookup, one 404.** The hook calls `verifyMembership` once, with the session's user and the path's id. An unknown organization and a non-member run exactly one membership statement and nothing else (counted on the wire, below); a malformed id runs none. All three get the generic 404, with the same status, body and headers as an unknown route under the prefix.
+- **The permission is checked in the same hook (decision D5), not in the handler.** This moves step 13 of the A14 diagram: there the handler authorized after the body was parsed. A member without the permission gets **403 with one fixed body** (`forbidden`, "Forbidden"), which never names the permission (decision D4); a malformed body from such a member is still the 403. A route whose permission is own-scoped declares `ownership: "resource"`: the hook then admits a role that may hold the permission at **some** scope (`holdsAtSomeScope`, beside `authorize`), because `authorize` without the resource refuses an `:own` permission to every role (ADR 0004 rule 3), and the handler decides with the row it loaded through `authorizeOwnedResource`. An ownership route that answers with a success without having asked gets a 500 instead (the group's `onSend`), so a forgotten check fails closed. **Limit:** that guard proves the question was asked, not that the right resource was passed, and it acts on the response, after the handler ran.
+- **The context lives for one request.** The hook sets `request.organization` and nothing else keeps it: a scan (`tools/src/policy/context-lifetime.ts`) fails on the type at module level, in a class field or a parameter property, in a `declare module` augmentation other than `FastifyRequest`, and on `request.organization` stored on an object, in a collection or in a module variable, or set anywhere but the hook. A removed member gets the 404 on the very next request, and a demoted admin the 403. **Re-pointed:** "a long-lived connection verifies again at use time" moves to the first WebSocket or event stream (none exists).
+- **Cache-Control: no-store is forced on every response under `/organizations`**, like `/auth`: the membership 404 and the generic 404 stay identical.
+- **HEAD and OPTIONS.** The automatic HEAD of a GET shares its config, so it gets the same hook: a HEAD is refused exactly when its GET is, for each role. OPTIONS stays refused at registration (note N214), so an OPTIONS on an organization URL has no route and gets the generic 404 for a member and a stranger alike, with no membership statement.
+- **Rule 5 and its reverse, at registration.** A route is refused, and not served, when: it declares `organization` without a permission or with one that is not in the matrix; it declares `organization` outside the prefix, or outside the group (the group's scope or a scope below it); it is under the prefix, or in the group, without declaring `organization`; it is under `/organizations/` with another shape than the one prefix; a non-organization route declares a permission or ownership; an own-scoped permission comes without `ownership: "resource"`, or ownership with a permission that is not own-scoped. The second flowchart below is the whole decision.
+- **Rule 7: the explicit list is in code** (`NO_ORGANIZATION_ROUTES` in `apps/api/src/route-policy.ts`), each entry naming its purpose, and a test diffs the real app's route table against it both ways. **This amendment adds two routes that rule 7's purposes do not name** (note N303): `GET`/`HEAD /health` (liveness, no data) and `POST /auth/change-password` (the caller's own account, ADR 0013). The list is checked by that test, not refused at registration, so the test seam of `buildApp` can still add test-only routes; production cannot use the seam (`tools/test/api-wiring.test.ts` pins the one `buildApp` call).
+- **Rule 3, the lint rule against casting (decision D7, deferred here by note N120):** `authz:verified-context-cast` (`eslint-rules/verified-context-cast.js`) refuses `as`, `<T>x`, `as unknown as`, a type guard and an assertion naming the type under any name the file gives it, everywhere but `packages/db/src/context.ts` and the tests. **And only the hook may call `verifyMembership`** (register row 23): a scan allows the hook, the defining module and the package entry, and reports every import form and a re-export.
+- **Evidence:** `apps/api/test/organization-routes.test.ts` (34 tests: every refusal on the real app, with a served control), `packages/db/test/api-organizations.test.ts` (25 tests through the real API as a child process, with real sessions, as four roles and a stranger, the child's statements counted by a proxy in front of PostgreSQL), `packages/shared/src/authorization.test.ts` (`holdsAtSomeScope`, 68 cells and its own denials), and in `tools` the row 23 scan, the lifetime scan, the cast rule and its fixtures. Each guard was mutated on the real files and the named tests went red (brief notes N304 and N305).
+- **What the change shows:** the door check and the permission check can both happen before the parcel is opened, so a stranger cannot learn from a broken parcel that the floor exists, and a member without the right cannot either.
+- **Caused by:** the authorization foundation's plan and decisions D2, D4, D5 and D7 (brief notes N296 to N298).
+- **The original text, the original diagram and the amended diagram of 2026-10-23 above are unchanged.**
+
+The request as built (source: [docs/diagrams/0011-request-sequence-preparsing.mmd](../diagrams/0011-request-sequence-preparsing.mmd)). Rendered with mermaid-cli 11.4.2 (offline, from npm's cache) and viewed on 2026-11-19:
+
+```mermaid
+sequenceDiagram
+    %% ADR 0011, amended 2026-11-19 (authorization foundation stop 2, decisions D2, D4 and D5): the membership check and the
+    %% permission check are ONE preParsing hook of the organization group, after the root guards. Source of the diagram embedded
+    %% in the Amendments section of docs/adr/0011-active-organization-selection.md. The earlier diagrams (0011-request-sequence.mmd,
+    %% 0011-request-sequence-amended.mmd) are dated snapshots and are unchanged. Keep this one and its embedded copy in sync.
+    autonumber
+    actor User as Browser
+    participant Guards as Root guards (preParsing)
+    participant Hook as Organization hook (preParsing, the group)
+    participant DB as PostgreSQL
+    participant Body as Body parsing and validation
+    participant H as Handler and scoped data layer
+
+    User->>Guards: POST /organizations/ORG_ID/route (head first, body may follow)
+    Guards->>Guards: CSRF layer 1 (Fetch metadata, Origin, JSON)
+    Guards->>DB: Resolve the session cookie to a user (ADR 0003)
+    alt No valid session
+        Guards-->>User: 401, before any membership statement
+    else Valid session
+        Guards->>Guards: CSRF layer 2 (the session's token)
+        Guards->>Hook: The user, the route's permission, the payload stream (unread)
+        alt ORG_ID is not a uuid
+            Hook-->>User: 404 not_found, no statement
+        else A uuid
+            Hook->>DB: verifyMembership: ONE statement on memberships (user, ORG_ID)
+            DB-->>Hook: The row with its role, or no row
+            alt No row: an unknown organization or a non-member
+                Hook-->>User: 404 not_found, the same status, body and headers as an unknown route
+            else Member
+                Hook->>Hook: authorize(context, permission), or holdsAtSomeScope(role, permission) on an ownership route
+                alt Not allowed
+                    Hook-->>User: 403 forbidden, one fixed body that names no permission
+                else Allowed
+                    Hook->>Body: request.organization = the context (this request only), the stream handed on untouched
+                    alt The body is malformed or invalid
+                        Body-->>User: 400, only ever seen by a member allowed on this route
+                    else The body is valid
+                        Body->>H: The context and the parsed body
+                        opt Ownership route (decision D5)
+                            H->>H: authorizeOwnedResource(request, the loaded row)
+                            Note over H: An ownership route that answers 2xx without asking gets 500 (the group's onSend)
+                        end
+                        H->>DB: withOrganization(context): reads and writes by the context's organization
+                        H-->>User: 2xx, Cache-Control no-store
+                    end
+                end
+            end
+        end
+    end
+    Note over User,H: The next request asks the database again: a removed member gets the 404, a demoted one the 403, at once
+```
+
+What the registry refuses (source: [docs/diagrams/0011-route-registry-decision.mmd](../diagrams/0011-route-registry-decision.mmd)). Rendered and viewed the same way:
+
+```mermaid
+flowchart TD
+    %% ADR 0011, amended 2026-11-19 (authorization foundation stop 2): what the registry refuses when a route is registered
+    %% (apps/api/src/route-policy.ts, organizationProblem). A refused route is not served: the throw comes out of the registering
+    %% call at the root, and out of app.ready() inside an async plugin. Source of the diagram embedded in the Amendments section of
+    %% docs/adr/0011-active-organization-selection.md. Keep this one and its embedded copy in sync.
+    R(["A route is registered"]) --> P{"policy is public, session<br/>or organization?"}
+    P -->|"no, or webhook"| X1["Refused (ADR 0013 rules)"]
+    P -->|"public or session"| N1{"declares a permission<br/>or ownership?"}
+    N1 -->|yes| X2["Refused: only organization may"]
+    N1 -->|no| N2{"URL under<br/>/organizations/:organizationId?"}
+    N2 -->|yes| X3["Refused: under the prefix<br/>but not organization"]
+    N2 -->|no| N3{"URL under /organizations/<br/>with another shape?"}
+    N3 -->|yes| X4["Refused: one organization prefix"]
+    N3 -->|no| N4{"registered inside<br/>the organization group?"}
+    N4 -->|yes| X5["Refused: in the group<br/>but not organization"]
+    N4 -->|no| OK1["Accepted; the CI diff holds it<br/>against the no-organization list (rule 7)"]
+    P -->|organization| O1{"URL under the prefix?"}
+    O1 -->|no| X6["Refused: not under the prefix"]
+    O1 -->|yes| O2{"registered inside the group<br/>(the group's scope or below it)?"}
+    O2 -->|no| X7["Refused: no membership check would run"]
+    O2 -->|yes| O3{"one permission<br/>of the matrix?"}
+    O3 -->|"none, unknown, wrong case"| X8["Refused"]
+    O3 -->|yes| O4{"own-scoped permission?"}
+    O4 -->|"yes, without ownership resource"| X9["Refused: authorize would refuse<br/>every role before the resource is loaded"]
+    O4 -->|"no, with ownership; or another ownership value"| X10["Refused: ownership is only resource,<br/>and only with an :own permission"]
+    O4 -->|"matching"| OK2["Accepted: the group's hook checks<br/>membership, then permission"]
+```
+
+**Περίληψη:** ο έλεγχος μέλους και ο έλεγχος δικαιώματος γίνονται σε ένα `preParsing` hook της ομάδας των organization routes, μετά τους root guards (άρα το 401 έρχεται πρώτο) και πριν διαβαστεί έστω ένα byte του body. Ένα ερώτημα membership, ίδιο 404 για άγνωστο organization, μη-μέλος και κακό id· 403 με ένα σταθερό σώμα που δεν ονομάζει το δικαίωμα. Το context ζει μόνο για ένα αίτημα. Το registry αρνείται κάθε route που δεν συμφωνεί σε prefix, policy και ομάδα, και η λίστα των routes χωρίς organization είναι ρητή, με δύο προσθήκες (`/health`, change-password). Απαγορεύεται το cast στο `VerifiedContext`, και μόνο το hook καλεί το `verifyMembership`.

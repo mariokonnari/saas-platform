@@ -1,8 +1,11 @@
 flowchart TD
+    %% ADR 0011's route classes. Updated 2026-11-19 (the ADR 0011 amendment of that date): /health and change-password join the
+    %% explicit list, and the pre-handler is the organization group's preParsing hook. The copy embedded in the ADR's "Diagram"
+    %% section is the original and is not edited (CLAUDE.md rule 10).
     R["Every route in the registry<br/>declares exactly one class"]
-    R --> P["Public<br/>login, sign-up, email verification,<br/>password reset, webhooks"]
-    R --> N["Authenticated, no organization<br/>list my organizations, logout, current user,<br/>create organization, accept invitation"]
-    R --> O["Organization-scoped<br/>under /organizations/:organizationId/<br/>pre-handler + permission policy"]
+    R --> P["Public<br/>login, sign-up, email verification,<br/>password reset, webhooks, /health"]
+    R --> N["Authenticated, no organization<br/>list my organizations, logout, current user,<br/>change password, create organization, accept invitation"]
+    R --> O["Organization-scoped<br/>under /organizations/:organizationId/<br/>the group's preParsing hook + one permission"]
 
     O --> C1["CI fails when an organization-scoped route<br/>lacks the pre-handler or a permission,<br/>or a route under the prefix is not organization-scoped"]
     P --> C2["CI fails on any no-organization route<br/>that is not on the explicit list in ADR 0011"]

@@ -316,7 +316,12 @@ describe("the route audit: no GET handler changes data", () => {
   const realGets = async () => {
     const response = await api.request("GET", "/test/routes");
     const table = JSON.parse(response.body) as { method: string; url: string }[];
-    return table.filter((r) => r.method === "GET" && !r.url.startsWith("/test/")).map((r) => r.url);
+    // Test-only routes live under /test/ and, since the authorization foundation's stop 2, under the organization prefix too
+    // (registered inside the real group by the test server). A real organization GET route (stop 3) will need a member to
+    // reach it, so this audit then grows a member's session.
+    const testOnly = (url: string) =>
+      url.startsWith("/test/") || url.startsWith("/organizations/:organizationId/test/");
+    return table.filter((r) => r.method === "GET" && !testOnly(r.url)).map((r) => r.url);
   };
 
   it(

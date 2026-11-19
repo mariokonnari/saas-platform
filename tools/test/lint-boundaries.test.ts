@@ -17,6 +17,7 @@ const GUARDED_RULES = new Set([
   "no-restricted-syntax",
   "workspace/no-cross-workspace-relative-import",
   "authz/no-role-check",
+  "authzContext/no-verified-context-cast",
 ]);
 
 interface Finding {
@@ -341,6 +342,27 @@ describe("ADR 0007 and ADR 0008: lint fixtures that must fail", () => {
         "ops",
         "data-layer",
       ],
+      // No cast to VerifiedContext outside the module that issues it (ADR 0011 rule 3, decision D7, authorization foundation
+      // stop 2): every way to cast, every name the type can have, the exemption's exact edge, and the workspace kinds that can
+      // import the type.
+      "authz:verified-context-cast": [
+        "as",
+        "angle-bracket",
+        "double-cast",
+        "union",
+        "generic",
+        "alias-import",
+        "type-alias",
+        "alias-of-alias",
+        "late-alias",
+        "namespace",
+        "import-type",
+        "type-guard",
+        "asserts",
+        "worker",
+        "data-layer",
+        "context-prefix",
+      ],
       "boundary:raw-call": [
         "execute",
         "query",
@@ -414,6 +436,8 @@ describe("ADR 0007 and ADR 0008: lint fixtures that must fail", () => {
       "apps/web/src/allowed-imports.ts",
       "apps/api/src/clean.test.ts",
       "apps/api/src/not-a-test.ts",
+      "apps/api/src/verified-context-cast-allowed.ts",
+      "apps/api/test/verified-context-cast-in-test.ts",
     ])("%s produces no boundary or skipped-test message", (fixture) => {
       expect(fixtures).toContain(fixture);
       expect(parseExpectations(sources.get(fixture)!)).toEqual([]);

@@ -1,23 +1,44 @@
-import { RATE_LIMIT_BUCKETS, type RateLimitBucket } from "@saas/shared";
+import {
+  PERMISSIONS,
+  RATE_LIMIT_BUCKETS,
+  type Permission,
+  type RateLimitBucket,
+} from "@saas/shared";
 import type { FastifyInstance, RouteOptions } from "fastify";
 
-// The route policy minimum (auth stop 3a; ADR 0013 "Route policy minimum"; the mechanism was shown in the spike, note N67).
+// The route registry (auth stop 3a, ADR 0013 "Route policy minimum"; extended in the authorization foundation's stop 2,
+// ADR 0011 rules 1, 5 and 7 and its amendment of 2026-11-19; the mechanism was shown in the spike, note N67).
 //
-// Every route declares `config: { policy: "public" | "session" }`:
-//   public    reachable without a session (health, the auth entry points).
-//   session   needs a valid session. The session check itself is built in stop 3b; until then the declaration is what a test and
-//             a reviewer can read.
-//   webhook   RESERVED for the Stripe step. It is refused here, so no route can claim the one policy that is later allowed to
-//             skip the CSRF check before the code that makes that safe exists.
-// A route with no policy, or with a value that is not one of these, is refused when it is registered: the hook throws, and the
-// route is not served. The full registry and the organization policies belong to the authorization foundation, which extends this.
+// Every route declares `config: { policy }`:
+//   public        reachable without a session (health, the auth entry points).
+//   session       needs a valid session, and has no organization (ADR 0011 rule 7: the explicit list at the end of this file).
+//   organization  under /organizations/:organizationId, registered inside the organization group, with ONE `permission` of
+//                 the matrix; the group's hook checks the membership, then the permission, after the session and before a
+//                 body byte is read (organizations/membership-hook.ts). `ownership: "resource"` marks a route whose
+//                 permission is own-scoped: the hook admits a role that may hold it at some scope, and the handler decides
+//                 with the resource it loaded (decision D5).
+//   webhook       RESERVED for the Stripe step. It is refused here, so no route can claim the one policy that is later allowed
+//                 to skip the CSRF check before the code that makes that safe exists.
+// A route whose declaration is refused is not served: the hook throws, at the root out of the registering call, inside an
+// `async` plugin out of `app.ready()`. Every message names the method and the URL and never a declared value.
 
-export const ROUTE_POLICIES = ["public", "session"] as const;
+export const ROUTE_POLICIES = ["public", "session", "organization"] as const;
 export type RoutePolicy = (typeof ROUTE_POLICIES)[number];
+
+/** The one prefix of organization-scoped routes (ADR 0011 rule 1). */
+export const ORGANIZATION_PREFIX = "/organizations/:organizationId";
+
+/** The only value of `ownership`: the handler loads the resource and decides with `authorize(context, permission, row)`. */
+export const OWNERSHIP_VALUES = ["resource"] as const;
+export type Ownership = (typeof OWNERSHIP_VALUES)[number];
 
 declare module "fastify" {
   interface FastifyContextConfig {
     policy?: RoutePolicy;
+    /** The one permission of an `organization` route (and of no other policy). */
+    permission?: Permission;
+    /** Only on an `organization` route whose permission is own-scoped: the handler decides with the loaded resource. */
+    ownership?: Ownership;
     /** Only a `webhook` route may say this (ADR 0013 D3), and `webhook` is refused until the Stripe step, so today no route can. */
     csrf?: "exempt";
     /** The buckets this route counts in (ADR 0013 D4), named from RATE_LIMIT_BUCKETS. */
@@ -34,6 +55,12 @@ export interface RouteEntry {
   csrf: "safe" | "exempt" | "checked";
   /** The buckets the route counts in; empty when it declares none. */
   rateLimit: readonly string[];
+  /** The declared permission as it is, or undefined. */
+  permission: unknown;
+  /** The declared ownership as it is, or undefined. */
+  ownership: unknown;
+  /** True when the route was registered inside the organization group, so its membership hook runs. */
+  inOrganizationGroup: boolean;
 }
 
 const methodsOf = (options: Pick<RouteOptions, "method">): string[] =>
@@ -53,7 +80,60 @@ export function policyProblem(value: unknown): string | undefined {
   if (typeof value === "string" && (ROUTE_POLICIES as readonly string[]).includes(value)) {
     return undefined;
   }
-  return 'declares a policy that is not "public" or "session"';
+  return 'declares a policy that is not "public", "session" or "organization"';
+}
+
+/** True for the organization prefix and every URL below it. */
+export function isUnderOrganizationPrefix(url: string): boolean {
+  return url === ORGANIZATION_PREFIX || url.startsWith(`${ORGANIZATION_PREFIX}/`);
+}
+
+const OWN_SUFFIX = ":own";
+
+/**
+ * Why an organization declaration is refused, or undefined when it is allowed (ADR 0011 rules 1 and 5, the reverse check of
+ * its confirmed defaults; decisions D4 and D5). `inGroup` says whether the route is registered inside the organization group.
+ * The text never contains a declared value.
+ */
+export function organizationProblem(
+  options: Pick<RouteOptions, "url" | "config">,
+  inGroup: boolean,
+): string | undefined {
+  const { policy, permission, ownership } = options.config ?? {};
+  const underPrefix = isUnderOrganizationPrefix(options.url);
+
+  if (policy !== "organization") {
+    if (permission !== undefined)
+      return 'declares a permission, which only policy "organization" may';
+    if (ownership !== undefined) return 'declares ownership, which only policy "organization" may';
+    if (underPrefix) {
+      return `is under ${ORGANIZATION_PREFIX} but does not declare policy "organization"`;
+    }
+    if (options.url.startsWith("/organizations/")) {
+      return `is under /organizations/ but not under ${ORGANIZATION_PREFIX}, the one organization prefix`;
+    }
+    if (inGroup) return 'is in the organization group but does not declare policy "organization"';
+    return undefined;
+  }
+
+  if (!underPrefix) return `declares policy "organization" but is not under ${ORGANIZATION_PREFIX}`;
+  if (!inGroup) {
+    return 'declares policy "organization" but is not registered inside the organization group, so no membership check would run';
+  }
+  if (permission === undefined) return 'declares policy "organization" without a permission';
+  if (typeof permission !== "string" || !(PERMISSIONS as readonly string[]).includes(permission)) {
+    return "declares a permission that is not in the matrix";
+  }
+  const ownScoped = permission.endsWith(OWN_SUFFIX);
+  if (ownership === undefined) {
+    return ownScoped
+      ? 'declares an own-scoped permission without ownership "resource": authorize would refuse every role before the resource is loaded'
+      : undefined;
+  }
+  if (!(OWNERSHIP_VALUES as readonly unknown[]).includes(ownership)) {
+    return 'declares an ownership other than "resource"';
+  }
+  return ownScoped ? undefined : "declares ownership with a permission that is not own-scoped";
 }
 
 /**
@@ -112,6 +192,27 @@ const SAFE_ROUTE_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS
 
 const registries = new WeakMap<FastifyInstance, RouteOptions[]>();
 
+/** The organization group of each app, set by `markOrganizationGroup`, and which recorded routes were registered inside it. */
+const groups = new WeakMap<FastifyInstance, FastifyInstance>();
+const inGroupRoutes = new WeakSet<RouteOptions>();
+
+/**
+ * Called by the organization group with its own scope; one group per app. `onRoute` hooks run with `this` set to the instance
+ * the route is registered on, and Fastify makes a child scope with `Object.create(parent)` (5.12.7: lib/route.js and
+ * lib/plugin-override.js), so "inside the group" is the group itself or any scope below it. A test pins both facts.
+ */
+export function markOrganizationGroup(root: FastifyInstance, group: FastifyInstance): void {
+  if (groups.has(root)) throw new Error("the organization group is registered twice");
+  groups.set(root, group);
+}
+
+function insideGroup(root: FastifyInstance, scope: FastifyInstance): boolean {
+  const group = groups.get(root);
+  return (
+    group !== undefined && (scope === group || Object.prototype.isPrototypeOf.call(group, scope))
+  );
+}
+
 /**
  * Installs the hook. It must be the first thing done to the app: a route registered before this call is never seen (note N67,
  * the negative control). Throwing here aborts the registration: at the root the throw comes out of `app.get()` itself; inside an
@@ -122,11 +223,14 @@ export function installRoutePolicy(app: FastifyInstance): void {
   // The options objects are kept, not copies: the root hook runs BEFORE a child scope's own onRoute hook edits `config`.
   const recorded: RouteOptions[] = [];
   registries.set(app, recorded);
-  app.addHook("onRoute", (options) => {
+  app.addHook("onRoute", function checkRoute(this: FastifyInstance, options) {
     const earlier = [...recorded];
     recorded.push(options);
+    const inGroup = insideGroup(app, this);
+    if (inGroup) inGroupRoutes.add(options);
     const problem =
       policyProblem(options.config?.policy) ??
+      organizationProblem(options, inGroup) ??
       csrfDeclarationProblem(options.config?.policy, options.config?.csrf) ??
       methodProblem(options, earlier) ??
       rateLimitProblem(options.config?.rateLimit);
@@ -149,6 +253,31 @@ export function routeTable(app: FastifyInstance): RouteEntry[] {
           ? ("exempt" as const)
           : ("checked" as const),
       rateLimit: options.config?.rateLimit ?? [],
+      permission: options.config?.permission,
+      ownership: options.config?.ownership,
+      inOrganizationGroup: inGroupRoutes.has(options),
     })),
   );
 }
+
+/**
+ * ADR 0011 rule 7: the routes with no organization, kept on an explicit list, so adding one is a deliberate change. Each entry
+ * names the purpose of rule 7 it falls under. A test diffs the real app's route table against this list, both ways
+ * (apps/api/test/route-policy.test.ts). Two entries are NOT among the purposes rule 7 names; the ADR 0011 amendment of
+ * 2026-11-19 adds them: `/health` (liveness, no data) and change-password (the caller's own account, ADR 0013).
+ */
+export const NO_ORGANIZATION_ROUTES: Readonly<Record<string, string>> = {
+  "GET /health": "liveness (the ADR 0011 amendment of 2026-11-19)",
+  "HEAD /health": "liveness (the ADR 0011 amendment of 2026-11-19)",
+  "POST /auth/sign-up": "sign-up",
+  "POST /auth/verify": "email verification",
+  "POST /auth/resend-verification": "email verification",
+  "POST /auth/login": "login",
+  "POST /auth/logout": "logout",
+  "POST /auth/logout-all": "logout",
+  "GET /auth/me": "the current user",
+  "HEAD /auth/me": "the current user",
+  "POST /auth/forgot-password": "password reset",
+  "POST /auth/reset-password": "password reset",
+  "POST /auth/change-password": "the caller's own account (the ADR 0011 amendment of 2026-11-19)",
+};

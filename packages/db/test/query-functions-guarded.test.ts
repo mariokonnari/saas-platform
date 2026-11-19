@@ -46,10 +46,10 @@ const FROZEN_SNAPSHOT: readonly string[] = [
 /**
  * What is still unguarded. Remove an entry in the same commit that wraps its function. `projects.create`, `rename` and
  * `remove` left in audit foundation stop 4 (the owner's decision D4): they are audited and wrapped with the neutral
- * DataError, and `audit.record` was born guarded.
+ * DataError, and `audit.record` was born guarded. `verifyMembership` left in the authorization foundation's stop 2,
+ * wrapped with the same DataError (8 to 7).
  */
 const PENDING_UNGUARDED: readonly string[] = [
-  "verifyMembership",
   "unscoped.jobs.enqueue",
   "organization.jobs.enqueue",
   "organization.organization.get",
@@ -218,7 +218,7 @@ describe("the pending list is frozen", () => {
     () => {
       for (const entry of PENDING_UNGUARDED) expect(FROZEN_SNAPSHOT).toContain(entry);
       expect(new Set(PENDING_UNGUARDED).size).toBe(PENDING_UNGUARDED.length);
-      expect(PENDING_UNGUARDED.length).toBeLessThanOrEqual(8);
+      expect(PENDING_UNGUARDED.length).toBeLessThanOrEqual(7);
     },
   );
 });

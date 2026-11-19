@@ -9,7 +9,8 @@ import { installRequestGuards } from "./auth/guards.js";
 import { installRateLimiter } from "./auth/rate-limit.js";
 import { authRoutes } from "./auth/routes.js";
 import { createLoggerOptions } from "./logger.js";
-import { installRoutePolicy } from "./route-policy.js";
+import { organizationGroup } from "./organizations/group.js";
+import { installRoutePolicy, ORGANIZATION_PREFIX } from "./route-policy.js";
 import { installSecurityHeaders } from "./security-headers.js";
 
 export interface BuildAppOptions {
@@ -32,6 +33,12 @@ export interface BuildAppOptions {
    * and see what the policy and the headers do with it. Plugins must be `async` functions (note N67).
    */
   plugins?: readonly FastifyPluginAsync[];
+  /**
+   * Route plugins registered INSIDE the organization group, so the membership hook covers them (authorization foundation stop
+   * 2). The production organization routes are registered by this function itself; this seam lets a test add organization
+   * routes to the REAL app, like `plugins`, and main.ts cannot pass it (tools/test/api-wiring.test.ts pins the exact call).
+   */
+  organizationPlugins?: readonly FastifyPluginAsync[];
   /**
    * How many reverse proxies stand in front of the API (TRUSTED_PROXY_HOPS). Absent or 0: no proxy header is trusted and the client
    * address is the socket's. Fastify's `trustProxy` is never `true` (ADR 0013 D4), because `true` believes the first
@@ -91,6 +98,15 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   });
 
   void app.register(authRoutes({ database: options.database, session: options.session }));
+
+  // ADR 0011: every organization route lives in this one group, under its one prefix.
+  void app.register(
+    organizationGroup(app, {
+      database: options.database,
+      routes: [...(options.organizationPlugins ?? [])],
+    }),
+    { prefix: ORGANIZATION_PREFIX },
+  );
 
   for (const plugin of options.plugins ?? []) void app.register(plugin);
 

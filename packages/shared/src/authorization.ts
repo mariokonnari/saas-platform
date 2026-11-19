@@ -111,10 +111,7 @@ const ANY_SUFFIX = ":any";
  *   creator is the actor (both non-empty strings, compared exactly).
  */
 export function createAuthorizer(matrix: PermissionMatrix): Authorize {
-  const held = new Map<string, ReadonlySet<string>>();
-  for (const role of ROLES) {
-    if (Object.hasOwn(matrix, role)) held.set(role, new Set(matrix[role]));
-  }
+  const held = grantsByRole(matrix);
   const known = new Set<string>(PERMISSIONS);
 
   return (actor, permission, resource) => {
@@ -138,6 +135,46 @@ export function createAuthorizer(matrix: PermissionMatrix): Authorize {
 
 /** The one authorization function (ADR 0004 rule 1). */
 export const authorize: Authorize = createAuthorizer(PERMISSION_MATRIX);
+
+/** What each known role of a matrix lists, read with an own-property check (so `__proto__` lists nothing). */
+function grantsByRole(matrix: PermissionMatrix): Map<string, ReadonlySet<string>> {
+  const held = new Map<string, ReadonlySet<string>>();
+  for (const role of ROLES) {
+    if (Object.hasOwn(matrix, role)) held.set(role, new Set(matrix[role]));
+  }
+  return held;
+}
+
+export type HoldsAtSomeScope = (role: Role, permission: Permission) => boolean;
+
+/**
+ * "May this role hold this permission at ANY scope?" The organization group asks this, and not `authorize`, on a route
+ * that declares `ownership: "resource"` (authorization foundation stop 2, decision D5). `authorize` with no resource
+ * denies an `:own` permission to every role (ADR 0004 rule 3), so it cannot be the gate before the resource is loaded:
+ * it would refuse the member who created the project. This answers the earlier, weaker question, and the handler then
+ * asks `authorize(context, permission, resource)` with the row it loaded.
+ *
+ * NOT an authorization decision on its own: for an `:own` permission a `true` here means "possibly, depending on the
+ * resource". The rules: an unknown role or permission is `false`; a permission the role lists is `true`; an `:own`
+ * permission is also `true` when the role lists its `:any` twin. Nothing else.
+ */
+export function createHoldsAtSomeScope(matrix: PermissionMatrix): HoldsAtSomeScope {
+  const held = grantsByRole(matrix);
+  const known = new Set<string>(PERMISSIONS);
+  return (role, permission) => {
+    if (!known.has(permission)) return false;
+    const grants = held.get(role);
+    if (grants === undefined) return false;
+    if (grants.has(permission)) return true;
+    return (
+      permission.endsWith(OWN_SUFFIX) &&
+      grants.has(permission.slice(0, -OWN_SUFFIX.length) + ANY_SUFFIX)
+    );
+  };
+}
+
+/** The scope-free gate of an own-scoped route (see `createHoldsAtSomeScope`). */
+export const holdsAtSomeScope: HoldsAtSomeScope = createHoldsAtSomeScope(PERMISSION_MATRIX);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The role-assignment rules (ADR 0004 rule 4 and its confirmed defaults, approved with the matrix):

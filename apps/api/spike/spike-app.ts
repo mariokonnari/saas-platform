@@ -36,7 +36,7 @@ export function buildSpikeApp(options: SpikeAppOptions) {
   const registry = installRouteRegistry(app, {
     throwOnMissingPolicy: options.throwOnMissingPolicy ?? true,
   });
-  app.decorateRequest("organization", null);
+  app.decorateRequest("spikeOrganization", null);
 
   const handlerCalls: string[] = [];
   const note = (call: string) => handlerCalls.push(call);
@@ -52,7 +52,7 @@ export function buildSpikeApp(options: SpikeAppOptions) {
 
   app.get("/spike/me", { config: { spikePolicy: { kind: "authenticated" } } }, async (request) => {
     note("GET /spike/me");
-    return { organization: request.organization };
+    return { organization: request.spikeOrganization };
   });
 
   registerOrganizationRoutes(
@@ -70,8 +70,8 @@ export function buildSpikeApp(options: SpikeAppOptions) {
           note("GET project");
           const { projectId } = request.params as { projectId: string };
           return {
-            organizationId: request.organization?.id,
-            role: request.organization?.role,
+            organizationId: request.spikeOrganization?.id,
+            role: request.spikeOrganization?.role,
             projectId,
           };
         },
@@ -82,7 +82,7 @@ export function buildSpikeApp(options: SpikeAppOptions) {
         async (request) => {
           note("DELETE project");
           const { projectId } = request.params as { projectId: string };
-          return { deleted: projectId, organizationId: request.organization?.id };
+          return { deleted: projectId, organizationId: request.spikeOrganization?.id };
         },
       );
       group.patch(
@@ -90,7 +90,7 @@ export function buildSpikeApp(options: SpikeAppOptions) {
         { config: { spikePolicy: { kind: "organization", permission: "project:update" } } },
         async (request) => {
           note("PATCH project");
-          return { organizationId: request.organization?.id };
+          return { organizationId: request.spikeOrganization?.id };
         },
       );
       group.post(
@@ -110,7 +110,7 @@ export function buildSpikeApp(options: SpikeAppOptions) {
           note("POST project");
           return {
             created: (request.body as { name: string }).name,
-            organizationId: request.organization?.id,
+            organizationId: request.spikeOrganization?.id,
           };
         },
       );

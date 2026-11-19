@@ -6,6 +6,7 @@ import type { FastifyInstance, FastifyPluginAsync } from "fastify";
 import { buildApp } from "../../src/app.js";
 import { issueSession, setSessionCookie } from "../../src/auth/session.js";
 import { appOriginFrom, loadProcessEnv, sessionSettingsFrom } from "../../src/env.js";
+import { authorizeOwnedResource } from "../../src/organizations/membership-hook.js";
 import { routeTable } from "../../src/route-policy.js";
 
 // The real app with a few test-only routes, run as a child process by packages/db/test (the owner's decision, note N214). The database
@@ -125,6 +126,98 @@ const testRoutes: FastifyPluginAsync = async (scope) => {
   );
 };
 
+// Test-only organization routes (authorization foundation stop 2), registered INSIDE the real organization group through the
+// seam `organizationPlugins`, so the real membership hook, the real permission check and the real ownership guard run on them.
+// Each answers with what the hook put on the request, so a test sees the context the handler would get.
+const organizationTestRoutes: FastifyPluginAsync = async (group) => {
+  const context = (request: { organization: unknown }) => ({ organization: request.organization });
+  // audit:read: owners and admins only, so members and viewers are the 403 case.
+  group.get(
+    "/test/audit",
+    { config: { policy: "organization", permission: "audit:read" } },
+    async (r) => context(r),
+  );
+  group.post(
+    "/test/audit",
+    { config: { policy: "organization", permission: "audit:read" } },
+    async (r) => ({
+      ...context(r),
+      body: r.body,
+    }),
+  );
+  // member:read: every role.
+  group.get(
+    "/test/members",
+    { config: { policy: "organization", permission: "member:read" } },
+    async (r) => ({
+      ...context(r),
+      frozen: Object.isFrozen(r.organization),
+    }),
+  );
+  // project:create: owners, admins and members; a viewer is refused. The body comes back as the handler parsed it.
+  group.post(
+    "/test/echo",
+    { config: { policy: "organization", permission: "project:create" } },
+    async (r) => ({
+      body: r.body,
+    }),
+  );
+  // An own-scoped route (decision D5): the "resource" is named by the path, as a loaded row's creator would be.
+  group.get<{ Params: { creatorId: string } }>(
+    "/test/owned/:creatorId",
+    { config: { policy: "organization", permission: "project:update:own", ownership: "resource" } },
+    async (request, reply) =>
+      authorizeOwnedResource(request, { createdByUserId: request.params.creatorId })
+        ? { allowed: true }
+        : reply
+            .code(403)
+            .send({ error: { code: "forbidden", message: "Forbidden" }, requestId: request.id }),
+  );
+  // The same declaration, with a handler that FORGETS the resource check: the ownership guard must turn its 200 into a 500.
+  group.get(
+    "/test/owned-forgetful",
+    { config: { policy: "organization", permission: "project:update:own", ownership: "resource" } },
+    async () => ({ allowed: true }),
+  );
+  // Decision D2, made deterministic at the owner's approval of stop 2 (note N308): a nested scope's own `preParsing` hook runs
+  // AFTER the group's membership hook (Fastify runs a parent's hooks first), receives the stream that hook handed on, and
+  // records its state before anything else touches it: never put in flowing mode (`readableFlowing` still null: no resume,
+  // pipe or "data" listener), never read from (`readableDidRead` false), and no listener attached. The second route adds a
+  // hook BEFORE the probe that resumes the stream: the control that shows the probe can see a touch.
+  const streamStates = new WeakMap<object, unknown>();
+  const probe = async (request: object, _reply: unknown, payload: NodeJS.ReadableStream) => {
+    const stream = payload as NodeJS.ReadableStream & {
+      readableFlowing: boolean | null;
+      readableDidRead: boolean;
+    };
+    streamStates.set(request, {
+      flowing: stream.readableFlowing,
+      didRead: stream.readableDidRead,
+      dataListeners: stream.listenerCount("data"),
+      readableListeners: stream.listenerCount("readable"),
+    });
+    return payload;
+  };
+  const probeRoute = (scope: FastifyInstance, url: string) =>
+    scope.post(
+      url,
+      { config: { policy: "organization", permission: "member:read" } },
+      async (request) => ({ stream: streamStates.get(request), body: request.body }),
+    );
+  await group.register(async (scope) => {
+    scope.addHook("preParsing", probe);
+    probeRoute(scope, "/test/stream-probe");
+  });
+  await group.register(async (scope) => {
+    scope.addHook("preParsing", async (_request, _reply, payload) => {
+      payload.resume();
+      return payload;
+    });
+    scope.addHook("preParsing", probe);
+    probeRoute(scope, "/test/stream-probe-touched");
+  });
+};
+
 const root: FastifyInstance = buildApp({
   logLevel: env.LOG_LEVEL,
   trustProxyHops: env.TRUSTED_PROXY_HOPS,
@@ -133,6 +226,7 @@ const root: FastifyInstance = buildApp({
   appOrigin: appOriginFrom(env),
   rateLimitKey: env.RATE_LIMIT_KEY_SECRET,
   plugins: [testRoutes],
+  organizationPlugins: [organizationTestRoutes],
 });
 
 // As main.ts does before it listens, so the first unknown-account login costs what the others cost.

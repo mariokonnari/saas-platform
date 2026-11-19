@@ -6,6 +6,7 @@ import { join } from "node:path";
 import tseslint from "typescript-eslint";
 import relativeWorkspace from "./eslint-rules/relative-workspace.js";
 import roleName from "./eslint-rules/role-name.js";
+import verifiedContextCast from "./eslint-rules/verified-context-cast.js";
 
 // ---------------------------------------------------------------------------------------------
 // Boundary rules (ADR 0001 rule 7, ADR 0007 rule 1 and its apps/ops amendment) and the
@@ -360,6 +361,8 @@ const CODE_FILES = ["**/*.{js,mjs,cjs,ts,tsx}"];
 const TEST_FILES = ["**/*.test.{ts,tsx}", "**/test/**/*.{ts,tsx}"];
 /** The one file where a role may be compared by name (ADR 0004 rule 1). */
 export const AUTHORIZATION_MODULE = "packages/shared/src/authorization.ts";
+/** The one file that may cast to VerifiedContext: the file that issues it (ADR 0011 rule 3, decision D7). */
+export const CONTEXT_MODULE = "packages/db/src/context.ts";
 
 // What packages/db/src may not do (note N71). The tests under packages/db are outside this list on
 // purpose: they are not reachable through the package's `exports`.
@@ -897,6 +900,16 @@ export default defineConfig([
     ignores: [AUTHORIZATION_MODULE, ...TEST_FILES],
     plugins: { authz: roleName },
     rules: { "authz/no-role-check": "error" },
+  },
+  // Every code file but the context module and the tests: no cast to VerifiedContext (ADR 0011 rule 3, decision D7,
+  // `authz:verified-context-cast`, eslint-rules/verified-context-cast.js). Its own rule key, so no profile replaces it; the
+  // exempt module is named by its exact path, and tools/test/verified-context-cast-rule.test.ts checks this block.
+  {
+    name: "authz/verified-context-cast",
+    files: CODE_FILES,
+    ignores: [CONTEXT_MODULE, ...TEST_FILES],
+    plugins: { authzContext: verifiedContextCast },
+    rules: { "authzContext/no-verified-context-cast": "error" },
   },
   ...designBlocks,
   // Last, so that they replace the packages-db-src block for their one file (see boundaryRules).

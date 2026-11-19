@@ -207,13 +207,36 @@
       "name": "the permission matrix, authorize and the role-assignment rules: every role by every permission with no, own and someone else's resource, deny by default, own vs any, no escalation (ADR 0004; authorization foundation stop 1)",
       "workspace": "packages/shared",
       "files": ["src/authorization.test.ts"],
-      "minTests": 341
+      "minTests": 426
     },
     {
       "name": "the role-name lint ban is aimed at the real roles and the real authorization module (ADR 0004 rule 1; authorization foundation stop 1)",
       "workspace": "tools",
       "files": ["test/role-name-rule.test.ts"],
       "minTests": 28
+    },
+    {
+      "name": "the organization route registry: prefix, policy and group agree or the route is refused, one permission of the matrix, the no-organization list (ADR 0011 rules 1, 5 and 7; authorization foundation stop 2)",
+      "workspace": "apps/api",
+      "files": ["test/organization-routes.test.ts"],
+      "minTests": 34
+    },
+    {
+      "name": "the organization group through the real API: one 404 with one counted membership statement, the 401 first, one 403 body, the body never read, own-scoped routes, a context per request (ADR 0011 rules 2 to 4; decisions D2, D4 and D5; authorization foundation stop 2)",
+      "workspace": "packages/db",
+      "files": ["test/api-organizations.test.ts"],
+      "minTests": 25
+    },
+    {
+      "name": "who may call, cast to or keep a VerifiedContext, and who may read a role or name the matrix: the hook alone calls verifyMembership and reads the role, no cast outside context.ts, nothing outlives the request, the matrix named only in its module (register row 23; ADR 0011 rule 3; ADR 0004 rule 1; decision D7; authorization foundation stop 2)",
+      "workspace": "tools",
+      "files": [
+        "test/verify-membership-callers.test.ts",
+        "test/context-lifetime.test.ts",
+        "test/verified-context-cast-rule.test.ts",
+        "test/authorization-reach.test.ts"
+      ],
+      "minTests": 113
     }
   ]
 }

@@ -5,7 +5,9 @@ import {
   ROLE_ASSIGNMENT,
   authorize,
   createAuthorizer,
+  createHoldsAtSomeScope,
   createRoleAssignmentRules,
+  holdsAtSomeScope,
   mayChangeRole,
   mayInvite,
   mayRemoveMember,
@@ -510,4 +512,116 @@ describe("ADR 0004 rule 4: the role-assignment rules", () => {
       }
     },
   );
+});
+
+// The scope-free gate of an own-scoped route (authorization foundation stop 2, decision D5). The organization group asks
+// it, and not `authorize`, before the resource is loaded: `authorize` with no resource denies `:own` to every role (rule
+// 3 above), so as a gate it would refuse the member who created the project. By hand: Y holds it at some scope, - not.
+const EXPECTED_SOME_SCOPE: Record<Permission, Record<Role, "Y" | "-">> = {
+  "project:read": { owner: "Y", admin: "Y", member: "Y", viewer: "Y" },
+  "project:create": { owner: "Y", admin: "Y", member: "Y", viewer: "-" },
+  "project:update:any": { owner: "Y", admin: "Y", member: "-", viewer: "-" },
+  "project:update:own": { owner: "Y", admin: "Y", member: "Y", viewer: "-" },
+  "project:delete": { owner: "Y", admin: "Y", member: "-", viewer: "-" },
+  "member:read": { owner: "Y", admin: "Y", member: "Y", viewer: "Y" },
+  "member:update_role": { owner: "Y", admin: "Y", member: "-", viewer: "-" },
+  "member:remove": { owner: "Y", admin: "Y", member: "-", viewer: "-" },
+  "member:leave": { owner: "Y", admin: "Y", member: "Y", viewer: "Y" },
+  "invitation:read": { owner: "Y", admin: "Y", member: "-", viewer: "-" },
+  "invitation:create": { owner: "Y", admin: "Y", member: "-", viewer: "-" },
+  "invitation:revoke": { owner: "Y", admin: "Y", member: "-", viewer: "-" },
+  "settings:read": { owner: "Y", admin: "Y", member: "-", viewer: "-" },
+  "settings:update": { owner: "Y", admin: "Y", member: "-", viewer: "-" },
+  "organization:delete": { owner: "Y", admin: "-", member: "-", viewer: "-" },
+  "billing:manage": { owner: "Y", admin: "-", member: "-", viewer: "-" },
+  "audit:read": { owner: "Y", admin: "Y", member: "-", viewer: "-" },
+};
+
+describe("holdsAtSomeScope: may this role hold this permission at any scope (decision D5)", () => {
+  const scopeCells = PERMISSIONS.flatMap((permission) =>
+    ROLES.map((role) => ({ permission, role })),
+  );
+
+  it("the hand-written table covers every permission and every role (17 x 4 = 68 cells)", () => {
+    expect(Object.keys(EXPECTED_SOME_SCOPE)).toEqual([...PERMISSIONS]);
+    for (const permission of PERMISSIONS) {
+      expect(Object.keys(EXPECTED_SOME_SCOPE[permission])).toEqual([...ROLES]);
+    }
+    expect(scopeCells).toHaveLength(68);
+  });
+
+  it.each(scopeCells)("$role, $permission", ({ permission, role }) => {
+    expect(holdsAtSomeScope(role, permission)).toBe(EXPECTED_SOME_SCOPE[permission][role] === "Y");
+  });
+
+  it("agrees with the matrix table: a role holds a permission at some scope exactly when authorize allows it in at least one of the three contexts", () => {
+    for (const { permission, role } of scopeCells) {
+      const someContext = CONTEXTS.some((context) => expectedAllowed(permission, role, context));
+      expect(holdsAtSomeScope(role, permission), `${role} ${permission}`).toBe(someContext);
+    }
+  });
+
+  it("differs from authorize-without-a-resource ONLY on the own-scoped permission, which is why it exists", () => {
+    const differences = scopeCells
+      .filter(
+        ({ permission, role }) =>
+          holdsAtSomeScope(role, permission) !== authorize(actor(role), permission),
+      )
+      .map(({ permission, role }) => `${role} ${permission}`);
+    expect(differences).toEqual([
+      "owner project:update:own",
+      "admin project:update:own",
+      "member project:update:own",
+    ]);
+  });
+
+  it("is never a decision for an own-scoped permission: the member it admits is still refused someone else's resource", () => {
+    expect(holdsAtSomeScope("member", "project:update:own")).toBe(true);
+    expect(authorize(actor("member"), "project:update:own", RESOURCE["someone else's"])).toBe(
+      false,
+    );
+  });
+
+  it.each(["superuser", "", "__proto__", "constructor", "Owner"])(
+    "denies the unknown role %j everything",
+    (unknown) => {
+      for (const permission of PERMISSIONS) {
+        expect(holdsAtSomeScope(unknown as Role, permission)).toBe(false);
+      }
+    },
+  );
+
+  it.each([
+    "project:update",
+    "billing:read",
+    "project:delete:own",
+    "audit:read:own",
+    "",
+    "__proto__",
+    "constructor",
+  ])("denies the unknown permission %j to every role", (unknown) => {
+    for (const role of ROLES) expect(holdsAtSomeScope(role, unknown as Permission)).toBe(false);
+  });
+
+  it("deny by default over a hand-made matrix: an empty set holds nothing, and :own alone is held without its :any twin", () => {
+    const empty = createHoldsAtSomeScope({
+      owner: [],
+      admin: [],
+      member: [],
+      viewer: [],
+    } as PermissionMatrix);
+    for (const { permission, role } of scopeCells) expect(empty(role, permission)).toBe(false);
+
+    const ownOnly = createHoldsAtSomeScope({
+      owner: ["project:update:own"],
+      admin: ["project:update:any"],
+      member: [],
+      viewer: [],
+    } as PermissionMatrix);
+    expect(ownOnly("owner", "project:update:own")).toBe(true);
+    // Holding :own never satisfies :any, here as in authorize.
+    expect(ownOnly("owner", "project:update:any")).toBe(false);
+    expect(ownOnly("admin", "project:update:own")).toBe(true);
+    expect(ownOnly("member", "project:update:own")).toBe(false);
+  });
 });

@@ -1,6 +1,8 @@
 sequenceDiagram
     %% ADR 0013, stop 3b: one request through the guards, as built (apps/api, 2026-11-09). All of it runs in one preParsing hook, before a body byte is read.
-    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    %% Updated 2026-11-19 (authorization foundation stop 2): an organization route needs the session too, and then goes on to the
+    %% organization group's own hook (docs/diagrams/0011-request-sequence-preparsing.mmd). The copy embedded in
+    %% docs/adr/0013-auth-mechanics.md is the dated snapshot of 2026-11-09 and is not edited (CLAUDE.md rule 10).
     autonumber
     participant B as Browser
     participant G as Guards (preParsing hook)
@@ -14,7 +16,7 @@ sequenceDiagram
             G-->>B: 403 csrf_rejected, with no database read
         end
     end
-    alt the route's policy is session
+    alt the route's policy is session or organization
         Note over G: read the cookie. A malformed one is not looked up. Otherwise hash it with SHA-256
         G->>DB: findValid(digest, touch interval, idle lifetime)
         Note over DB: the database's now() decides expiry, on both clocks, and slides the idle expiry only when due
@@ -26,10 +28,10 @@ sequenceDiagram
             alt a non-safe method and X-CSRF-Token differs (compared in constant time)
                 G-->>B: 403 csrf_rejected
             end
-            Note over G: the request carries the identity
+            Note over G: the request carries the identity. An organization route then runs the group's membership and permission hook (ADR 0011, amendment of 2026-11-19)
         end
     else the route's policy is public
         Note over G,DB: the session table is never read
     end
     G->>H: the handler runs
-    H-->>B: the answer, with nosniff, and no-store under /auth
+    H-->>B: the answer, with nosniff, and no-store under /auth and /organizations

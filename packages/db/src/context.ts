@@ -1,5 +1,6 @@
 import type { Role } from "@saas/shared";
 import { and, eq } from "drizzle-orm";
+import { dataGuarded } from "./data-error.js";
 import { asRole, isUuid } from "./guards.js";
 import { readOnce, type Database } from "./handle.js";
 import { memberships } from "./schema/tables.js";
@@ -38,6 +39,10 @@ const issued = new WeakSet<object>();
  * different error.
  *
  * The context is built from the ROW, not from the arguments, so what it carries is what the database says.
+ *
+ * A failed statement leaves as a `DataError` (`verifyMembership failed (SQLSTATE)`) and nothing else: no message of the
+ * cause, so no organization or user id reaches a log line (authorization foundation stop 2; the frozen pending list of
+ * query-functions-guarded.test.ts lost this entry in the same change).
  */
 export async function verifyMembership(
   database: Database,
@@ -45,16 +50,18 @@ export async function verifyMembership(
   organizationId: string,
 ): Promise<VerifiedContext | null> {
   if (!isUuid(userId) || !isUuid(organizationId)) return null;
-  const rows = await readOnce(database, (db) =>
-    db
-      .select({
-        userId: memberships.userId,
-        organizationId: memberships.organizationId,
-        role: memberships.role,
-      })
-      .from(memberships)
-      .where(and(eq(memberships.userId, userId), eq(memberships.organizationId, organizationId)))
-      .limit(1),
+  const rows = await dataGuarded("verifyMembership", () =>
+    readOnce(database, (db) =>
+      db
+        .select({
+          userId: memberships.userId,
+          organizationId: memberships.organizationId,
+          role: memberships.role,
+        })
+        .from(memberships)
+        .where(and(eq(memberships.userId, userId), eq(memberships.organizationId, organizationId)))
+        .limit(1),
+    ),
   );
   const row = rows[0];
   if (row === undefined) return null;

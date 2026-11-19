@@ -183,7 +183,7 @@ describe("the hook, on a bare app", () => {
   });
 });
 
-describe('"webhook" is reserved, and every value that is not public or session is refused', () => {
+describe('"webhook" is reserved, and every value that is not public, session or organization is refused', () => {
   it('refuses "webhook" at the root and in a plugin, with a message that says why', async () => {
     const app = bare();
     expect(() =>
@@ -219,7 +219,7 @@ describe('"webhook" is reserved, and every value that is not public or session i
   ])("refuses %s", (_name, value) => {
     const app = bare();
     expect(() => app.get("/v", { config: { policy: value as never } }, async () => "x")).toThrow(
-      'Route GET /v declares a policy that is not "public" or "session"',
+      'Route GET /v declares a policy that is not "public", "session" or "organization"',
     );
   });
 
@@ -237,9 +237,10 @@ describe('"webhook" is reserved, and every value that is not public or session i
     expect(message).not.toContain(sentinel);
   });
 
-  it("policyProblem: the two allowed values pass, undefined does not", () => {
+  it("policyProblem: the three allowed values pass, undefined does not", () => {
     expect(policyProblem("public")).toBeUndefined();
     expect(policyProblem("session")).toBeUndefined();
+    expect(policyProblem("organization")).toBeUndefined();
     expect(policyProblem(undefined)).toBe("has no declared policy");
   });
 });

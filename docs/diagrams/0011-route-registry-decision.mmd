@@ -1,0 +1,26 @@
+flowchart TD
+    %% ADR 0011, amended 2026-11-19 (authorization foundation stop 2): what the registry refuses when a route is registered
+    %% (apps/api/src/route-policy.ts, organizationProblem). A refused route is not served: the throw comes out of the registering
+    %% call at the root, and out of app.ready() inside an async plugin. Source of the diagram embedded in the Amendments section of
+    %% docs/adr/0011-active-organization-selection.md. Keep this one and its embedded copy in sync.
+    R(["A route is registered"]) --> P{"policy is public, session<br/>or organization?"}
+    P -->|"no, or webhook"| X1["Refused (ADR 0013 rules)"]
+    P -->|"public or session"| N1{"declares a permission<br/>or ownership?"}
+    N1 -->|yes| X2["Refused: only organization may"]
+    N1 -->|no| N2{"URL under<br/>/organizations/:organizationId?"}
+    N2 -->|yes| X3["Refused: under the prefix<br/>but not organization"]
+    N2 -->|no| N3{"URL under /organizations/<br/>with another shape?"}
+    N3 -->|yes| X4["Refused: one organization prefix"]
+    N3 -->|no| N4{"registered inside<br/>the organization group?"}
+    N4 -->|yes| X5["Refused: in the group<br/>but not organization"]
+    N4 -->|no| OK1["Accepted; the CI diff holds it<br/>against the no-organization list (rule 7)"]
+    P -->|organization| O1{"URL under the prefix?"}
+    O1 -->|no| X6["Refused: not under the prefix"]
+    O1 -->|yes| O2{"registered inside the group<br/>(the group's scope or below it)?"}
+    O2 -->|no| X7["Refused: no membership check would run"]
+    O2 -->|yes| O3{"one permission<br/>of the matrix?"}
+    O3 -->|"none, unknown, wrong case"| X8["Refused"]
+    O3 -->|yes| O4{"own-scoped permission?"}
+    O4 -->|"yes, without ownership resource"| X9["Refused: authorize would refuse<br/>every role before the resource is loaded"]
+    O4 -->|"no, with ownership; or another ownership value"| X10["Refused: ownership is only resource,<br/>and only with an :own permission"]
+    O4 -->|"matching"| OK2["Accepted: the group's hook checks<br/>membership, then permission"]

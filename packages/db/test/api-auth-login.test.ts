@@ -583,69 +583,78 @@ describe("the real routes in the route table", () => {
       policy: string;
       csrf: string;
       rateLimit: string[];
+      inOrganizationGroup: boolean;
     }[];
     const auth = routes.filter(
       (route) => route.url.startsWith("/auth/") && route.method !== "HEAD",
     );
-    expect(auth).toEqual([
-      { method: "GET", url: "/auth/me", policy: "session", csrf: "safe", rateLimit: [] },
-      {
-        method: "POST",
-        url: "/auth/sign-up",
-        policy: "public",
-        csrf: "checked",
-        rateLimit: ["sign-up-address", "sign-up-account"],
-      },
-      {
-        method: "POST",
-        url: "/auth/verify",
-        policy: "public",
-        csrf: "checked",
-        rateLimit: ["verify-address"],
-      },
-      {
-        method: "POST",
-        url: "/auth/login",
-        policy: "public",
-        csrf: "checked",
-        rateLimit: ["login-address", "login-account"],
-      },
-      { method: "POST", url: "/auth/logout", policy: "session", csrf: "checked", rateLimit: [] },
-      {
-        method: "POST",
-        url: "/auth/forgot-password",
-        policy: "public",
-        csrf: "checked",
-        rateLimit: ["forgot-address", "forgot-account"],
-      },
-      {
-        method: "POST",
-        url: "/auth/resend-verification",
-        policy: "public",
-        csrf: "checked",
-        rateLimit: ["resend-address", "resend-account"],
-      },
-      {
-        method: "POST",
-        url: "/auth/reset-password",
-        policy: "public",
-        csrf: "checked",
-        rateLimit: ["reset-address"],
-      },
-      {
-        method: "POST",
-        url: "/auth/change-password",
-        policy: "session",
-        csrf: "checked",
-        rateLimit: ["change-password-account"],
-      },
-      {
-        method: "POST",
-        url: "/auth/logout-all",
-        policy: "session",
-        csrf: "checked",
-        rateLimit: [],
-      },
-    ]);
+    // Since the authorization foundation's stop 2 every entry also says whether the route is in the organization group (none of
+    // these is, and none declares a permission or ownership, so those two keys are absent from the JSON).
+    const outsideTheGroup = <T extends object>(route: T) => ({
+      ...route,
+      inOrganizationGroup: false,
+    });
+    expect(auth).toEqual(
+      [
+        { method: "GET", url: "/auth/me", policy: "session", csrf: "safe", rateLimit: [] },
+        {
+          method: "POST",
+          url: "/auth/sign-up",
+          policy: "public",
+          csrf: "checked",
+          rateLimit: ["sign-up-address", "sign-up-account"],
+        },
+        {
+          method: "POST",
+          url: "/auth/verify",
+          policy: "public",
+          csrf: "checked",
+          rateLimit: ["verify-address"],
+        },
+        {
+          method: "POST",
+          url: "/auth/login",
+          policy: "public",
+          csrf: "checked",
+          rateLimit: ["login-address", "login-account"],
+        },
+        { method: "POST", url: "/auth/logout", policy: "session", csrf: "checked", rateLimit: [] },
+        {
+          method: "POST",
+          url: "/auth/forgot-password",
+          policy: "public",
+          csrf: "checked",
+          rateLimit: ["forgot-address", "forgot-account"],
+        },
+        {
+          method: "POST",
+          url: "/auth/resend-verification",
+          policy: "public",
+          csrf: "checked",
+          rateLimit: ["resend-address", "resend-account"],
+        },
+        {
+          method: "POST",
+          url: "/auth/reset-password",
+          policy: "public",
+          csrf: "checked",
+          rateLimit: ["reset-address"],
+        },
+        {
+          method: "POST",
+          url: "/auth/change-password",
+          policy: "session",
+          csrf: "checked",
+          rateLimit: ["change-password-account"],
+        },
+        {
+          method: "POST",
+          url: "/auth/logout-all",
+          policy: "session",
+          csrf: "checked",
+          rateLimit: [],
+        },
+      ].map(outsideTheGroup),
+    );
   });
 });
