@@ -36,25 +36,22 @@ export function registerStripeWebhook(
 
     // No route policy: the spike app has no registry since S8 was retired (brief note N316); the real Stripe route will
     // declare the `webhook` policy that the real registry reserves today.
-    scope.post(
-      "/webhooks/stripe",
-      async (request, reply) => {
-        const header = request.headers["stripe-signature"];
-        try {
-          const event = Stripe.webhooks.constructEvent(
-            request.body as Buffer,
-            typeof header === "string" ? header : "",
-            secret,
-          );
-          return { received: true, id: event.id };
-        } catch {
-          // The error is NOT logged and NOT passed on: Stripe's signature error carries the signature
-          // header and the whole payload as properties, and the global error handler would log them.
-          // A fixed message says that a request was rejected, and nothing about why.
-          request.log.warn("webhook rejected: signature check failed");
-          return reply.code(400).send(errorBody(400, request.id));
-        }
-      },
-    );
+    scope.post("/webhooks/stripe", async (request, reply) => {
+      const header = request.headers["stripe-signature"];
+      try {
+        const event = Stripe.webhooks.constructEvent(
+          request.body as Buffer,
+          typeof header === "string" ? header : "",
+          secret,
+        );
+        return { received: true, id: event.id };
+      } catch {
+        // The error is NOT logged and NOT passed on: Stripe's signature error carries the signature
+        // header and the whole payload as properties, and the global error handler would log them.
+        // A fixed message says that a request was rejected, and nothing about why.
+        request.log.warn("webhook rejected: signature check failed");
+        return reply.code(400).send(errorBody(400, request.id));
+      }
+    });
   });
 }
