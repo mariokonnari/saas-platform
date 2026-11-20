@@ -1,10 +1,14 @@
 flowchart TD
     %% ADR 0013, stop 3a: how a route is admitted and what every response carries, as built (apps/api, 2026-11-08).
     %% Registration time (buildApp installs the hook BEFORE any route) and request time (the onSend hook).
-    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    %% Updated 2026-11-19 (authorization foundation stop 2): the organization policy and no-store under /organizations. Its own
+    %% checks are docs/diagrams/0011-route-registry-decision.mmd. The copy embedded in docs/adr/0013-auth-mechanics.md is the dated
+    %% snapshot of 2026-11-08 and is not edited (CLAUDE.md rule 10).
     subgraph REG["At registration: buildApp installs the onRoute hook first, then registers routes"]
-        A["A route is registered<br/>app.get, a plugin route, or all()"] --> B{"config.policy is exactly<br/>public or session?"}
-        B -->|yes| C["Recorded in the route table<br/>one entry per method, HEAD included"]
+        A["A route is registered<br/>app.get, a plugin route, or all()"] --> B{"config.policy is exactly<br/>public, session or organization?"}
+        B -->|yes| O{"the organization checks<br/>(prefix, group, permission; ADR 0011)<br/>pass?"}
+        O -->|yes| C["Recorded in the route table<br/>one entry per method, HEAD included"]
+        O -->|no| D
         B -->|"missing, unknown, null, a number,<br/>or webhook (reserved until Stripe)"| D["The hook throws, naming the method and the full URL<br/>never the value"]
         D --> E1["At the root: buildApp throws"]
         D --> E2["In an async plugin: app.ready() rejects, so main.ts never listens"]
@@ -14,7 +18,7 @@ flowchart TD
         R["A request"] --> H["A handler, an error, or the generic 404"]
         H --> S["onSend hook"]
         S --> S1["Always: X-Content-Type-Options nosniff"]
-        S --> S2{"Path is /auth or below?"}
+        S --> S2{"Path is /auth or /organizations,<br/>or below either?"}
         S2 -->|yes| S3["Cache-Control no-store, forced:<br/>a handler cannot loosen it"]
         S2 -->|no| S4["Cache-Control left to the handler"]
     end

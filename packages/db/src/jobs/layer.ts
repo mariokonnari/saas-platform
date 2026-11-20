@@ -157,7 +157,7 @@ export function createJobLayer<R extends QueueRegistry>(registry: R): JobLayer<R
 /** True when `value` is a context that `verifyMembership` issued. */
 function isIssuedContext(value: unknown): boolean {
   try {
-    assertIssued(value as VerifiedContext);
+    assertIssued(value);
     return true;
   } catch {
     return false;

@@ -41,6 +41,20 @@ export {
 } from "./auth-tokens.js";
 export { ROLES, roleSchema, type Role } from "./roles.js";
 export {
+  PERMISSIONS,
+  authorize,
+  holdsAtSomeScope,
+  mayChangeRole,
+  mayInvite,
+  mayRemoveMember,
+  mayRevokeInvitation,
+  type Actor,
+  type Authorize,
+  type HoldsAtSomeScope,
+  type OwnedResource,
+  type Permission,
+} from "./authorization.js";
+export {
   AUDIT_EVENTS,
   AUDIT_TARGETS,
   ORGANIZATION_SETTING_KEYS,
@@ -55,6 +69,14 @@ export {
   type ParsedAuditEvent,
   type UserAuditAction,
 } from "./audit.js";
+export {
+  AUDIT_EVENTS_PAGE_MAX,
+  auditEventSchema,
+  auditEventsQuerySchema,
+  auditEventsResponseSchema,
+  type AuditEventsQuery,
+  type AuditEventsResponse,
+} from "./audit-api.js";
 export {
   EMAIL_TEMPLATES,
   JOB_QUEUES,

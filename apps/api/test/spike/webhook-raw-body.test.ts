@@ -251,15 +251,12 @@ describe("the log contains neither the signature, nor the secret, nor the payloa
       extraRoutes: (root) => {
         void root.register(async (scope) => {
           scope.addContentTypeParser("application/json", { parseAs: "buffer" }, rawBodyParser);
-          scope.post(
-            "/unsafe/stripe",
-            { config: { spikePolicy: { kind: "public" } } },
-            async (request) =>
-              Stripe.webhooks.constructEvent(
-                request.body as Buffer,
-                String(request.headers["stripe-signature"]),
-                FAKE_SECRET,
-              ),
+          scope.post("/unsafe/stripe", async (request) =>
+            Stripe.webhooks.constructEvent(
+              request.body as Buffer,
+              String(request.headers["stripe-signature"]),
+              FAKE_SECRET,
+            ),
           );
         });
       },

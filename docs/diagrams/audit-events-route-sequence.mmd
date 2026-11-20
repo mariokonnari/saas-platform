@@ -1,0 +1,38 @@
+sequenceDiagram
+    %% Authorization foundation stop 3: the organization's audit log read through the real API (notes N309 to N312).
+    %% Source of the diagram embedded in docs/project-brief.md ("The audit log read, as built"). Keep the two in sync.
+    autonumber
+    actor B as Browser (same origin, session cookie)
+    participant Root as Root guards (preParsing): CSRF, then the session
+    participant Hook as Organization group hook (preParsing)
+    participant H as GET /organizations/:organizationId/audit-events
+    participant DB as PostgreSQL (runtime role)
+
+    B->>Root: GET .../audit-events?limit=2&action=project.created
+    alt no session, or an unknown or expired one
+        Root-->>B: 401 unauthorized (no membership statement)
+    end
+    Root->>Hook: the session's user
+    Hook->>DB: verifyMembership: ONE statement on memberships (none for a malformed id)
+    alt no row: a non-member, an unknown organization, a malformed id
+        Hook-->>B: 404 not_found, the body and headers of an unknown route
+    end
+    Hook->>Hook: authorize(context, "audit:read"): owners and admins
+    alt member or viewer
+        Hook-->>B: 403 forbidden, one fixed body that names no permission
+    end
+    Hook->>H: request.organization = the context, for this request only
+    H->>H: auditEventsQuerySchema (packages/shared): the six options, one string each, nothing else
+    alt an unknown or repeated parameter, a bad shape
+        H-->>B: 400 bad_request, one body that names no parameter and no value
+    end
+    H->>DB: withOrganization: BEGIN
+    H->>DB: scope.audit.list(options): one SELECT, the context's organization only
+    alt INVALID_INPUT from the data layer (30 February, a cursor it did not make)
+        H->>DB: ROLLBACK
+        H-->>B: the same 400 body
+    end
+    H->>DB: COMMIT, before any byte of the answer (a test holds it on the wire)
+    H->>H: auditEventsResponseSchema (strict): exactly the published fields
+    H-->>B: 200 { events, nextCursor }, Cache-Control: no-store, nothing about a person in the log
+    Note over B,DB: A cursor is a position, not a permission: a cursor or a filter from organization B, used on A's path,<br/>returns only A's events. Every route under the prefix gets these attacks from a test generated from the registry,<br/>cross-checked against an independent list of Fastify's routes.
