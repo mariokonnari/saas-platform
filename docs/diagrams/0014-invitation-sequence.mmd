@@ -1,0 +1,43 @@
+%% ADR 0014: an invitation end to end: create, the first tenant job, accept or register (decided 2026-11-20).
+%% Source of the diagram embedded in docs/adr/0014-organizations-and-invitations.md. Keep the copies in sync.
+sequenceDiagram
+    autonumber
+    actor A as Admin or owner
+    participant API as API (organization group)
+    participant DB as PostgreSQL
+    participant W as Worker (JobContext)
+    participant M as Mailbox
+    actor I as Invitee
+
+    A->>API: POST /organizations/:id/invitations {email, role}
+    Note over API: hook: session, membership, invitation:create
+    API->>DB: BEGIN, lock the organizations row FOR UPDATE
+    API->>DB: re-read the actor's membership under the lock, mayInvite on that fresh role
+    API->>DB: already a member? 409 already_member. Live invitation? 409 invitation_pending
+    API->>DB: INSERT invitation (token_hash null), audit invite.created, enqueue invitation.send {organizationId, invitationId}
+    API->>DB: COMMIT
+    API-->>A: 201, identical whether the address has an account or not
+    W->>DB: the job layer finds the organization and issues a JobContext (no user, no role)
+    W->>DB: load the invitation in that organization, gone or expired: no-op
+    W->>DB: verifyActor(invited_by): removed or no invitation:create? send nothing (D15)
+    W->>DB: UPDATE token_hash = SHA-256(new 32 random bytes), a retry replaces it
+    W->>M: email with /invitations/accept#token=... (the fragment never reaches a server)
+    M-->>I: opens the link, the page reads the token and scrubs the address bar
+    alt signed in as the invited address
+        I->>API: POST /invitations/accept {token} with a session
+        API->>DB: BEGIN, lock organizations, SELECT invitation WHERE token_hash AND live FOR UPDATE
+        API->>DB: INSERT membership with the invited role, audit invite.accepted, DELETE invitation, COMMIT
+        API-->>I: 200 {organizationId}
+    else signed in as another address
+        API-->>I: 403 invitation_for_another_account (the invited address is never shown)
+    else no account, or an unverified one (D2)
+        I->>API: POST /invitations/register {token, name, password}
+        API->>DB: BEGIN, read the live invitation by token_hash with no lock (unknown: 400 before any lock)
+        API->>DB: find or insert the users row by lower(invited email), lock it FOR NO KEY UPDATE
+        API->>DB: verified already? ROLLBACK, 409 log_in_to_accept (the invitation stays)
+        API->>DB: delete the row's live verification tokens, set the name, the credential and email_verified_at
+        API->>DB: lock organizations, SELECT invitation WHERE live FOR UPDATE, INSERT membership, audit, DELETE invitation, COMMIT
+        API-->>I: 201, the same for a new and an adopted row, no session: log in next
+    else bad, expired, revoked or used token
+        API-->>I: one 400 invalid_or_expired_invitation
+    end

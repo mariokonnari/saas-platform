@@ -1,0 +1,337 @@
+# ADR 0014: Organizations and invitations: memberships, the last owner, invitation tokens and the first tenant job
+
+- **Status:** Accepted
+- **Date:** 2026-11-20
+
+ADR 0002 decided the data model (global users, memberships carrying the role, invitations as a separate tenant-owned table) and left four things to this step: the mechanism of the last-owner rule (rule 9, "decided in the orgs phase"), the member list's field allowlist (rule 4, "defined with the members API"), the invitations table, and how an invited person joins. ADR 0004's matrix (amendment of 2026-11-17) left self-actions and the last owner to this step. ADR 0005 designed the tenant `JobContext` and left it to "the first real tenant job". This ADR decides them. The plan was presented on 2026-11-20 with options and the strongest argument against each recommendation; the owner approved it with the answers recorded below (brief notes N322 to N326). The visual identity (the plan's D1) is an ADR 0009 amendment, written in stop 1 when its contrast pairs are measured; the two new permissions (D10, D13) are an ADR 0004 amendment, written in the stop that changes the matrix; TanStack Query (D12) is what ADR 0013 D8 already said ("Query arrives with the first list screen").
+
+## Context
+
+Everyday analogy: a shared office building.
+- **The register at the front desk** (memberships) says who works on which floor and who holds which keys. Anyone on the floor can read the list of names, but only the floor managers see everyone's phone number (D13).
+- **The last keyholder** (the last owner) cannot hand in their key, because then nobody could ever open the floor again. Two keyholders handing in their keys at the same instant must not both succeed: the desk deals with one floor's key changes one at a time (the organization row lock, D5).
+- **An invitation** is a sealed envelope with a one-time key code, posted by a courier (the worker). The desk keeps only a fingerprint of the code (its hash), so a stolen register opens no door. The envelope is addressed to one person (D3), cannot make anyone a floor manager-in-chief (D4), expires in a week, and the courier does not deliver it if the person who sent it has left the building (D15).
+
+Constraints: ADR 0001 (every tenant query is scoped), ADR 0002 rules 4 to 9, ADR 0004 (the matrix and the role-assignment rules), ADR 0005 rules 3, 4 and 8 and its job-context design, ADR 0010 rules 7 to 9, 13 and 15, ADR 0011 rules 6 and 7, ADR 0013 (tokens, enumeration, the lock order, D1 B), `CLAUDE.md` rules 5, 6, 15 and 16, and the brief's exceptions register (rows 8, 10, 11, 12, 23 and 24).
+
+## Options and decisions
+
+Each decision lists the options, the choice, and the **strongest argument against** it.
+
+### D2: how a person with no account joins
+
+- **A. The invitation link counts as proof of the mailbox, and `POST /invitations/register {token, name, password}` creates the account** (chosen). One transaction creates or adopts the user, marks the address verified, stores the credential, inserts the membership and records the event. No session is created: the person logs in next (ADR 0013: no automatic login after a link).
+- **B. Sign up first, then reopen the invitation link.** Two emails and two clicks; the link may expire meanwhile.
+- **C. Carry the token through sign-up.** Rejected: the secret would wait in the browser across the verification round trip.
+- **Strongest argument against A:** a second path that sets a password, register row 12 grows to reach `users`, `auth_tokens` and `user_credentials`, and a token holder learns whether the invited address already has a verified account (the `409 log_in_to_accept`).
+- **Why accepted:** the token holder has proven the mailbox, which is exactly what verification proves, and they are the only person who can see the 409; the organization's admins learn nothing (ADR 0002 rule 5 holds at create).
+- **The owner's condition: an address with an UNVERIFIED account** (signed up, never verified, no credential: ADR 0013 "an unverified user can do nothing"). **Stated behaviour:** register **adopts** that row. The user id stays, so nothing else that points to it breaks. `email_verified_at` is set, the credential is the invitee's password, and the name becomes the one the invitee typed (whoever signed up first may not be the mailbox's owner: the pre-hijacking class of ADR 0013 D1, so the first name is not trusted). Every live token of that user is deleted in the same transaction, so the old verification email no longer works. The answer is the same `201` as for a brand-new person, so the token holder cannot tell the two cases apart. **Lock order:** the invitation is read with no lock (an unknown token stops before any lock), then the users row is found or inserted by `lower(email)` and locked, then `auth_tokens` and `user_credentials`, then the organization (the order of ADR 0013, then this ADR's). **Races, each a forced interleaving:**
+  - **Verification wins:** the person clicks the old verification link while register runs. Register finds the row verified, rolls back and answers `409 log_in_to_accept`, and the invitation stays.
+  - **Register wins:** the old link then answers ADR 0013's one `400`.
+  - **Sign-up against register for a new address:** one users row; the loser adopts or answers as above.
+  - **No `40P01`, no retry.**
+- **A verified account** (verified implies a credential, ADR 0013 D1 B; pinned as an assertion of the tests) gets `409 log_in_to_accept`, and the invitation stays.
+
+### D3: the invitation is bound to the invited address
+
+- **Chosen:** `POST /invitations/accept {token}` needs a session whose user's `lower(email)` equals the invitation's. A different account gets `403 invitation_for_another_account`, which never shows the invited address.
+- **Alternative:** any signed-in holder of the link may accept (a forwarded link becomes a membership).
+- **Strongest argument against:** a person with two addresses cannot accept with the other one; the admin must invite that address instead.
+
+### D4: an invitation never grants owner
+
+- **Chosen:** the `role` CHECK allows `admin`, `member` and `viewer`; an owner is made by promotion (`member:update_role`) of an existing member.
+- **Strongest argument against:** the approved role-assignment rules allow an owner to grant `owner`, so this narrows them on purpose for one path. **Why accepted:** a leaked or forwarded link must never become ownership.
+
+### D5: the last-owner rule, enforced with data
+
+- **A. Lock the organizations row `FOR UPDATE` at the start of every transaction that changes memberships or invitations** (chosen). Under the lock, re-read the actor's and the target's memberships (the hook's role was read outside the transaction, F7) and count the owners before demote, remove and leave. A change that would leave zero owners is `409 last_owner`.
+- **B. SERIALIZABLE with a retry.** Correct, but a retry loop hides deadlocks and makes every path's tests probabilistic.
+- **C. Lock every owner row.** Narrower, but it misses an INSERT path, so the order of locks depends on the data.
+- **Strongest argument against A:** it serializes every membership and invitation write of one organization. **Why accepted:** these writes are rare and human-paced. One mutex per organization gives one order that a reviewer can check by reading.
+- **Self-actions:**
+  - An admin cannot change their own role (the reading of ADR 0004's amendment).
+  - Nobody removes themselves through `member:remove`: leaving is `DELETE …/membership` (`member:leave`).
+  - An owner may demote or remove another owner while one owner remains.
+
+### D6: auditing writes that have no verified context
+
+- **Chosen:** `createOrganization` and the accept and register paths record through a writer that is **private to the data package**. It takes the membership row the transaction has just inserted as the actor (organization, user, role), never caller values. A scan limits its callers to those functions.
+- **Alternative:** a second issuer of `VerifiedContext` (row 23 widened).
+- **Strongest argument against:** a second way into the writer. **Why accepted:** it widens nothing that a request can reach, and the actor still comes from a row, not from input.
+
+### D7: the writer checks the target
+
+- **Chosen:** in the same statement, `scope.audit.record` checks the target:
+  - a `user` target must have a membership in the context's organization;
+  - an `invitation` or `project` target must be a row of that organization.
+  - Otherwise nothing is written and the call fails.
+- **The ordering rule this brings:** every caller records **after** an INSERT or UPDATE and **before** a DELETE, so the target exists when it is recorded. `projects.remove` is reordered to match.
+- **Strongest argument against:** it couples the writer to three tenant tables, and the ordering rule binds every caller. **Why accepted:** the landing row (N271) asked for the check "once, inside record", and a wrong order fails at once in tests.
+
+### D8: the invitee's snapshot and its erasure
+
+- **Chosen:** for an `invitation` target, the writer copies the address from the invitation row in the same statement. There is no user id, so a caller cannot forge the snapshot.
+- **Erasure:** `ops erasure --email-stdin` reads the address from standard input, never from the command line or the shell history. It adds a second lookup, `lower(email) = lower($1) AND subject_user_id IS NULL`, and still deletes one organization at a time.
+- **Not possible:** filling the user id later. `audit_subjects` refuses UPDATE for every role (F5).
+- **Alternative:** no address snapshot for an invitee, which needs an amendment to ADR 0010 rule 8.
+- **Strongest argument against:** an operator types a person's address into a terminal.
+
+### D9: no cleanup sweep now
+
+- **Chosen:** accepting and revoking delete the invitation row (the audit log keeps the history). An expired row stays and is shown as "Expired". It is replaced when the same address is invited again (in the same transaction), or revoked. No cross-organization job is built: register row 8 stays Pending, and ADR 0012 stays reserved.
+- **Strongest argument against:** an expired invitation keeps a person's address indefinitely.
+- **The owner's addition:** a landing row for the hardening step. Cleaning expired invitations is cross-organization maintenance, the ADR 0012 decision.
+
+### D11: `organization:delete` is not built in this step
+
+- An organization with any audit event cannot be hard-deleted (`audit_logs.organization_id` is `RESTRICT` and the log is append-only, F4). Deleting one needs soft deletion, audit retention running out, Stripe cancellation and session effects: its own ADR, after the Stripe step.
+- **Stated limit:** a sole owner cannot leave (D5), so they cannot leave a workspace they no longer want.
+- **Strongest argument against:** that limit is visible to a user and is an obvious interview question.
+
+### D13: who sees members' email addresses
+
+- **The owner's change to the plan:**
+  - The member list returns `userId`, `name`, `role` and `joinedAt` to every member.
+  - It adds `email` only for a role holding a new permission, `member:read_email` (owner and admin, the roles that manage members).
+  - The permission is added in the same ADR 0004 amendment as `organization:read` (D10) and pinned by the matrix test.
+- **ADR 0002 rule 4's allowlist is therefore per permission:**
+  - The API builds the response from the permission, never from a role name (the `authz:role-name` ban).
+  - A test asserts that a member's and a viewer's response has no `email` key at any depth.
+- **Strongest argument against:** two shapes of one route, and a member cannot tell two people who share a name apart.
+
+### D14 and D15
+
+- **D14:** this ADR, plus dated amendments of 0004, 0005, 0009, 0010 and 0011, each written in the stop that builds it.
+- **D15:** if the inviter was removed, or lost `invitation:create`, before the job ran, `verifyActor()` returns `null` and nothing is sent. The invitations list shows "Not sent" (the row has no token hash). **Strongest argument against:** a valid invitation silently never arrives; an admin must revoke it and invite again.
+
+## The data
+
+`invitations`, tenant-owned (diagram 1). What each column and constraint prevents:
+
+| Column or constraint | Prevents |
+|---|---|
+| `UNIQUE (organization_id, id)` | An id from another organization found by a lookup in this one (ADR 0011 rule 6) |
+| `organization_id` NOT NULL, FK `RESTRICT` | A row with no tenant |
+| `email`, the `users` CHECK (no whitespace or control characters, 3 to 254 characters) | Header and log injection, oversized input |
+| `UNIQUE (organization_id, lower(email))` | Two live invitations to one address: an email-bombing amplifier (`409 invitation_pending`) |
+| `role` CHECK in `admin`, `member`, `viewer` | A link that makes an owner (D4) |
+| `token_hash bytea` UNIQUE, `octet_length = 32`, nullable until the job issues it | A database leak producing working links; a token in a job payload (ADR 0005 rule 3) |
+| `invited_by_user_id` FK `users RESTRICT`, from the context | A forged inviter |
+| `expires_at` = `created_at + 7 days` on the database clock, `CHECK (expires_at > created_at)` | A client choosing the expiry |
+
+- **Grants for the runtime role:** `SELECT`, `INSERT`, `UPDATE (token_hash)` and `DELETE`, nothing else (the grants manifest).
+- **memberships:** `UPDATE (role)` and `DELETE`, after a check of what migration 0002 already grants.
+- **The new index:** on `memberships (user_id)`, for `listMyOrganizations`, plus a catalog test that lists every foreign-key column no index leads with, against an allowlist with reasons.
+
+**Single use and expiry.** Accept and register select the live row (`token_hash = $1 AND expires_at > now()`) `FOR UPDATE` under the organization lock, then delete it in the same transaction. A second accept of the same token waits for the lock, then finds nothing, and gets the one `400`.
+
+**The one lock order** (diagram 3):
+1. The users row, then `auth_tokens`, `user_credentials` and `sessions` (ADR 0013; the register path only).
+2. The organizations row, `FOR UPDATE`: the organization's mutex, taken by every write of memberships, invitations or the organization's settings.
+3. The organization's memberships and invitations, in each path's statement order. Every path that takes these row locks holds the mutex, so they cannot cross.
+4. `audit_logs`, then `audit_subjects` (the writer).
+- **The invitation job** takes only its invitations row (`UPDATE token_hash`) and holds nothing else, so it can wait but never closes a cycle.
+- **No retry on `40P01`.** A path that breaks this order must fail loudly.
+
+## Flows, routes and what a stranger learns
+
+| Route | Policy | Answers |
+|---|---|---|
+| `GET /organizations` | session, no organization | the caller's memberships only (register row 10) |
+| `POST /organizations {name}` | session, no organization | `201`; the creator is the owner and `membership.added {role: owner}` is recorded (row 11; no new event, F6) |
+| `POST /invitations/preview {token}` | public | the organization's name and the role, or the one `400` |
+| `POST /invitations/accept {token}` | session, no organization | `200 {organizationId}`, `403 invitation_for_another_account`, `409 already_member` (unreachable today, tested on a seeded row; the invitation stays), or the one `400` |
+| `POST /invitations/register {token, name, password}` | public | `201` (new or adopted), `409 log_in_to_accept`, the one `400`, the password rules of ADR 0013 |
+| `GET …/membership` | `organization:read` (all four roles) | the caller's role and the permissions `authorize` grants it |
+| `GET …/members` | `member:read`; `email` with `member:read_email` | the D13 allowlist |
+| `PATCH …/members/:userId {role}`, `DELETE …/members/:userId`, `DELETE …/membership` | `member:update_role`, `member:remove`, `member:leave` | `204`, `403`, `409 last_owner` |
+| `GET`, `POST …/invitations`, `DELETE …/invitations/:invitationId` | `invitation:read`, `invitation:create`, `invitation:revoke` | `201` identical for an address with or without an account; `409 already_member` and `409 invitation_pending` (both reveal only what an admin can already see) |
+| `GET`, `PATCH …/settings {name}` | `settings:read`, `settings:update` | `organization.settings_changed {changed: ["name"]}` |
+
+**A stranger learns nothing new:**
+- Any organization path gives the same 404.
+- Every bad, expired, revoked or used token gives one `400 invalid_or_expired_invitation`.
+- Nobody holding the link is ever shown the invited address.
+- The preview shows only the organization's name and the role.
+
+**Rate limits**, in the existing Postgres limiter, with constants in `packages/shared`:
+
+| Bucket | Limit |
+|---|---|
+| Invitation create, per organization | 50 per day |
+| Invitation create, per actor | 20 per hour |
+| Organization create, per user | 10 per day |
+| Preview, accept and register, per client address | 30 per 15 minutes |
+
+**The first tenant job.** `invitation.send {organizationId, invitationId}` is enqueued in the create transaction, with the `organizationId` taken from the context.
+- The job layer issues a `JobContext`: the organization only, no user, no role, recorded in a private `WeakSet`, refused if forged, cast or copied (register row 24).
+- The handler loads the invitation in that organization; one that is gone or expired is a no-op.
+- It calls `verifyActor(invited_by)` (D15).
+- It makes a 32-byte token, stores its SHA-256, and sends `/invitations/accept#token=…`. The token is in the fragment, as in ADR 0013 D1 rule 1. A retry replaces the hash, so only the newest link works.
+- No audit event is written by the job, so the system-actor writer stays open for the Stripe step.
+
+## Consequences
+
+- **Easier:** every membership change has one decision path (diagram 3) and one lock order; the leak test generated from the registry attacks every new organization route automatically.
+- **Harder:**
+  - every new membership or invitation path must take the organization lock first, and keep the "record after an insert, before a delete" order;
+  - the member list has two shapes;
+  - a sole owner is stuck until organization deletion exists.
+- **Known risks and gaps:**
+  - The invitation and registration path is the riskiest code of the step.
+  - Expired invitations keep addresses (a hardening landing row, ADR 0012).
+  - Organization deletion is later (D11).
+  - Resending an invitation means revoke, then invite again.
+  - Ownership transfer means promote, then leave.
+- **Required tests** (each with a negative control and a mutation of the real file):
+  - **Cross-tenant:** the leak model for `invitations` (get, list, revoke and token issue, attacked from organization B); the generated HTTP attacks on every route under the prefix; hand-written cross-user tests for the five routes outside it.
+  - **The last owner, under forced interleavings:** two owners demoting each other leave one owner; the same for leave against remove; accept against revoke; two accepts of one token; two creates for one address. Lock order pinned, and no `40P01`.
+  - **Escalation:** an admin cannot invite, promote to or act on `owner` or `admin`; an invitation never changes an existing member's role.
+  - **The invitation response:** identical with and without an account (ADR 0002 rule 5).
+  - **D2's unverified-account adoption** and its three races.
+  - **D3:** a different account cannot accept.
+  - **D13:** no email key for a member or a viewer.
+  - **The `JobContext`:** forged, cast and copied contexts refused; the issuer scan; the removed-actor test (D15).
+  - **D7:** a target of another organization refused inside `record`.
+  - **D8:** an invitee's snapshot found and erased, with another organization's rows untouched.
+  - **Rate limits:** each limit's 429.
+
+## Diagrams
+
+**1. The data** (source: [docs/diagrams/0014-invitations-er.mmd](../diagrams/0014-invitations-er.mmd)):
+
+```mermaid
+%% ADR 0014: the data of organizations, memberships and invitations (decided 2026-11-20, built from stop 2 of the orgs-and-invites step).
+%% Source of the diagram embedded in docs/adr/0014-organizations-and-invitations.md. Keep the copies in sync.
+erDiagram
+    users ||--o{ memberships : "joins through"
+    organizations ||--o{ memberships : "has"
+    organizations ||--o{ invitations : "has pending"
+    users ||--o{ invitations : "invited_by"
+    organizations ||--o{ audit_logs : "records"
+    audit_logs ||--o{ audit_subjects : "snapshots"
+
+    users {
+        uuid id PK
+        text email "unique on lower(email)"
+        text name
+        timestamptz email_verified_at "null until the mailbox is proven"
+    }
+    organizations {
+        uuid id PK
+        text name "non-blank, at most 200"
+        timestamptz updated_at
+    }
+    memberships {
+        uuid id PK
+        uuid organization_id FK "RESTRICT"
+        uuid user_id FK "RESTRICT, a new index leads with it"
+        text role "owner, admin, member, viewer"
+        timestamptz created_at "joined date"
+    }
+    invitations {
+        uuid id PK "UNIQUE (organization_id, id) for composite lookups"
+        uuid organization_id FK "RESTRICT"
+        text email "the users CHECK, UNIQUE (organization_id, lower(email))"
+        text role "admin, member, viewer: never owner (D4)"
+        bytea token_hash "SHA-256, 32 bytes, UNIQUE, null until the job issues it"
+        uuid invited_by_user_id FK "RESTRICT, from the context, never the body"
+        timestamptz created_at "database clock"
+        timestamptz expires_at "created_at + 7 days, CHECK expires_at > created_at"
+    }
+    audit_logs {
+        uuid id PK
+        uuid organization_id FK "RESTRICT: an organization with an event cannot be hard-deleted (F4)"
+        text action "membership.added, role.changed, invite.created, ..."
+    }
+    audit_subjects {
+        uuid audit_log_id FK
+        uuid subject_user_id "null for an invitee with no account"
+        text email "the invitee's address, copied by the writer from the invitation row (D8)"
+    }
+```
+
+**2. An invitation end to end** (source: [docs/diagrams/0014-invitation-sequence.mmd](../diagrams/0014-invitation-sequence.mmd)):
+
+```mermaid
+%% ADR 0014: an invitation end to end: create, the first tenant job, accept or register (decided 2026-11-20).
+%% Source of the diagram embedded in docs/adr/0014-organizations-and-invitations.md. Keep the copies in sync.
+sequenceDiagram
+    autonumber
+    actor A as Admin or owner
+    participant API as API (organization group)
+    participant DB as PostgreSQL
+    participant W as Worker (JobContext)
+    participant M as Mailbox
+    actor I as Invitee
+
+    A->>API: POST /organizations/:id/invitations {email, role}
+    Note over API: hook: session, membership, invitation:create
+    API->>DB: BEGIN, lock the organizations row FOR UPDATE
+    API->>DB: re-read the actor's membership under the lock, mayInvite on that fresh role
+    API->>DB: already a member? 409 already_member. Live invitation? 409 invitation_pending
+    API->>DB: INSERT invitation (token_hash null), audit invite.created, enqueue invitation.send {organizationId, invitationId}
+    API->>DB: COMMIT
+    API-->>A: 201, identical whether the address has an account or not
+    W->>DB: the job layer finds the organization and issues a JobContext (no user, no role)
+    W->>DB: load the invitation in that organization, gone or expired: no-op
+    W->>DB: verifyActor(invited_by): removed or no invitation:create? send nothing (D15)
+    W->>DB: UPDATE token_hash = SHA-256(new 32 random bytes), a retry replaces it
+    W->>M: email with /invitations/accept#token=... (the fragment never reaches a server)
+    M-->>I: opens the link, the page reads the token and scrubs the address bar
+    alt signed in as the invited address
+        I->>API: POST /invitations/accept {token} with a session
+        API->>DB: BEGIN, lock organizations, SELECT invitation WHERE token_hash AND live FOR UPDATE
+        API->>DB: INSERT membership with the invited role, audit invite.accepted, DELETE invitation, COMMIT
+        API-->>I: 200 {organizationId}
+    else signed in as another address
+        API-->>I: 403 invitation_for_another_account (the invited address is never shown)
+    else no account, or an unverified one (D2)
+        I->>API: POST /invitations/register {token, name, password}
+        API->>DB: BEGIN, read the live invitation by token_hash with no lock (unknown: 400 before any lock)
+        API->>DB: find or insert the users row by lower(invited email), lock it FOR NO KEY UPDATE
+        API->>DB: verified already? ROLLBACK, 409 log_in_to_accept (the invitation stays)
+        API->>DB: delete the row's live verification tokens, set the name, the credential and email_verified_at
+        API->>DB: lock organizations, SELECT invitation WHERE live FOR UPDATE, INSERT membership, audit, DELETE invitation, COMMIT
+        API-->>I: 201, the same for a new and an adopted row, no session: log in next
+    else bad, expired, revoked or used token
+        API-->>I: one 400 invalid_or_expired_invitation
+    end
+```
+
+**3. How a membership write decides, and the lock order** (source: [docs/diagrams/0014-membership-change-decision.mmd](../diagrams/0014-membership-change-decision.mmd)):
+
+```mermaid
+%% ADR 0014: how every membership or invitation write decides, and the one lock order (decided 2026-11-20, D5 and D7).
+%% Source of the diagram embedded in docs/adr/0014-organizations-and-invitations.md. Keep the copies in sync.
+flowchart TD
+    S(["A write under /organizations/:organizationId:<br/>change a role, remove, leave,<br/>invite, revoke, rename"]) --> H{"The group's hook:<br/>session, membership, permission<br/>(read outside the transaction)"}
+    T(["Accept or register: outside the group,<br/>the token decides (the invited role,<br/>never owner: no role rule to check)"]) --> U
+    H -->|"stranger"| N404["404, identical for every stranger"]
+    H -->|"member without the permission"| N403["403, one fixed body"]
+    H -->|"passes"| U{"BEGIN. Does the path touch a users row?<br/>(register only)"}
+    U -->|yes| LU["Lock users, then auth_tokens<br/>and user_credentials (ADR 0013 order)"] --> LO
+    U -->|no| LO["Lock the organizations row FOR UPDATE<br/>(the organization's one mutex)"]
+    LO --> RR["Re-read the actor's and the target's memberships<br/>under the lock: the hook's role may be stale (F7)"]
+    RR --> RA{"Role-assignment rules on the fresh rows:<br/>mayChangeRole, mayRemoveMember,<br/>mayInvite, mayRevokeInvitation"}
+    RA -->|no| F403["403, nothing written"]
+    RA -->|"yes (accept and register<br/>skip to the write)"| LOW{"Demote, remove or leave:<br/>would the organization<br/>have zero owners afterwards?"}
+    LOW -->|yes| F409["409 last_owner, nothing written"]
+    LOW -->|no| WR["The write and its event, ordered so the target exists when recorded:<br/>an INSERT or UPDATE, then scope.audit.record<br/>or scope.audit.record, then a DELETE"]
+    WR --> AU["The writer checks the target exists in this organization (D7)<br/>and snapshots an invitee's address from the invitation row (D8)"]
+    AU --> C["COMMIT: audit_logs, then audit_subjects<br/>are locked last, by the writer"]
+    J(["invitation.send job"]) --> JL["Locks ONLY its invitations row<br/>(UPDATE token_hash) and holds nothing else:<br/>it may wait, it cannot form a cycle"]
+    classDef deny fill:#fde2e2,stroke:#c9141e,color:#1d1d1f
+    class N404,N403,F403,F409 deny
+```
+
+## How I'd explain this in an interview
+
+"Organizations, memberships and invitations look like CRUD, but three things make them security code.
+- **The last-owner rule is a race.** Two owners demoting each other at the same moment must not leave zero. I take a row lock on the organization at the start of every membership write, re-read the roles under that lock (the role checked at the door may be stale), and only then count owners. One mutex per tenant gives one lock order I can prove with forced interleavings, at the cost of serializing writes that are rare anyway.
+- **An invitation is a credential.** Only its SHA-256 is stored, it is single-use, expires in a week, is bound to the invited address and can never grant owner. It travels in the URL fragment so no server logs it. The invite response is identical whether the address has an account, and a stranger sees one 400 for every bad token.
+- **The email is the first tenant background job.** The job gets an organization-bound context with no user and no role, and re-checks the inviter at run time. If they were removed, nothing is sent.
+- **The edge case I'd mention:** an address that someone signed up but never verified. Registering through the invitation proves the mailbox, so it adopts that row, replaces the name and deletes the old verification link, and the answer is identical to a brand-new account's."
+
+**Περίληψη (Greek summary):** Ο κανόνας του τελευταίου owner επιβάλλεται με lock στη γραμμή του οργανισμού και ξαναδιάβασμα των ρόλων μέσα στο transaction· έτσι υπάρχει μία σειρά κλειδωμάτων σε όλο το βήμα. Η πρόσκληση είναι διαπιστευτήριο. Αποθηκεύεται μόνο το hash της, χρησιμοποιείται μία φορά, λήγει σε 7 ημέρες, δεσμεύεται στη διεύθυνση και δεν δίνει ποτέ ρόλο owner. Το email της είναι το πρώτο tenant job, με `JobContext` χωρίς χρήστη και χωρίς ρόλο. Ένας νέος άνθρωπος γράφεται μέσω του link της πρόσκλησης· αν η διεύθυνσή του έχει ήδη λογαριασμό που δεν επιβεβαιώθηκε ποτέ, ο λογαριασμός αυτός υιοθετείται με νέο όνομα και κωδικό. Τίμημα: όλες οι αλλαγές μελών ενός οργανισμού γίνονται σειριακά, και ο μόνος owner δεν μπορεί να φύγει μέχρι να υπάρξει διαγραφή οργανισμού.
