@@ -257,6 +257,28 @@ export function createRoleAssignmentRules(
 export const { mayInvite, mayRevokeInvitation, mayChangeRole, mayRemoveMember } =
   createRoleAssignmentRules(ROLE_ASSIGNMENT);
 
+// ---------------------------------------------------------------------------------------------------------------------
+// The last-owner rule (ADR 0002 rule 9; ADR 0014 D5, orgs-and-invites stop 3). The data layer counts the organization's
+// owners under the organization lock and asks this function; it lives here because it compares role names, which only
+// this module may do (the role-name lint ban).
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** The role the last-owner rule counts. The data layer counts the rows that hold it; it compares nothing itself. */
+export const OWNER_ROLE: Role = "owner";
+
+/**
+ * True when a change would leave the organization with no owner: the member holds `owner`, there is no other owner
+ * (`ownerCount` counts this member too), and the change takes the role away (`newRole` is any other role, or null for a
+ * removal or a member leaving). A change that keeps `owner`, or a member who is not an owner, never trips it.
+ */
+export function removesLastOwner(
+  targetRole: Role,
+  newRole: Role | null,
+  ownerCount: number,
+): boolean {
+  return targetRole === OWNER_ROLE && newRole !== OWNER_ROLE && ownerCount <= 1;
+}
+
 function deepFreeze<T>(value: T): T {
   if (typeof value === "object" && value !== null && !Object.isFrozen(value)) {
     for (const inner of Object.values(value)) deepFreeze(inner);

@@ -20,8 +20,12 @@
   "JobWorker",
   "JobWorkerOptions",
   "Membership",
+  "MembershipRefusal",
+  "MembershipWrite",
+  "MyOrganization",
   "Organization",
   "OrganizationScope",
+  "OrganizationWrite",
   "PermanentJobError",
   "Project",
   "ProjectName",
@@ -29,6 +33,7 @@
   "SessionIdentity",
   "UnscopedScope",
   "User",
+  "UserScope",
   "VerifiedContext",
   "cleanupExpiredAuth",
   "createDatabase",
@@ -36,5 +41,6 @@
   "jobWorkerPoolSize",
   "verifyMembership",
   "withOrganization",
-  "withUnscoped"
+  "withUnscoped",
+  "withUser"
 ]

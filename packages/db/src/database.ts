@@ -5,16 +5,20 @@ import { assertIssued, type VerifiedContext } from "./context.js";
 import { attachReader, type Database, type Tx } from "./handle.js";
 import { createJobLayer, type JobLayer } from "./jobs/layer.js";
 import { createSender, type JobSender } from "./jobs/sender.js";
+import { assertUserId } from "./repositories/my-organizations.js";
 import {
   organizationScope,
   unscopedScope,
+  userScope,
   type OrganizationScope,
   type UnscopedScope,
+  type UserScope,
 } from "./repositories/scope.js";
 
 // The database module (register row 22): the one pool, and the one way a transaction runs. Everything an
 // application does with tenant data goes through `withOrganization`, and everything it does without an
-// organization goes through `withUnscoped`; both run on `runInTransaction` and nothing else does.
+// organization goes through `withUnscoped`; the named user-scoped functions go through `withUser` (orgs-and-invites stop 3);
+// all three run on `runInTransaction` and nothing else does.
 
 /** Waiting longer than this for a free connection is an error, not a request that hangs for ever. */
 const CONNECTION_TIMEOUT_MS = 10_000;
@@ -151,6 +155,20 @@ export function scopedLayerFor<R extends QueueRegistry>(registry: R) {
       );
     },
   };
+}
+
+/**
+ * Runs `use` in one transaction with the named user-scoped functions, bound to `userId` (exceptions-register rows 10 and 11).
+ * For API routes only, with the id of the authenticated session's user; no job is given this (a scan holds its callers). The id
+ * is checked before a connection is taken.
+ */
+export async function withUser<T>(
+  database: Database,
+  userId: string,
+  use: (scope: UserScope) => Promise<T>,
+): Promise<T> {
+  assertUserId(userId);
+  return runInTransaction(poolOf(database), (tx) => use(userScope(tx, userId)));
 }
 
 const real = scopedLayerFor<JobQueues>(JOB_QUEUES);

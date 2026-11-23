@@ -103,7 +103,7 @@ describe("A1: a hand-written PARTITION BY migration survives drizzle-kit generat
           }
         ).entries.length,
       ).padStart(4, "0");
-      expect(next).toBe("0008");
+      expect(next).toBe("0009");
       expect(folder.custom).toBe(`${next}_a1_stand_in.sql`);
       expect(listFiles(folder.migrations)).toContain(`meta/${next}_snapshot.json`);
       const journal = JSON.parse(

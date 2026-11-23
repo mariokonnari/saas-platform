@@ -66,6 +66,24 @@ export interface AuditScope {
 
 const INPUT_KEYS = ["action", "targetId", "metadata"] as const;
 
+/** Who an event is by: an organization, a person and the role they hold in it. */
+interface EventAuthor {
+  readonly organizationId: string;
+  readonly userId: string;
+  readonly role: Role;
+}
+
+/**
+ * The membership row that the SAME transaction has just inserted, read back from its INSERT ... RETURNING (ADR 0014 D6). It
+ * is the author of the event of a write that has no verified context yet: creating an organization (register row 11), and
+ * accepting an invitation (row 12, stop 4).
+ */
+export interface InsertedMembership {
+  readonly organizationId: string;
+  readonly userId: string;
+  readonly role: Role;
+}
+
 /**
  * Checks and writes one event. Exported inside the package for the repositories that audit their own writes (the
  * projects of D4); everything else reaches it as `scope.audit.record`.
@@ -73,6 +91,30 @@ const INPUT_KEYS = ["action", "targetId", "metadata"] as const;
 export async function recordEvent(
   tx: Tx,
   context: VerifiedContext,
+  input: unknown,
+  request: unknown,
+): Promise<{ id: string }> {
+  return writeEvent(tx, context, input, request);
+}
+
+/**
+ * THE PACKAGE-PRIVATE WRITER (ADR 0014 D6, orgs-and-invites stop 3). For the writes that have no VerifiedContext, the author is
+ * the membership row the transaction has just inserted: never values a caller types. Not exported from the package entry, and a
+ * scan (test/audit-callers.test.ts) holds its callers to the named user-scoped functions. Every rule of the writer applies
+ * unchanged: the registry, the strict metadata, the target check (rule 5), one statement.
+ */
+export async function recordForNewMembership(
+  tx: Tx,
+  membership: InsertedMembership,
+  input: unknown,
+  request: unknown,
+): Promise<{ id: string }> {
+  return writeEvent(tx, membership, input, request);
+}
+
+async function writeEvent(
+  tx: Tx,
+  context: EventAuthor,
   input: unknown,
   request: unknown,
 ): Promise<{ id: string }> {

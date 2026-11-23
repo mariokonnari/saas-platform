@@ -47,6 +47,15 @@ export interface Membership {
   user: { id: string; name: string; email: string };
 }
 
+/** One of the authenticated person's own organizations, with the role they hold in it (register row 10). */
+export interface MyOrganization {
+  id: string;
+  name: string;
+  role: Role;
+  /** When the person joined: their membership's created_at. */
+  joinedAt: Date;
+}
+
 export interface Project {
   id: string;
   organizationId: string;

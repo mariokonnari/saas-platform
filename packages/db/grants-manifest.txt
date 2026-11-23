@@ -27,6 +27,9 @@ column public.invitations.invited_by_user_id owner=saas_migration grants: saas_r
 column public.invitations.organization_id owner=saas_migration grants: saas_runtime=INSERT
 column public.invitations.role owner=saas_migration grants: saas_runtime=INSERT
 column public.invitations.token_hash owner=saas_migration grants: saas_runtime=UPDATE
+column public.memberships.role owner=saas_migration grants: saas_runtime=UPDATE
+column public.organizations.name owner=saas_migration grants: saas_runtime=UPDATE
+column public.organizations.updated_at owner=saas_migration grants: saas_runtime=UPDATE
 column public.projects.name owner=saas_migration grants: saas_runtime=UPDATE
 column public.projects.updated_at owner=saas_migration grants: saas_runtime=UPDATE
 column public.sessions.idle_expires_at owner=saas_migration grants: saas_runtime=UPDATE
@@ -68,8 +71,8 @@ table pgboss.version owner=saas_migration grants: saas_runtime=DELETE,INSERT,SEL
 table pgboss.warning owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
 table public.auth_tokens owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT
 table public.invitations owner=saas_migration grants: saas_runtime=DELETE,SELECT
-table public.memberships owner=saas_migration grants: saas_runtime=SELECT
-table public.organizations owner=saas_migration grants: saas_runtime=SELECT
+table public.memberships owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT
+table public.organizations owner=saas_migration grants: saas_runtime=INSERT,SELECT
 table public.projects owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT
 table public.rate_limits owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
 table public.sessions owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT

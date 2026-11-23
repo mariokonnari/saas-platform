@@ -61,24 +61,27 @@ export const REGISTRY = {
     operations: {
       get: { kind: "read", covers: ["[memberships.get]"] },
       list: { kind: "list", covers: ["[memberships.list]"] },
+      changeRole: { kind: "update", covers: ["[memberships.changeRole]"] },
+      remove: { kind: "delete", covers: ["[memberships.remove]"] },
+      leave: { kind: "delete", covers: ["[memberships.leave]"] },
     },
     paths: [
       "[memberships.both-organizations]",
       "[memberships.unique]",
       "[memberships.role-check]",
-      "[memberships.no-write]",
+      "[memberships.immutable]",
     ],
-    noWritePath:
-      "removing a member or changing a role needs the audit writer in the same transaction (ADR 0002 rule 8), which does not exist yet",
   },
   organizations: {
     table: "public.organizations",
     scope: "organization",
     operations: {
       get: { kind: "read", covers: ["[organizations.get]"] },
+      rename: { kind: "update", covers: ["[organizations.rename]"] },
     },
+    // Rename is its one write (orgs-and-invites stop 3). Creating an organization has no organization context: it is a named
+    // user-scoped function (register row 11), outside this scope, with its cross-user tests in my-organizations.test.ts.
     paths: [],
-    noWritePath: "creating an organization has no organization context yet (register row 11)",
   },
   // The audit writer (audit foundation stop 4): one event of the context's organization, with its subject snapshots in
   // audit_subjects. Its read (`list`, stop 5) pages the organization's events with the subjects joined, and is

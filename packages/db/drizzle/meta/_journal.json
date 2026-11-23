@@ -57,6 +57,13 @@
       "when": 1795431418746,
       "tag": "0007_orgs_invites_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1795441633152,
+      "tag": "0008_orgs_members_grants",
+      "breakpoints": true
     }
   ]
 }

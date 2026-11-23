@@ -422,3 +422,61 @@ erDiagram
 - **Περίληψη:** το stop 2 χτίστηκε με δύο migrations, όπως στα προηγούμενα βήματα (πίνακες, μετά δικαιώματα), και το INSERT του runtime role περιορίστηκε σε τέσσερις στήλες. Ο έλεγχος του 0002 έδειξε ότι το ADR παρέλειψε δικαιώματα για memberships και organizations. Αυτά έρχονται στο stop 3 μαζί με τον κώδικα που τα χρειάζεται. Ο πίνακας invitations μπήκε σε παγωμένη λίστα του leak suite μέχρι το stop 4.
 
 **The original text and diagrams above are unchanged.**
+
+### 2026-11-23: stop 3 as built: the membership writes, the named user-scoped functions, the grants of migration 0008, and the decision diagram as built
+
+- **What was built** (brief notes N341 to N346):
+  - **The organization scope's writes:** `memberships.changeRole`, `memberships.remove`, `memberships.leave` and `organization.rename`.
+  - **The named user-scoped functions** (register rows 10 and 11, now Registered): `myOrganizations.list` and `myOrganizations.create`, on a distinct `UserScope` reached through `withUser`.
+  - **The package-private writer of D6** (`recordForNewMembership`).
+  - **Migration 0008's grants.**
+  - **The three pending reads wrapped** with the neutral `DataError` (the frozen pending list from 7 to 4).
+- **The order of every write, as built** (the diagram below):
+  1. The organization row `FOR UPDATE`.
+  2. The actor's role read again under the lock.
+  3. The action's permission on that fresh role, **before** any target is looked at. A role without the permission therefore gets `forbidden` for a real member, a member of another organization and nobody alike. Mutation M7 showed that no test held this until one was written.
+  4. Removing oneself refused as `self`.
+  5. The target's row `FOR UPDATE`.
+  6. The role-assignment rules on the fresh rows.
+  7. The owner count, then `removesLastOwner`.
+  8. The write and its event: `UPDATE`, then the event, for a role change or a rename; the event, then `DELETE`, for a removal or a departure.
+  - A refusal is a result (`not_member`, `forbidden`, `self`, `not_found`, `last_owner`), not an error, so the routes of stop 5 can answer it.
+- **The named functions are not on `UnscopedScope`.** That scope stays the global tables only, and it is what a job is given. The brief's "Unscoped context" says the named functions are "for API routes only and never for jobs", so they are on their own scope. A scan in `tools` holds `withUser` to the data package and `apps/api`.
+- **The grants, changed from my first version (N341):**
+  - **What failed:** a column-level `INSERT` on `memberships` and `organizations` refused the data layer's own insert (42501). Drizzle names every column of the table and sends `DEFAULT` for the ones not given, and PostgreSQL asks for the privilege of every column a statement names.
+  - **What 0008 grants:** table-level `INSERT` on both, as `projects` has (and as the instruction for stop 3 said), `UPDATE (role)` and `DELETE` on memberships, and `UPDATE (name, updated_at)` on organizations. Organizations has no `DELETE` (D11).
+  - **A finding for stop 4:** migration 0007's column-level `INSERT` on `invitations`, which keeps the expiry the database's alone, will meet the same wall. Stop 4 decides between a registered raw-SQL insert that names only the four columns and a wider grant. This is a landing row, and the owner's call.
+- **The decision diagram, as built:** the current source is [docs/diagrams/0014-membership-change-decision.mmd](../diagrams/0014-membership-change-decision.mmd), copied below. The snapshot in "Diagrams" above is not edited (CLAUDE.md rule 10).
+
+```mermaid
+%% ADR 0014: how every membership or organization write decides, and the one lock order (decided 2026-11-20, D5 and D7; AS BUILT in stop 3, 2026-11-23).
+%% Source of the diagram embedded in docs/adr/0014-organizations-and-invitations.md. Keep the copies in sync.
+flowchart TD
+    S(["A write under /organizations/:organizationId:<br/>changeRole, remove, leave, rename"]) --> H{"The group's hook (stop 5):<br/>session, membership, permission<br/>(read outside the transaction)"}
+    T(["A named user-scoped function (withUser):<br/>create an organization (row 11),<br/>accept or register (row 12, stop 4)"]) --> NEW["INSERT the organization or the membership,<br/>then the event by the package-private writer,<br/>author = the membership row just inserted (D6)"]
+    H -->|"stranger"| N404["404, identical for every stranger"]
+    H -->|"member without the permission"| N403["403, one fixed body"]
+    H -->|"passes"| LO["BEGIN. 1. Lock the organizations row FOR UPDATE<br/>(the organization's one mutex: lockOrganization)"]
+    LO --> RR{"2. The actor's role read AGAIN under the lock<br/>(freshRole: the hook's role may be stale, F7)"}
+    RR -->|"no membership any more"| NM["not_member, nothing written"]
+    RR -->|"a role"| P{"The action's permission, on the FRESH role,<br/>BEFORE any target is looked at<br/>(so a role without it learns nothing)"}
+    P -->|no| F1["forbidden, nothing written"]
+    P -->|yes| SELF{"remove: is the target the actor?"}
+    SELF -->|yes| SF["self (that is leave), nothing written"]
+    SELF -->|no| TG{"3. The target's membership row,<br/>locked FOR UPDATE"}
+    TG -->|"not a member of this organization"| NF["not_found, nothing written"]
+    TG -->|found| RA{"Role-assignment rules on the fresh rows:<br/>mayChangeRole, mayRemoveMember"}
+    RA -->|no| F2["forbidden, nothing written"]
+    RA -->|yes| LOW{"The owner count, under the lock:<br/>removesLastOwner?"}
+    LOW -->|yes| LAST["last_owner, nothing written"]
+    LOW -->|no| WR["4. The write and its event, so the target exists when recorded:<br/>changeRole and rename: UPDATE, then scope.audit.record<br/>remove and leave: scope.audit.record, then DELETE"]
+    WR --> C["COMMIT: audit_logs, then audit_subjects<br/>are locked last, by the writer"]
+    J(["invitation.send job (stop 4)"]) --> JL["Locks ONLY its invitations row<br/>and holds nothing else:<br/>it may wait, it cannot form a cycle"]
+    classDef deny fill:#fde2e2,stroke:#c9141e,color:#1d1d1f
+    class N404,N403,NM,F1,SF,NF,F2,LAST deny
+```
+
+- **Caused by:** the instruction for stop 3 (brief note N341).
+- **Περίληψη:** οι εγγραφές μελών κλειδώνουν πρώτα τη γραμμή του οργανισμού και ξαναδιαβάζουν τον ρόλο του χρήστη. Ελέγχουν το δικαίωμα πριν κοιτάξουν τον στόχο, μετά τους κανόνες ανάθεσης και τον κανόνα του τελευταίου owner. Καταγράφουν πριν από κάθε DELETE. Η δημιουργία και η λίστα οργανισμών είναι σε ξεχωριστό scope, που δεν το παίρνει ποτέ job. Τα INSERT έγιναν σε επίπεδο πίνακα, γιατί το Drizzle ονομάζει όλες τις στήλες. Το ίδιο θέμα για τα invitations είναι απόφαση του stop 4.
+
+**The original text and diagrams above are unchanged.**

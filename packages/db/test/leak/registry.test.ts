@@ -149,9 +149,15 @@ describe("rule 2: the operations of each scope equal the registered ones, in bot
       if ("noWritePath" in model) expect(writes, model.table).toEqual([]);
       else expect(writes.length, model.table).toBeGreaterThan(0);
     }
-    expect("noWritePath" in REGISTRY.memberships).toBe(true);
-    expect("noWritePath" in REGISTRY.organizations).toBe(true);
-    expect("noWritePath" in REGISTRY.projects).toBe(false);
+    // Until orgs-and-invites stop 3, memberships and organizations had no write path; they have their audited writes now, so
+    // no model claims to have none. The rule stays for the next read-only model, and the control below keeps it able to fail.
+    for (const model of Object.values(REGISTRY))
+      expect("noWritePath" in model, model.table).toBe(false);
+    const claims = { ...REGISTRY.memberships, noWritePath: "a claim the operations contradict" };
+    const contradicted = Object.values(claims.operations).filter((operation) =>
+      WRITE_KINDS.includes(operation.kind),
+    );
+    expect(contradicted.length).toBeGreaterThan(0);
   });
 });
 

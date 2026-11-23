@@ -48,6 +48,8 @@ export {
   mayInvite,
   mayRemoveMember,
   mayRevokeInvitation,
+  OWNER_ROLE,
+  removesLastOwner,
   type Actor,
   type Authorize,
   type HoldsAtSomeScope,

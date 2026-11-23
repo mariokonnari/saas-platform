@@ -39,6 +39,44 @@ describe.each(ROLES)("organizations: as the %s of organization A", (role) => {
     },
     SLOW,
   );
+
+  it(
+    "[organizations.rename] renames A only, and only for a role with settings:update (owner, admin); B's name is unchanged",
+    async () => {
+      const a = world.fixture.a.organization;
+      const b = world.fixture.b.organization;
+      // To its own name: the write runs end to end (lock, fresh role, UPDATE, event) and the fixture stays as it is.
+      const result = await withOrganization(world.database, world.ctx.a[role], (scope) =>
+        scope.organization.rename({ name: a.name }, { correlationId: null }),
+      );
+      const allowed = role === "owner" || role === "admin";
+      expect(result).toEqual(allowed ? { ok: true } : { ok: false, reason: "forbidden" });
+      expect(await world.db.organizationRow(a.id)).toEqual({ id: a.id, name: a.name });
+      expect(await world.db.organizationRow(b.id)).toEqual({ id: b.id, name: b.name });
+    },
+    SLOW,
+  );
+});
+
+describe("organizations: rename, the control", () => {
+  it(
+    "[organizations.rename] control: A's owner renames A to a new name and back; B's row never changes",
+    async () => {
+      const a = world.fixture.a.organization;
+      const b = world.fixture.b.organization;
+      const rename = (name: string) =>
+        withOrganization(world.database, world.ctx.a.owner, (scope) =>
+          scope.organization.rename({ name }, { correlationId: null }),
+        );
+      const temporary = `${a.name} (renamed)`;
+      expect(await rename(temporary)).toEqual({ ok: true });
+      expect(await world.db.organizationRow(a.id)).toEqual({ id: a.id, name: temporary });
+      expect(await world.db.organizationRow(b.id)).toEqual({ id: b.id, name: b.name });
+      expect(await rename(a.name)).toEqual({ ok: true });
+      expect(await world.db.organizationRow(a.id)).toEqual({ id: a.id, name: a.name });
+    },
+    SLOW,
+  );
 });
 
 describe("organizations: B's scope reads B's row", () => {
@@ -55,12 +93,13 @@ describe("organizations: B's scope reads B's row", () => {
   );
 
   it(
-    "[organizations.get] has no sibling that lists or names organizations: the scope offers get and nothing else",
+    "[organizations.get] has no sibling that lists or names organizations: the scope offers get and rename, and nothing else",
     async () => {
+      // rename arrived in orgs-and-invites stop 3; still nothing that lists, names or creates another organization.
       const keys = await withOrganization(world.database, world.ctx.a.admin, async (scope) =>
         Object.keys(scope.organization).sort(),
       );
-      expect(keys).toEqual(["get"]);
+      expect(keys).toEqual(["get", "rename"]);
     },
     SLOW,
   );

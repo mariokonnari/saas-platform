@@ -303,6 +303,36 @@
       "workspace": "packages/db",
       "files": ["test/projects-remove-order.test.ts"],
       "minTests": 3
+    },
+    {
+      "name": "the membership and organization writes as every role: changeRole (64 cases), remove (16), leave, rename, the last-owner rule, the existence oracle closed, a stale context refused, nothing changed on a refusal (ADR 0002 rules 7 to 9, ADR 0014 D5 and D7; orgs-and-invites stop 3, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/membership-writes.test.ts"],
+      "minTests": 101
+    },
+    {
+      "name": "the forced races of the membership writes: two owners demoting each other, leave against remove, a role change against a removal, two creates by one user; no retry on 40P01 (ADR 0014 D5; orgs-and-invites stop 3, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/membership-races.test.ts"],
+      "minTests": 6
+    },
+    {
+      "name": "the named user-scoped functions: create (atomic, the creator the only owner, the event) and list my organizations, cross-user, the index, never on the scope jobs get (register rows 10 and 11; orgs-and-invites stop 3, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/my-organizations.test.ts"],
+      "minTests": 9
+    },
+    {
+      "name": "only the named user-scoped functions call the package-private writer, and the entry does not export it (ADR 0014 D6; orgs-and-invites stop 3, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/private-writer-callers.test.ts"],
+      "minTests": 2
+    },
+    {
+      "name": "no worker, ops, web, core or shared file names withUser (register rows 10 and 11: API routes only, never jobs; orgs-and-invites stop 3, the owner's decision at its approval)",
+      "workspace": "tools",
+      "files": ["test/user-scope-callers.test.ts"],
+      "minTests": 5
     }
   ]
 }

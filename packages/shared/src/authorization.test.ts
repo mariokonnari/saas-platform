@@ -17,6 +17,8 @@ import {
   type Permission,
   type PermissionMatrix,
   type RoleAssignmentTable,
+  OWNER_ROLE,
+  removesLastOwner,
 } from "./authorization.js";
 import { ROLES, type Role } from "./roles.js";
 
@@ -623,5 +625,32 @@ describe("holdsAtSomeScope: may this role hold this permission at any scope (dec
     expect(ownOnly("owner", "project:update:any")).toBe(false);
     expect(ownOnly("admin", "project:update:own")).toBe(true);
     expect(ownOnly("member", "project:update:own")).toBe(false);
+  });
+});
+
+describe("the last-owner rule (ADR 0002 rule 9, ADR 0014 D5): removesLastOwner", () => {
+  it("the owner role is the first role", () => {
+    expect(OWNER_ROLE).toBe("owner");
+    expect(ROLES[0]).toBe(OWNER_ROLE);
+  });
+
+  it("the only owner demoted, removed or leaving would leave no owner", () => {
+    for (const newRole of ["admin", "member", "viewer", null] as const) {
+      expect(removesLastOwner("owner", newRole, 1), String(newRole)).toBe(true);
+    }
+  });
+
+  it("control: with a second owner, the same changes are allowed", () => {
+    for (const newRole of ["admin", "member", "viewer", null] as const) {
+      expect(removesLastOwner("owner", newRole, 2), String(newRole)).toBe(false);
+    }
+  });
+
+  it("control: a change that keeps owner, or a member who is not an owner, never trips it", () => {
+    expect(removesLastOwner("owner", "owner", 1)).toBe(false);
+    for (const role of ["admin", "member", "viewer"] as const) {
+      for (const newRole of [...ROLES, null])
+        expect(removesLastOwner(role, newRole, 1)).toBe(false);
+    }
   });
 });

@@ -6,6 +6,7 @@ import {
   verifyMembership,
   withOrganization,
   withUnscoped,
+  withUser,
   type Database,
   type VerifiedContext,
 } from "../src/index.js";
@@ -47,14 +48,12 @@ const FROZEN_SNAPSHOT: readonly string[] = [
  * What is still unguarded. Remove an entry in the same commit that wraps its function. `projects.create`, `rename` and
  * `remove` left in audit foundation stop 4 (the owner's decision D4): they are audited and wrapped with the neutral
  * DataError, and `audit.record` was born guarded. `verifyMembership` left in the authorization foundation's stop 2,
- * wrapped with the same DataError (8 to 7).
+ * wrapped with the same DataError (8 to 7). `organization.get`, `memberships.get` and `memberships.list` left in orgs-and-invites
+ * stop 3, wrapped with the DataError when their writes arrived (7 to 4).
  */
 const PENDING_UNGUARDED: readonly string[] = [
   "unscoped.jobs.enqueue",
   "organization.jobs.enqueue",
-  "organization.organization.get",
-  "organization.memberships.get",
-  "organization.memberships.list",
   "organization.projects.get",
   "organization.projects.list",
 ];
@@ -95,8 +94,12 @@ const UNSCOPED_CALLS: Readonly<Record<string, Arguments>> = {
 
 const ORGANIZATION_CALLS: Readonly<Record<string, Arguments>> = {
   "organization.get": () => [],
+  "organization.rename": () => [{ name: "Another name" }, { correlationId: null }],
   "memberships.get": () => [randomUUID()],
   "memberships.list": () => [],
+  "memberships.changeRole": () => [randomUUID(), "viewer", { correlationId: null }],
+  "memberships.remove": () => [randomUUID(), { correlationId: null }],
+  "memberships.leave": () => [{ correlationId: null }],
   "projects.create": () => [{ name: "A project" }, { correlationId: null }],
   "projects.get": () => [randomUUID()],
   "projects.list": () => [],
@@ -109,6 +112,12 @@ const ORGANIZATION_CALLS: Readonly<Record<string, Arguments>> = {
   // Born guarded in stop 5, like record: a failed read leaves as `audit.list failed (SQLSTATE)`.
   "audit.list": () => [{ limit: 10, action: "project.created" }],
   "jobs.enqueue": () => ["email.send", { userId: randomUUID(), template: "test-email" }],
+};
+
+/** The named user-scoped functions (withUser, orgs-and-invites stop 3), born guarded. */
+const USER_CALLS: Readonly<Record<string, Arguments>> = {
+  "myOrganizations.list": () => [],
+  "myOrganizations.create": () => [{ name: "A new organization" }, { correlationId: null }],
 };
 
 type Scope = Record<string, Record<string, (...args: unknown[]) => Promise<unknown>>>;
@@ -147,6 +156,8 @@ let database: Database;
 let context: VerifiedContext;
 let unscopedFunctions: string[];
 let organizationFunctions: string[];
+let userFunctions: string[];
+let userId: string;
 
 beforeAll(async () => {
   clone = await clones.create();
@@ -155,6 +166,7 @@ beforeAll(async () => {
   faulty = createFaultyPool({ connectionString: clone.url.runtime, max: 2 });
   database = databaseFromPool(faulty, () => undefined);
   const user = await newUser(owner);
+  userId = user.id;
   const organization = await newOrganization(owner);
   await addMember(owner, organization.id, user.id, "owner");
   context = (await verifyMembership(database, user.id, organization.id)) as VerifiedContext;
@@ -163,6 +175,9 @@ beforeAll(async () => {
   });
   await withOrganization(database, context, async (scope) => {
     organizationFunctions = functionsOf(scope as unknown as Scope);
+  });
+  await withUser(database, user.id, async (scope) => {
+    userFunctions = functionsOf(scope as unknown as Scope);
   });
 }, SLOW.timeout);
 afterAll(async () => {
@@ -209,6 +224,9 @@ describe("the table is complete: a new function with no entry fails", () => {
       expect([...organizationFunctions].sort()).toEqual(Object.keys(ORGANIZATION_CALLS).sort());
     },
   );
+  it("every function of the real user scope has an entry, and no entry is stale", SLOW, () => {
+    expect([...userFunctions].sort()).toEqual(Object.keys(USER_CALLS).sort());
+  });
 });
 
 describe("the pending list is frozen", () => {
@@ -218,7 +236,7 @@ describe("the pending list is frozen", () => {
     () => {
       for (const entry of PENDING_UNGUARDED) expect(FROZEN_SNAPSHOT).toContain(entry);
       expect(new Set(PENDING_UNGUARDED).size).toBe(PENDING_UNGUARDED.length);
-      expect(PENDING_UNGUARDED.length).toBeLessThanOrEqual(7);
+      expect(PENDING_UNGUARDED.length).toBeLessThanOrEqual(4);
     },
   );
 });
@@ -236,6 +254,13 @@ describe("a failing statement lets no value out", () => {
       withOrganization(database, context, (scope) => call(scope as unknown as Scope, name, args())),
     );
     expectation(`organization.${name}`, error);
+  });
+
+  it.each(Object.entries(USER_CALLS))("user %s", SLOW, async (name, args) => {
+    const error = await failureOf(() =>
+      withUser(database, userId, (scope) => call(scope as unknown as Scope, name, args())),
+    );
+    expectation(`user.${name}`, error);
   });
 
   it("verifyMembership", SLOW, async () => {

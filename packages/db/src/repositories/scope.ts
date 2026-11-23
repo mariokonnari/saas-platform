@@ -8,7 +8,8 @@ import { auditRepository, type AuditScope } from "./audit.js";
 import { authTokensRepository, type AuthTokensScope } from "./auth-tokens.js";
 import { credentialsRepository, type CredentialsScope } from "./credentials.js";
 import { membershipsRepository, type MembershipsScope } from "./memberships.js";
-import { organizationRepository, type OrganizationReader } from "./organizations.js";
+import { myOrganizationsRepository, type MyOrganizationsScope } from "./my-organizations.js";
+import { organizationRepository, type OrganizationRepository } from "./organizations.js";
 import { projectsRepository, type ProjectsScope } from "./projects.js";
 import { rateLimitsRepository, type RateLimitsScope } from "./rate-limits.js";
 import { sessionsRepository, type SessionsScope } from "./sessions.js";
@@ -18,7 +19,7 @@ import { sessionsRepository, type SessionsScope } from "./sessions.js";
 
 /** Everything that belongs to the organization of the verified context, and nothing that belongs to another. */
 export interface OrganizationScope<R extends QueueRegistry = JobQueues> {
-  organization: OrganizationReader;
+  organization: OrganizationRepository;
   memberships: MembershipsScope;
   projects: ProjectsScope;
   /** Write an audit event of this organization, by this member, in THIS transaction (ADR 0010, audit foundation stop 4). */
@@ -46,6 +47,19 @@ export interface UnscopedScope<R extends QueueRegistry = JobQueues> {
   rateLimits: RateLimitsScope;
   /** Enqueue a system job in THIS transaction. `jobs` is not a table: it reaches the queue and no tenant row. */
   jobs: UnscopedJobs<R>;
+}
+
+/**
+ * The named user-scoped functions (exceptions-register rows 10 and 11; the brief's "Unscoped context", part 2), bound to the
+ * authenticated user's id and to nothing else. A DISTINCT scope from UnscopedScope on purpose: that one is the global tables
+ * only (a test holds its keys to them) and is what jobs get; this one is for API routes only, and no job is given it.
+ */
+export interface UserScope {
+  myOrganizations: MyOrganizationsScope;
+}
+
+export function userScope(tx: Tx, userId: string): UserScope {
+  return Object.freeze({ myOrganizations: myOrganizationsRepository(tx, userId) });
 }
 
 export function organizationScope<R extends QueueRegistry>(

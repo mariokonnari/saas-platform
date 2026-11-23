@@ -105,6 +105,21 @@ export function leakDb(owner: pg.Client, runtime: pg.Client) {
       );
     },
 
+    /** A new person, inserted as the owner, for a test that must not change the fixture's members. Returns the id. */
+    async insertUser(): Promise<string> {
+      const [row] = await rows<{ id: string }>(
+        "INSERT INTO users (email, name) VALUES ('temp-' || gen_random_uuid() || '@example.com', 'A temporary member') RETURNING id",
+      );
+      return row!.id;
+    },
+    /** Every membership of one organization as (user id, role), in a fixed order: the "nothing changed" check. */
+    async membershipRows(organizationId: string) {
+      return rows<{ user_id: string; role: string }>(
+        "SELECT user_id, role FROM memberships WHERE organization_id = $1 ORDER BY user_id",
+        [organizationId],
+      );
+    },
+
     // ---- the composite key, on a scratch child table of the real `projects` --------------------------------
     async createScratchChild(): Promise<void> {
       await owner.query(`
@@ -154,6 +169,32 @@ export function leakDb(owner: pg.Client, runtime: pg.Client) {
         runtime.query(
           "UPDATE memberships SET role = $3 WHERE organization_id = $1 AND user_id = $2",
           [organizationId, userId, role],
+        ),
+      );
+    },
+    /** The runtime role tries to move a membership to another organization: "ok" or the SQLSTATE (orgs-and-invites stop 3). */
+    runtimeMoveMembership(
+      organizationId: string,
+      userId: string,
+      otherOrganizationId: string,
+    ): Promise<string> {
+      return outcome(() =>
+        runtime.query(
+          "UPDATE memberships SET organization_id = $3 WHERE organization_id = $1 AND user_id = $2",
+          [organizationId, userId, otherOrganizationId],
+        ),
+      );
+    },
+    /** The runtime role tries to hand a membership to another person: "ok" or the SQLSTATE (orgs-and-invites stop 3). */
+    runtimeHandMembership(
+      organizationId: string,
+      userId: string,
+      otherUserId: string,
+    ): Promise<string> {
+      return outcome(() =>
+        runtime.query(
+          "UPDATE memberships SET user_id = $3 WHERE organization_id = $1 AND user_id = $2",
+          [organizationId, userId, otherUserId],
         ),
       );
     },

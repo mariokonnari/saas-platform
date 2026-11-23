@@ -491,9 +491,22 @@ describe("one statement (the owner's requirement after stop 2, note N265)", () =
     // timestamps as text): the mutation proof of stop 4 showed such a two-statement writer passing every other test
     // (note N272). This pins the requirement on the source itself.
     const source = readFileSync(path.join(packageRoot, "src", "repositories", "audit.ts"), "utf8");
-    // The writer's function only: since stop 5 the same file also holds the read, with its own statement.
-    const start = source.indexOf("export async function recordEvent(");
-    const end = source.indexOf("\nexport ", start + 1);
+    // The writer's function only: since stop 5 the same file also holds the read, with its own statement. Since
+    // orgs-and-invites stop 3 the statement is in writeEvent, and both entry points (recordEvent with a VerifiedContext,
+    // recordForNewMembership with the membership row just inserted, ADR 0014 D6) do nothing but call it.
+    for (const [entry, author] of [
+      ["recordEvent", "context"],
+      ["recordForNewMembership", "membership"],
+    ] as const) {
+      const at = source.indexOf(`export async function ${entry}(`);
+      expect(at, entry).toBeGreaterThan(-1);
+      const whole = source.slice(at, source.indexOf("\n}\n", at) + 2).replace(/\s+/g, " ");
+      // The body after the signature's last "> {" (its return type is Promise<{ id: string }>) is the one delegation.
+      const body = whole.slice(whole.lastIndexOf("> {") + 2).trim();
+      expect(body, entry).toBe(`{ return writeEvent(tx, ${author}, input, request); }`);
+    }
+    const start = source.indexOf("async function writeEvent(");
+    const end = source.indexOf("\n}\n", start);
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const code = source

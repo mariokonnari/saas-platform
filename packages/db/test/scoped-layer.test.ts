@@ -267,11 +267,12 @@ describe("memberships", SLOW, () => {
     ).toBeNull();
   });
 
-  it("has no path that changes a membership: only get and list exist", async () => {
+  it("has exactly the reads and the three audited writes of orgs-and-invites stop 3, and no other path that changes a membership", async () => {
+    // Until stop 3 the scope had only get and list (no audited write existed); the writes are tested in membership-writes.test.ts.
     const keys = await withOrganization(database, asAdminOfA, async (scope) =>
       Object.keys(scope.memberships).sort(),
     );
-    expect(keys).toEqual(["get", "list"]);
+    expect(keys).toEqual(["changeRole", "get", "leave", "list", "remove"]);
   });
 });
 
