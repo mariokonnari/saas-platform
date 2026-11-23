@@ -77,6 +77,19 @@ export const PAIRS: readonly Pair[] = [
     class: "decorative",
     use: "dialog edge on the scrim",
   },
+  // The visual identity, proposal B (ADR 0009 amendment of 2026-11-20). The wash is the tinted background behind the auth
+  // pages; the soft circle of an empty state and an avatar's disc are the selected tint on the surface.
+  { foreground: "text", background: "wash", class: "text", use: "wordmark and text on the wash" },
+  { foreground: "muted", background: "wash", class: "text", use: "secondary text on the wash" },
+  { foreground: "accent", background: "wash", class: "text", use: "a link on the wash" },
+  { foreground: "accent", background: "wash", class: "ui", use: "focus ring on the wash" },
+  { foreground: "hairline", background: "wash", class: "decorative", use: "card edge on the wash" },
+  {
+    foreground: "selected-tint",
+    background: "surface",
+    class: "decorative",
+    use: "avatar disc, empty-state circle",
+  },
 ];
 
 export interface PairResult extends Pair {
@@ -95,14 +108,28 @@ export interface Report {
  * Checks a pair table against a stylesheet. It reports instead of throwing, so a test can assert on the
  * list: an unclassified pair, a pair naming an unknown colour, a semantic token that no pair uses, and a
  * derived state that no pair uses. A failed ratio is in `results` (`passes: false`).
+ *
+ * `overrides` is the body of a preview rule (src/design/identity.ts): declarations that replace the
+ * stylesheet's own, as a scoped CSS rule does inside its element. Only an existing semantic token may be
+ * replaced; anything else is a problem, so a preview cannot add a colour.
  */
 export function checkPairs(
   css: string,
   pairs: readonly Pair[] = PAIRS,
   derived: readonly DerivedState[] = DERIVED_STATES,
+  overrides = "",
 ): Report {
   const declarations = parseDeclarations(css);
   const problems: string[] = [];
+  for (const [name, values] of parseDeclarations(overrides)) {
+    if (!name.startsWith("--color-") || name === "--color-*") {
+      problems.push(`the preview declares ${name}: only a semantic token may be replaced`);
+    } else if (!declarations.has(name)) {
+      problems.push(`the preview declares ${name}, which is not a semantic token`);
+    } else {
+      declarations.set(name, values);
+    }
+  }
   const tokens = semanticTokens(declarations);
 
   const colors = new Map<string, Rgb>();

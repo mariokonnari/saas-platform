@@ -1,0 +1,11 @@
+/*
+ * Proposal B of the visual identity (ADR 0009 amendment of 2026-11-20), for the dev-only /design page ONLY.
+ * Imported by src/design-page/main.tsx and by nothing in the app, so no screen of the app uses it until the
+ * owner approves it on /design. Inside an element with this class, the accent is the indigo primitive of
+ * tokens.css: every utility that names the accent reads var(--color-accent), so the whole subtree changes,
+ * the tints and the focus ring included. The contrast test and the /design page measure exactly this rule
+ * (src/design/identity.ts reads this file): one rule, one declaration, the accent and nothing else.
+ */
+.identity-b {
+  --color-accent: var(--indigo-700);
+}

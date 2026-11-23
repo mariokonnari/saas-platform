@@ -277,3 +277,96 @@ flowchart LR
 - **No diagram changes:** "arbitrary values blocked" in the original diagrams stays true, because lint blocks them; this entry only says that lint is what blocks them.
 
 **The original text above is unchanged.**
+
+### 2026-11-20: the visual identity, proposal B, previewed on `/design` only (orgs-and-invites stop 1)
+
+- **What was decided.** The owner's decision D1 = B of the orgs-and-invites plan (brief note N323): an indigo brand colour as the accent, a monogram and a wordmark, initials avatars, empty states with the icon in a soft circle, and a tinted wash behind the auth pages. No dark mode (rules 17 and 18 unchanged). **Nothing is used by a screen of the app until the owner approves it on `/design`, where the hue may still change.**
+- **What it changes in this ADR, and what it does not.**
+  - **Rule 1 (seven tokens) is unchanged.** The brand colour is a new value for `accent`, not an eighth token.
+  - **The wash is a derived state** (`accent` at 4% over the surface, `derived-states.json`), like the six that already exist. It is the one tinted background. It goes behind the auth pages only, and it is the single exception to the design principles' "Don't add a tinted section background".
+  - **Rule 11 holds.** The one new raw colour, the primitive `--indigo-700: #4338ca`, is in `tokens.css`, the only file allowed to hold one.
+- **How the preview works** (the diagram below):
+  - No token names the primitive yet, so today's accent is still `#0066cc` everywhere in the app.
+  - The dev-only `/design` page imports `design-page/identity-preview.css`. That file holds one rule: `.identity-b { --color-accent: var(--indigo-700); }`.
+  - A switch at the top of the page puts that class on the page's `<main>`, with proposal B as the default. Every utility that names the accent reads `var(--color-accent)`, so every use of the accent inside turns indigo: fills, links, the tints, the focus ring, the wash, the monogram, avatars and empty states.
+  - The page and the contrast test measure exactly that rule. `src/design/identity.ts` reads the file, and `checkPairs` takes the rule's body as overrides.
+- **New components** (closed props, each refusing an empty label):
+  - `components/brand.tsx`: the monogram, an S drawn as two arcs in the surface colour on an accent square, decorative; the wordmark, the monogram and the product's name `APP_NAME` as real text.
+  - `components/avatar.tsx`: initials, the first grapheme of the first and last words, upper-cased without the machine's locale; the accent on the selected tint, hidden next to the name. No Gravatar, which would send a hash of the address to a third party.
+  - `components/empty-state.tsx`: an icon in a soft circle (the selected tint), a heading at the caller's level, one sentence, at most one action.
+  - The icon set gains `mail` and a closed `large` size (24px), for the empty state.
+- **The new pairs and the accent pairs, measured** (the ratio cut to two decimals, as `/design` shows it; text 4.5:1, UI 3:1, decorative none):
+
+  | Pair | Class | Today (blue) | Proposal B (indigo) |
+  |---|---|---|---|
+  | text on wash (new) | text | 15.90:1 | 15.77:1 |
+  | muted on wash (new) | text | 5.66:1 | 5.61:1 |
+  | accent on wash (new) | text, and ui for the focus ring | 5.26:1 | 7.40:1 |
+  | hairline on wash (new) | decorative | 1.18:1 | 1.17:1 |
+  | selected-tint on surface (new) | decorative | 1.15:1 | 1.17:1 |
+  | accent on surface | text and ui | 5.56:1 | 7.90:1 |
+  | surface on accent-hover | text | 4.66:1 | 6.30:1 |
+  | accent on selected-tint | text | 4.82:1 | 6.71:1 |
+  | accent on hover-tint | text | 4.93:1 | 7.00:1 |
+  | accent on pressed-tint | text | 4.54:1 | 6.45:1 |
+
+- **Guards** (each with a control or a mutation of the real file; brief note N329):
+  - **The preview rule:** it is exactly one rule for `.identity-b` that sets the accent and nothing else. `checkPairs` refuses an override that is not an existing semantic token.
+  - **Contrast:** every pair passes in both identities, and the values of proposal B are pinned. Each new text or UI pair turns red under a mutation that crosses its minimum.
+  - **The scoped rule reaches every accent use:** every accent utility compiles to `var(--color-accent)`. The control, with the tokens inlined, shows a rule the preview could not reach.
+  - **No screen uses it:**
+    - no declaration of `tokens.css` refers to the primitive;
+    - only the `/design` entry imports the rule, and the class appears in no other source file;
+    - the production build holds no `.identity-b` and no `var(--indigo-700)`.
+  - **The rendered colour check** covers the new section, the wash included.
+- **Strongest argument against (from the plan):** it breaks two written rules for the sake of identity, every accent pair has to be re-checked, and the colour is a matter of taste, not engineering.
+- **Stated limit:** the primitive's own declaration, unused, ships in the production stylesheet until the approval. A test pins that it is declared once and used nowhere.
+- **What follows the owner's approval** (a later stop, before the first screen uses any of it):
+  1. One line in `tokens.css`: the accent becomes `var(--indigo-700)`.
+  2. The preview rule, its class and the switch are deleted.
+  3. The wash goes behind the auth pages.
+  4. The design principles lose the word "proposal".
+- **Caused by:** the orgs-and-invites plan, decision D1 (brief notes N322 to N323), and the instruction for stop 1 (N327).
+- **Diagram:** the preview and its guards (source: [docs/diagrams/0009-identity-preview.mmd](../diagrams/0009-identity-preview.mmd)).
+
+```mermaid
+%% ADR 0009 amendment of 2026-11-20: the visual identity, proposal B, previewed on /design only (orgs-and-invites stop 1).
+%% Source of the diagram embedded in docs/adr/0009-ui-styling-approach.md. Keep the copies in sync.
+flowchart TD
+    P["tokens.css: the primitive --indigo-700<br/>(the only new raw colour; no token names it)"]
+    T["tokens.css: --color-accent = var(--blue-600)<br/>(today's accent, unchanged)"]
+    R["design-page/identity-preview.css:<br/>.identity-b, --color-accent = var(--indigo-700)<br/>(one rule, the accent only)"]
+    D["design-page/main.tsx<br/>(the /design entry, dev only)"]
+    A["src/main.tsx<br/>(the app: every screen)"]
+    S{"The switch on /design:<br/>proposal B or today?"}
+    PB["main.identity-b: every accent use in the page<br/>(fills, links, tints, the focus ring, the wash,<br/>the monogram, avatars, empty state) is indigo"]
+    TD2["Today's blue, as the app shows it"]
+    C["checkPairs(tokens, pairs, states, rule body):<br/>every pair measured twice, today and proposal B,<br/>shown live on /design and asserted by the tests"]
+    G1["Guard: no declaration of tokens.css refers to the primitive"]
+    G2["Guard: only the /design entry imports the rule,<br/>and the production build holds no .identity-b"]
+    G3["Guard: every accent utility reads var(--color-accent),<br/>so the scoped rule reaches it"]
+    OK{"The owner approves<br/>proposal B on /design?"}
+    PRO["Later stop: --color-accent = var(--indigo-700)<br/>in tokens.css, the preview rule and its class deleted,<br/>the wash used behind the auth pages"]
+    HUE["The owner changes the hue: one value of the primitive,<br/>every ratio on /design and in the tests recomputed"]
+
+    P --> R
+    T --> A
+    R --> D
+    D --> S
+    S -->|"proposal B (default)"| PB
+    S -->|today| TD2
+    R --> C
+    T --> C
+    T -.-> G1
+    D -.-> G2
+    A -.-> G2
+    R -.-> G3
+    PB --> OK
+    OK -->|yes| PRO
+    OK -->|"another hue"| HUE
+    HUE --> PB
+```
+
+- **Περίληψη:** η πρόταση B της οπτικής ταυτότητας υπάρχει μόνο στη σελίδα `/design`. Ένας κανόνας με scope βάφει indigo κάθε χρήση του accent, ενώ η εφαρμογή μένει μπλε. Τα tokens μένουν επτά. Το wash είναι νέο derived state (accent στο 4%), μόνο πίσω από τις σελίδες auth. Κάθε νέο ζεύγος μετριέται και για τις δύο ταυτότητες και έχει mutation proof. Η αλλαγή στην εφαρμογή είναι μία γραμμή, μετά την έγκριση του owner.
+
+**The original text above is unchanged.**

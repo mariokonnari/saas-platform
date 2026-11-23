@@ -17,6 +17,14 @@
   --blue-600: #0066cc;
   --red-600: #c9141e;
 
+  /*
+   * Proposal B of the visual identity (ADR 0009 amendment of 2026-11-20): the indigo brand colour. NO semantic
+   * token names it yet. Only the dev-only /design page uses it, through src/design-page/identity-preview.css,
+   * which sets --color-accent to it inside the preview. It becomes the accent only after the owner approves it
+   * on /design (test/design/identity.test.ts fails if a token here points at it before then).
+   */
+  --indigo-700: #4338ca;
+
   --weight-heading: 600;
 
   /* Motion. The reduced-motion block below sets every one of these to 0ms. */

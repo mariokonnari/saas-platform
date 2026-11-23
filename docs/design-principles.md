@@ -2,7 +2,7 @@
 
 The frontend direction (`CLAUDE.md` rule 11). It turns "Apple-like" from ADR 0009 into rules a reviewer can check against a screen, and it says which rules a machine already checks. Read it before any UI change.
 
-**Status: version 3, the close of the design foundation (step d).** Version 1 (d1) covered the tokens, type, spacing, motion, focus and the guards. Version 2 added the fonts (d3a), the `/design` page (d3b) and our own components (d3c). Version 3 adds the React Aria components and our toast (section 5), the rule for permission-gated controls (section 6), the dialog scrim decision (section 7), the do and don't lists (section 8) and how to run the checks (section 9). Auth stop 7a added two components (Alert and Link) and the rule for forms to section 4, and auth stop 7b the focus of a result and the first screen with a destructive confirmation, and auth stop 8a the focus after a page change (section 4) and the real-browser checks (section 3), without a version change. Nothing here describes a component that does not exist. Two things are rules on paper only, and the text says so where they appear: the permission rule has no screen or test yet (section 6), and several checks wait for a real browser or a person (section 10).
+**Status: version 3, the close of the design foundation (step d), with proposal B of the visual identity added as a preview (orgs-and-invites stop 1, ADR 0009 amendment of 2026-11-20).** Everything marked *proposal B* below exists only on the `/design` page: no screen of the app may use it until the owner approves it there. Version 1 (d1) covered the tokens, type, spacing, motion, focus and the guards. Version 2 added the fonts (d3a), the `/design` page (d3b) and our own components (d3c). Version 3 adds the React Aria components and our toast (section 5), the rule for permission-gated controls (section 6), the dialog scrim decision (section 7), the do and don't lists (section 8) and how to run the checks (section 9). Auth stop 7a added two components (Alert and Link) and the rule for forms to section 4, and auth stop 7b the focus of a result and the first screen with a destructive confirmation, and auth stop 8a the focus after a page change (section 4) and the real-browser checks (section 3), without a version change. Nothing here describes a component that does not exist. Two things are rules on paper only, and the text says so where they appear: the permission rule has no screen or test yet (section 6), and several checks wait for a real browser or a person (section 10).
 
 Everyday analogy: a shop with a colour card. The card has seven swatches and nothing else. Anyone may paint with those seven, in the amounts listed, and a painter who brings a tin of their own is stopped at the door. This document is the shop's style guide; the lint and the tests are the doorman.
 
@@ -15,7 +15,7 @@ Everyday analogy: a shop with a colour card. The card has seven swatches and not
 | # | Rule | Checked by |
 |---|---|---|
 | R1 | **Seven colours, no others.** surface, text, muted, hairline, control-border, accent, danger. A colour is written as a token class (`text-muted`), never as a value. | Machine: `design:color-literal` and `design:default-palette` (ESLint), the CSS scanner, and the palette test (the default palette makes no class). |
-| R2 | **A state is a token at a fixed opacity.** The only mixes are hover-tint (`bg-text/6`), pressed-tint (`bg-text/10`), selected-tint (`bg-accent/10`), accent-hover (`bg-accent/90`), danger-hover (`bg-danger/90`) and scrim (`bg-text/50`, behind a dialog; section 7). | Machine: `design:opacity` allows exactly these, read from `derived-states.json`, and the contrast test classifies exactly these. |
+| R2 | **A state is a token at a fixed opacity.** The only mixes are hover-tint (`bg-text/6`), pressed-tint (`bg-text/10`), selected-tint (`bg-accent/10`), accent-hover (`bg-accent/90`), danger-hover (`bg-danger/90`), scrim (`bg-text/50`, behind a dialog; section 7) and wash (`bg-accent/4`, behind the auth pages only; *proposal B*, section 11). | Machine: `design:opacity` allows exactly these, read from `derived-states.json`, and the contrast test classifies exactly these. |
 | R3 | **Text is `text` or `muted`.** `accent` is text only for links and the selected item; `danger` is text only for errors. `hairline` and `control-border` are never a text colour. | Machine for the last part (`design:token-role`). Review for the rest. |
 | R4 | **One primary action per region.** At most one accent-filled button in a card, dialog or page section. Everything else is secondary or ghost. | Review. |
 | R5 | **Accent means "act here" or "this is selected".** It is not decoration. Danger appears only on destructive actions and on errors, and a destructive action is confirmed in a dialog (R25). | Review. |
@@ -66,7 +66,7 @@ The default Tailwind theme is never imported (`index.css` imports only the reset
 
 ### Derived states
 
-hover-tint, pressed-tint, selected-tint, accent-hover, danger-hover and scrim are a token at an opacity over the surface (`derived-states.json`). They are not new tokens (ADR 0009 allows seven). The contrast test composites each over the surface, **rounded to whole channel values as an 8-bit screen does**, and checks every pair that uses it.
+hover-tint, pressed-tint, selected-tint, accent-hover, danger-hover, scrim and wash (*proposal B*) are a token at an opacity over the surface (`derived-states.json`). They are not new tokens (ADR 0009 allows seven). The contrast test composites each over the surface, **rounded to whole channel values as an 8-bit screen does**, and checks every pair that uses it.
 
 ### Changing a value, a token or a derived state
 
@@ -148,7 +148,7 @@ Plain elements over the seven tokens, in `apps/web/src/components/`. The React A
 | **Card** | A group named by its heading, hairline edge, no shadow. | default (with or without a footer) | R7 and R8. The heading level is the caller's choice. A card is not clickable: a card that acts holds a Button. |
 | **Badge** | A short status; its label is a string and may not be empty. | neutral, accent, danger | R6: colour only adds to the word. Danger is an outline, because the closed palette has no danger tint. |
 | **Table** | A real `<table>` with a required caption and scoped header cells. | default | Real table semantics; rules are hairline; rows have no hover tint because they are not interactive. |
-| **Icon** | One of a closed set (`alert`, `check`, `loading`, `plus`), 16px, stroke 1.5. | decorative (hidden) or labelled (an image with a name) | R16. The only file that imports the icon library. |
+| **Icon** | One of a closed set (`alert`, `check`, `loading`, `mail`, `plus`), stroke 1.5, in two closed sizes: `small` (16px, the default, beside text) and `large` (24px, only in an empty state's circle). | decorative (hidden) or labelled (an image with a name) | R16. The only file that imports the icon library. |
 | **Alert** (auth stop 7a) | A message about a whole form or page: a tone, an optional title, a string message. Focusable by script only (`tabIndex -1`), so a form can move focus to it. | error (`role="alert"`, danger edge and icon, text in `text`), info and success (`role="status"`, hairline edge) | R3 and R6: danger is the edge and the icon, the words carry the meaning. A field's own error stays on the Input; the Alert is for what belongs to no field (a refused login, a busy server). |
 | **Link** (auth stop 7a) | The router's link to a path on this site, accent text with an underline. Closed props: a path starting with one `/` and a string label; anything else is refused at run time. | default, focus-visible | R3 (accent is text for links) and R6 (the underline, so a link is not told apart by colour alone). It cannot point off the site. |
 
@@ -218,7 +218,7 @@ Each line is a rule from section 1, or a review habit that follows from one. A r
 
 **Don't**
 
-- Don't add a colour, a gradient or a tinted section background. Seven colours (R1, R2).
+- Don't add a colour, a gradient or a tinted section background. Seven colours (R1, R2). The one exception is the wash behind the auth pages (*proposal B*, section 11).
 - Don't use accent as decoration, or danger for anything but a destructive action or an error (R5).
 - Don't put a shadow on a card, or a border and a shadow on the same thing (R8).
 - Don't use more than four type sizes in one view, or a bold weight outside a heading (R9, R10).
@@ -244,5 +244,17 @@ These are not forgotten; each is a row of the guardrail landing table in [the br
 - the Apple device check and a manual screen-reader pass, at the polish phase;
 - narrowing Tailwind's source scan, at the polish step;
 - the permission-gated display tests of ADR 0009 (R23, R24), with the first screen that gates a control.
+
+## 11. The visual identity, proposal B (preview only)
+
+Decided as D1 = B at the orgs-and-invites plan (2026-11-20) and recorded in the ADR 0009 amendment of that date. **It is on `/design` only.** A switch at the top of the page shows it, and it is the page's default. No screen of the app uses any of it until the owner approves it there. The hue may still change. Open it with `pnpm dev`, then http://127.0.0.1:5180/design (section 2).
+
+| Element | What it is | Rule |
+|---|---|---|
+| **Brand colour** | Indigo `#4338ca` as the value of `accent`. It is not a new token: R1 still names seven. | Every accent pair is measured for today's blue and for the indigo, side by side on `/design`. |
+| **Monogram and wordmark** (`components/brand.tsx`) | An S drawn as two arcs in the surface colour on an accent square, and the product's name beside it as real text (weight 500, not a heading). | The monogram is decorative and hidden. The name is read once. |
+| **Avatar** (`components/avatar.tsx`) | Initials (first and last word, whole graphemes) in the accent on the selected tint, 24 or 32px. | Always next to the person's name, so it is hidden. No Gravatar and no picture. |
+| **Empty state** (`components/empty-state.tsx`) | A large icon in a soft circle, a heading at the caller's level, one sentence, at most one action. | The heading carries the meaning (R6); the icon is hidden (R16); one action (R4). |
+| **Wash** | The accent at 4% (`bg-accent/4`), a derived state, behind the auth pages only. | The one tinted background. Text, muted text and links on it are classified pairs. A card on it keeps its hairline edge. |
 
 **Περίληψη:** Αυτό το έγγραφο μετατρέπει το «Apple-like» σε κανόνες που ελέγχονται: επτά χρώματα (tokens) και τίποτε άλλο, κλειστές κλίμακες για απόσταση, γραμματοσειρά και κίνηση, ορατό focus ring, και ανώτατο όριο αντίθεσης ανά ζεύγος. Ό,τι μπορεί να ελεγχθεί από μηχανή (lint, tests) ελέγχεται, και ό,τι όχι αναφέρεται ρητά ως γνωστό κενό. Στην έκδοση 3 (κλείσιμο του βήματος d) προστέθηκαν: τα components του React Aria και το δικό μας toast· ο κανόνας για κουμπιά που εξαρτώνται από δικαιώματα (κρύβεται ό,τι ο ρόλος δεν μπορεί ποτέ να χρησιμοποιήσει, απενεργοποιείται με ορατό λόγο ό,τι είναι προσωρινά μη διαθέσιμο, το upgrade prompt το βλέπει μόνο ρόλος με δικαίωμα billing, και ο server αποφασίζει πάντα)· η απόφαση για το scrim των dialogs (50%, 3.27:1)· οι λίστες «κάνε» και «μην κάνεις» για την Apple-like λιτότητα· και η σημείωση να τρέχει το `pnpm guard` μόνο μετά από πλήρες `pnpm test`. Ο κανόνας για τα δικαιώματα είναι προς το παρόν κανόνας στο χαρτί, χωρίς οθόνη και χωρίς test· οι έλεγχοι σε πραγματικό browser και σε συσκευή Apple μένουν για αργότερα.

@@ -273,6 +273,18 @@
       "workspace": "tools",
       "files": ["test/api-wiring.test.ts"],
       "minTests": 22
+    },
+    {
+      "name": "the visual identity, proposal B: the preview rule changes the accent only, every pair passes in both identities, the scoped rule reaches every accent use, and no screen of the app uses it (ADR 0009 amendment of 2026-11-20; orgs-and-invites stop 1, the owner's decision at its approval)",
+      "workspace": "apps/web",
+      "files": ["test/design/identity.test.ts"],
+      "minTests": 52
+    },
+    {
+      "name": "the components of the visual identity: initials by grapheme, the avatar, the monogram and wordmark, and the empty state, each with its refusals, hidden decoration and classified colours (orgs-and-invites stop 1, the owner's decision at its approval)",
+      "workspace": "apps/web",
+      "files": ["test/components/identity-components.test.tsx"],
+      "minTests": 23
     }
   ]
 }

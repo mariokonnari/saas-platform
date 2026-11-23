@@ -4,5 +4,6 @@
   { "name": "selected-tint", "token": "accent", "percent": 10 },
   { "name": "accent-hover", "token": "accent", "percent": 90 },
   { "name": "danger-hover", "token": "danger", "percent": 90 },
-  { "name": "scrim", "token": "text", "percent": 50 }
+  { "name": "scrim", "token": "text", "percent": 50 },
+  { "name": "wash", "token": "accent", "percent": 4 }
 ]
