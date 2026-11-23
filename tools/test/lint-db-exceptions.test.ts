@@ -16,7 +16,7 @@ const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const IN_PACKAGE_TAGS = ["boundary:raw-sql", "boundary:connection", "boundary:raw-call"];
 // The first ESLint run in a process loads the whole config and the TypeScript parser: about 1 s on a warm
 // machine, but it timed out at the 5 s default on a cold start while another test file ran beside it.
-const ESLINT_TEST_TIMEOUT_MS = 180_000;
+// That cold start runs in the beforeAll hook below, which keeps its own limit; the tests use the workspace's default (note N334).
 
 interface DbException {
   file: string;
@@ -127,20 +127,16 @@ describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
 
   // Row 23 (verifyMembership) is an exception to ADR 0001 rule 5, not to the lint rules: it lifts nothing, so it has
   // no block, and the file it names is linted with every in-package rule on and passes.
-  it(
-    "row #23 is Registered, names context.ts, has no block, and the real file is clean with every rule on",
-    async () => {
-      const text = register.get(23)!;
-      expect(text).toContain("packages/db/src/context.ts");
-      expect(text).toContain("verifyMembership");
-      expect(text).toMatch(/|s*Registereds*|s*$/);
-      expect(exceptions.some((e) => e.register === 23)).toBe(false);
-      expect(exceptions.some((e) => e.file === "packages/db/src/context.ts")).toBe(false);
-      const [result] = await eslint.lintFiles([path.join(repoRoot, "packages/db/src/context.ts")]);
-      expect(result!.messages).toEqual([]);
-    },
-    ESLINT_TEST_TIMEOUT_MS,
-  );
+  it("row #23 is Registered, names context.ts, has no block, and the real file is clean with every rule on", async () => {
+    const text = register.get(23)!;
+    expect(text).toContain("packages/db/src/context.ts");
+    expect(text).toContain("verifyMembership");
+    expect(text).toMatch(/|s*Registereds*|s*$/);
+    expect(exceptions.some((e) => e.register === 23)).toBe(false);
+    expect(exceptions.some((e) => e.file === "packages/db/src/context.ts")).toBe(false);
+    const [result] = await eslint.lintFiles([path.join(repoRoot, "packages/db/src/context.ts")]);
+    expect(result!.messages).toEqual([]);
+  });
 
   // Row 18 (createJobs returned a PgBoss) was closed by the jobs facade (jobs-and-email step, sub-step 2): the row stays
   // for the record, with the status Closed, and nothing that pointed at the gap is left to point at it.
@@ -175,60 +171,44 @@ describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
     "packages/db/src/audit-maintenance.ts",
     "packages/db/src/repositories/audit.ts",
     "packages/db/src/audit-erasure.ts",
-  ])(
-    "%s trips exactly the rules its exception lifts",
-    async (file) => {
-      const entry = exceptions.find((e) => e.file === file)!;
-      const source = readFileSync(path.join(repoRoot, file), "utf8");
-      const unregistered = path.join(repoRoot, "packages", "db", "src", "unregistered", "copy.ts");
-      const [result] = await eslint.lintText(source, { filePath: unregistered });
-      const tripped = new Set(
-        result!.messages
-          .map((m) => /\[([\w:-]+)\]/.exec(m.message)?.[1])
-          .filter((tag): tag is string => tag !== undefined && IN_PACKAGE_TAGS.includes(tag)),
-      );
-      expect([...tripped].sort()).toEqual([...entry.lifts].sort());
-    },
-    ESLINT_TEST_TIMEOUT_MS,
-  );
+  ])("%s trips exactly the rules its exception lifts", async (file) => {
+    const entry = exceptions.find((e) => e.file === file)!;
+    const source = readFileSync(path.join(repoRoot, file), "utf8");
+    const unregistered = path.join(repoRoot, "packages", "db", "src", "unregistered", "copy.ts");
+    const [result] = await eslint.lintText(source, { filePath: unregistered });
+    const tripped = new Set(
+      result!.messages
+        .map((m) => /\[([\w:-]+)\]/.exec(m.message)?.[1])
+        .filter((tag): tag is string => tag !== undefined && IN_PACKAGE_TAGS.includes(tag)),
+    );
+    expect([...tripped].sort()).toEqual([...entry.lifts].sort());
+  });
 
-  it(
-    "each exception has a fixture at its exact path, and the real file is clean under its block",
-    async () => {
-      for (const { file } of exceptions) {
-        expect(existsSync(path.join(repoRoot, "tools", "lint-fixtures", file)), file).toBe(true);
-        const [result] = await eslint.lintFiles([path.join(repoRoot, file)]);
-        expect(result!.messages, file).toEqual([]);
-      }
-    },
-    ESLINT_TEST_TIMEOUT_MS,
-  );
+  it("each exception has a fixture at its exact path, and the real file is clean under its block", async () => {
+    for (const { file } of exceptions) {
+      expect(existsSync(path.join(repoRoot, "tools", "lint-fixtures", file)), file).toBe(true);
+      const [result] = await eslint.lintFiles([path.join(repoRoot, file)]);
+      expect(result!.messages, file).toEqual([]);
+    }
+  });
 
-  it(
-    "an unregistered sibling of the schema file gets no exception either",
-    async () => {
-      const [result] = await eslint.lintText(
-        'import { sql } from "drizzle-orm";\nexport const a = sql;\n',
-        {
-          filePath: path.join(repoRoot, "packages", "db", "src", "schema", "second-table-file.ts"),
-        },
-      );
-      const tags = result!.messages.map((m) => /\[([\w:-]+)\]/.exec(m.message)?.[1]);
-      expect(tags).toEqual(["boundary:raw-sql"]);
-    },
-    ESLINT_TEST_TIMEOUT_MS,
-  );
+  it("an unregistered sibling of the schema file gets no exception either", async () => {
+    const [result] = await eslint.lintText(
+      'import { sql } from "drizzle-orm";\nexport const a = sql;\n',
+      {
+        filePath: path.join(repoRoot, "packages", "db", "src", "schema", "second-table-file.ts"),
+      },
+    );
+    const tags = result!.messages.map((m) => /\[([\w:-]+)\]/.exec(m.message)?.[1]);
+    expect(tags).toEqual(["boundary:raw-sql"]);
+  });
 
-  it(
-    "an unregistered sibling in the same folder gets no exception",
-    async () => {
-      const [result] = await eslint.lintText(
-        'import pg from "pg";\nimport { sql } from "drizzle-orm";\nexport const a = [pg, sql];\n',
-        { filePath: path.join(repoRoot, "packages", "db", "src", "jobs", "sibling.ts") },
-      );
-      const tags = result!.messages.map((m) => /\[([\w:-]+)\]/.exec(m.message)?.[1]);
-      expect(tags.sort()).toEqual(["boundary:connection", "boundary:raw-sql"]);
-    },
-    ESLINT_TEST_TIMEOUT_MS,
-  );
+  it("an unregistered sibling in the same folder gets no exception", async () => {
+    const [result] = await eslint.lintText(
+      'import pg from "pg";\nimport { sql } from "drizzle-orm";\nexport const a = [pg, sql];\n',
+      { filePath: path.join(repoRoot, "packages", "db", "src", "jobs", "sibling.ts") },
+    );
+    const tags = result!.messages.map((m) => /\[([\w:-]+)\]/.exec(m.message)?.[1]);
+    expect(tags.sort()).toEqual(["boundary:connection", "boundary:raw-sql"]);
+  });
 });

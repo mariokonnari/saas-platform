@@ -335,3 +335,90 @@ flowchart TD
 - **The edge case I'd mention:** an address that someone signed up but never verified. Registering through the invitation proves the mailbox, so it adopts that row, replaces the name and deletes the old verification link, and the answer is identical to a brand-new account's."
 
 **Περίληψη (Greek summary):** Ο κανόνας του τελευταίου owner επιβάλλεται με lock στη γραμμή του οργανισμού και ξαναδιάβασμα των ρόλων μέσα στο transaction· έτσι υπάρχει μία σειρά κλειδωμάτων σε όλο το βήμα. Η πρόσκληση είναι διαπιστευτήριο. Αποθηκεύεται μόνο το hash της, χρησιμοποιείται μία φορά, λήγει σε 7 ημέρες, δεσμεύεται στη διεύθυνση και δεν δίνει ποτέ ρόλο owner. Το email της είναι το πρώτο tenant job, με `JobContext` χωρίς χρήστη και χωρίς ρόλο. Ένας νέος άνθρωπος γράφεται μέσω του link της πρόσκλησης· αν η διεύθυνσή του έχει ήδη λογαριασμό που δεν επιβεβαιώθηκε ποτέ, ο λογαριασμός αυτός υιοθετείται με νέο όνομα και κωδικό. Τίμημα: όλες οι αλλαγές μελών ενός οργανισμού γίνονται σειριακά, και ο μόνος owner δεν μπορεί να φύγει μέχρι να υπάρξει διαγραφή οργανισμού.
+
+## Amendments
+
+### 2026-11-23: stop 2 as built: two migrations, the grants that wait for their code, the frozen list, and the ER diagram as built
+
+- **What was built** (brief notes N334 to N339):
+  - migration `0006_orgs_invites_tables` (generated from `src/schema/tables.ts`, reviewed, comments only): the `invitations` table with every column and constraint of "The data" above, and `memberships_user_id_idx`;
+  - migration `0007_orgs_invites_grants` (hand-written): the runtime role's access to `invitations`;
+  - `INVITATION_ROLES` in `packages/shared`, the single source of the role CHECK;
+  - the table classified tenant-owned, the grants manifest and the expected catalog updated;
+  - a catalog test of foreign keys that no index leads with, against an allowlist with a reason per entry;
+  - the audit writer's target check (D7; ADR 0010 amendment of today).
+- **Two migrations, not one.** The plan said "migration 0006". Each earlier step kept the generated tables and the hand-written grants in separate files, so that the access review is its own file (0001 and 0002, 0003 and 0004), and this step follows that precedent.
+- **The grants, more precise than the text above.**
+  - "Runtime gets `SELECT`, `INSERT`, `UPDATE(token_hash)` and `DELETE`" is built with a column-level `INSERT` on the four columns a new invitation is given (`organization_id`, `email`, `role`, `invited_by_user_id`).
+  - So the id, `created_at` and `expires_at` can come only from their defaults (the database's clock), and no row is born with a token hash.
+- **A finding against this ADR (rule 16), with what was done.**
+  - "memberships: the grants gain `UPDATE(role)` and `DELETE`, after a check of what 0002 already grants" was incomplete. The check shows that 0002 grants `memberships` only `SELECT`.
+  - Creating an organization and accepting an invitation also need `INSERT` on `memberships`, and `organizations` needs `INSERT` and `UPDATE (name, updated_at)`.
+  - None of those writes exists before stop 3, and 0002 records that the runtime role gets what a step's code uses. Existing tests also pin the refusals.
+  - So these grants come with the code of stop 3, in its own migration, and nothing was granted early.
+- **The leak suite's frozen list, back for invitations.**
+  - `invitations` has no repository until stop 4. It is in `NOT_YET_REACHED` (the conditions of N265, which come from the auth step's frozen list):
+    - frozen at birth;
+    - failing as soon as a repository names the table or a scope key is named after it;
+    - to be empty by stop 4.
+  - One read is named on purpose and pinned by its count: the audit writer's existence check for an invitation target (D7). It reads no column and returns no row, and `[audit.record-target]` attacks it from organization B.
+- **The ER diagram, as built:**
+  - **Structure:** the tables, columns, keys and constraints are those of the snapshot above.
+  - **What the build adds:** which columns the runtime role may write, and the name of the new index.
+  - **Where it lives:** the current diagram is in [docs/diagrams/0014-invitations-er.mmd](../diagrams/0014-invitations-er.mmd), copied below. The snapshot above is not edited (CLAUDE.md rule 10).
+
+```mermaid
+%% ADR 0014: the data of organizations, memberships and invitations (decided 2026-11-20; AS BUILT in stop 2, 2026-11-23: migrations 0006 and 0007).
+%% Source of the diagram embedded in docs/adr/0014-organizations-and-invitations.md. Keep the copies in sync.
+erDiagram
+    users ||--o{ memberships : "joins through"
+    organizations ||--o{ memberships : "has"
+    organizations ||--o{ invitations : "has pending"
+    users ||--o{ invitations : "invited_by"
+    organizations ||--o{ audit_logs : "records"
+    audit_logs ||--o{ audit_subjects : "snapshots"
+
+    users {
+        uuid id PK
+        text email "unique on lower(email)"
+        text name
+        timestamptz email_verified_at "null until the mailbox is proven"
+    }
+    organizations {
+        uuid id PK
+        text name "non-blank, at most 200"
+        timestamptz updated_at
+    }
+    memberships {
+        uuid id PK
+        uuid organization_id FK "RESTRICT"
+        uuid user_id FK "RESTRICT, memberships_user_id_idx leads with it (0006)"
+        text role "owner, admin, member, viewer"
+        timestamptz created_at "joined date"
+    }
+    invitations {
+        uuid id PK "UNIQUE (organization_id, id), no INSERT grant: the default only"
+        uuid organization_id FK "RESTRICT, runtime INSERT"
+        text email "the users CHECK, UNIQUE (organization_id, lower(email)), runtime INSERT"
+        text role "admin, member, viewer: never owner (D4), runtime INSERT"
+        bytea token_hash "SHA-256, 32 bytes, UNIQUE, null at insert, the only runtime UPDATE (0007)"
+        uuid invited_by_user_id FK "RESTRICT, runtime INSERT, set from the context (stop 4)"
+        timestamptz created_at "database clock, no INSERT grant"
+        timestamptz expires_at "now() + 7 days by default, no INSERT grant, CHECK expires_at > created_at"
+    }
+    audit_logs {
+        uuid id PK
+        uuid organization_id FK "RESTRICT: an organization with an event cannot be hard-deleted (F4)"
+        text action "membership.added, role.changed, invite.created, ..."
+    }
+    audit_subjects {
+        uuid audit_log_id FK
+        uuid subject_user_id "null for an invitee with no account"
+        text email "the invitee's address, copied by the writer from the invitation row (D8)"
+    }
+```
+
+- **Caused by:** the instruction for stop 2 (brief note N335).
+- **Περίληψη:** το stop 2 χτίστηκε με δύο migrations, όπως στα προηγούμενα βήματα (πίνακες, μετά δικαιώματα), και το INSERT του runtime role περιορίστηκε σε τέσσερις στήλες. Ο έλεγχος του 0002 έδειξε ότι το ADR παρέλειψε δικαιώματα για memberships και organizations. Αυτά έρχονται στο stop 3 μαζί με τον κώδικα που τα χρειάζεται. Ο πίνακας invitations μπήκε σε παγωμένη λίστα του leak suite μέχρι το stop 4.
+
+**The original text and diagrams above are unchanged.**

@@ -17,6 +17,7 @@ import { trackClones, type CloneDatabase } from "./support/harness.js";
 import { relationLocks, untilSomeoneWaits } from "./support/locks.js";
 import { packageRoot } from "./support/kit.js";
 import { addMember, newOrganization, newUser, openDatabase } from "./support/seed.js";
+import { seedProject } from "./support/audit-targets.js";
 
 // The audit writer (audit foundation stop 4; ADR 0010 rules 3 to 8 and 13 to 16; ADR 0002 rule 8; decisions D4 and
 // D5), through the real data layer as the RUNTIME role, on a clone of the template. Each check reads the tables through
@@ -359,9 +360,9 @@ describe("no input can choose the organization, the actor, the role or the time"
       expect(after).toBe(before);
       // CONTROL: the valid input goes through, as the context's member of the context's organization.
       const correlationId = randomUUID();
-      await withOrganization(database, ctxA, (scope) =>
+      await withOrganization(database, ctxA, async (scope) =>
         scope.audit.record(
-          { action: "project.created", targetId: randomUUID(), metadata: {} },
+          { action: "project.created", targetId: await seedProject(probe, ctxA), metadata: {} },
           { correlationId },
         ),
       );
@@ -378,9 +379,9 @@ describe("no input can choose the organization, the actor, the role or the time"
     SLOW,
     async () => {
       const correlationId = randomUUID();
-      await withOrganization(database, ctxB, (scope) =>
+      await withOrganization(database, ctxB, async (scope) =>
         scope.audit.record(
-          { action: "project.created", targetId: randomUUID(), metadata: {} },
+          { action: "project.created", targetId: await seedProject(probe, ctxB), metadata: {} },
           { correlationId },
         ),
       );

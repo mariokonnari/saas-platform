@@ -12,4 +12,14 @@ export const ROLES = ["owner", "admin", "member", "viewer"] as const;
 
 export type Role = (typeof ROLES)[number];
 
+/**
+ * The roles an invitation may grant (ADR 0014 D4): every role but the owner. A leaked or forwarded link must never make
+ * anyone an owner; an owner is made by promoting an existing member. The single source of the database CHECK
+ * `invitations_role_check` (packages/db builds it from this list and a test compares the two). Written as a list, not
+ * filtered from ROLES by name: a role is compared by name only inside authorization.ts (the role-name lint ban).
+ */
+export const INVITATION_ROLES = ["admin", "member", "viewer"] as const satisfies readonly Role[];
+
+export type InvitationRole = (typeof INVITATION_ROLES)[number];
+
 export const roleSchema = z.enum(ROLES);

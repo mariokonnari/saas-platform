@@ -3,6 +3,7 @@
 // (exceptions-register row 21).
 export {
   authTokens,
+  invitations,
   memberships,
   organizations,
   projects,

@@ -24,6 +24,7 @@ import {
 } from "./support/organization-http.js";
 import { newOrganization, openDatabase } from "./support/seed.js";
 import { startStatementCounter, type StatementCounter } from "./support/statement-counter.js";
+import { seedProject } from "./support/audit-targets.js";
 
 // THE CROSS-TENANT ATTACKS, GENERATED FROM THE ROUTE REGISTRY (authorization foundation stop 3; ADR 0011 "Required tests";
 // ADR 0008 rule 5). Nobody writes a case per route here: the routes are read from the running API, every route under
@@ -109,8 +110,12 @@ beforeAll(async () => {
       AUDIT,
     ),
   );
-  await withOrganization(database, await contextOf(inA.owner, orgA), (scope) =>
-    scope.audit.record({ action: "project.created", targetId: randomUUID(), metadata: {} }, AUDIT),
+  const ownerOfA = await contextOf(inA.owner, orgA);
+  await withOrganization(database, ownerOfA, async (scope) =>
+    scope.audit.record(
+      { action: "project.created", targetId: await seedProject(owner, ownerOfA), metadata: {} },
+      AUDIT,
+    ),
   );
   registry = JSON.parse((await call(null, "GET", "/test/routes")).body) as Entry[];
   underPrefix = registry.filter((entry) => isUnderPrefix(entry.url));

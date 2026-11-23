@@ -285,6 +285,24 @@
       "workspace": "apps/web",
       "files": ["test/components/identity-components.test.tsx"],
       "minTests": 23
+    },
+    {
+      "name": "the invitations table: every constraint and grant refused as the runtime and erasure roles, each with its SQLSTATE and no row changed, with the owner as the control; the memberships (user_id) index (ADR 0014; orgs-and-invites stop 2, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/invitations-schema.test.ts"],
+      "minTests": 43
+    },
+    {
+      "name": "every foreign key of public and audit has a leading index or a written reason, and what \"leads with\" means, on scratch tables (orgs-and-invites stop 2, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/foreign-key-indexes.test.ts"],
+      "minTests": 6
+    },
+    {
+      "name": "projects.remove locks, records, then deletes: one event, and two removes forced to interleave give one true, one false, no error (ADR 0014 D7; orgs-and-invites stop 2, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/projects-remove-order.test.ts"],
+      "minTests": 3
     }
   ]
 }

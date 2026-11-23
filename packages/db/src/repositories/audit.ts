@@ -31,6 +31,13 @@ import type { Tx } from "../handle.js";
 //      can never round it and break the composite key (the finding of stop 2, note N262). Within it the relations are
 //      locked in the order they appear: audit_logs, then audit_subjects, the order the maintenance command also takes
 //      (ADR 0010 amendment of stop 3), so a writer and a maintenance run never deadlock.
+//   5. THE TARGET BELONGS TO THE CONTEXT'S ORGANIZATION (ADR 0014 D7, orgs-and-invites stop 2; the landing row of note N271).
+//      Checked once, here, in the same statement: a user target must have a membership in the organization, an invitation
+//      or a project target must be a row of it, and an organization target is the context's own organization. If it is
+//      not, the event INSERT selects no row, nothing at all is written, and the call fails with TARGET_NOT_FOUND. So a
+//      caller that writes and records keeps one order: an INSERT or UPDATE first, then record; record first, then a
+//      DELETE (projects.remove locks its row, records, then deletes). The check reads no column of the target and takes no
+//      lock: it returns only whether the row is there.
 //
 // The READ of the log (`scope.audit.list`, audit foundation stop 5; ADR 0010 rules 10 and 18, "Reading the log") is at
 // the end of this file, with its own rules.
@@ -99,15 +106,16 @@ export async function recordEvent(
     target = targetId;
   }
   const targetUser = event.target === "user" ? target : null;
+  const targetIsHere = targetInOrganization(event.target, context.organizationId, target);
 
   return dataGuarded(operation, async () => {
     const result = await tx.execute<{ id: string; subjects: number }>(sql`
       WITH event AS (
         INSERT INTO audit.audit_logs
           (organization_id, action, actor_type, actor_user_id, actor_role, target_type, target_id, metadata, correlation_id)
-        VALUES
-          (${context.organizationId}::uuid, ${event.action}, 'user', ${context.userId}::uuid, ${context.role},
-           ${event.target}, ${target}::uuid, ${JSON.stringify(event.metadata)}::jsonb, ${correlationId}::uuid)
+        SELECT ${context.organizationId}::uuid, ${event.action}, 'user', ${context.userId}::uuid, ${context.role},
+               ${event.target}, ${target}::uuid, ${JSON.stringify(event.metadata)}::jsonb, ${correlationId}::uuid
+         WHERE ${targetIsHere}
         RETURNING id, occurred_at, organization_id
       ),
       people (subject_kind, user_id) AS (
@@ -122,9 +130,36 @@ export async function recordEvent(
       )
       SELECT event.id::text AS id, (SELECT count(*) FROM subjects)::int AS subjects FROM event`);
     const row = result.rows[0];
-    if (row === undefined) throw new DataError(operation, "UNKNOWN");
+    // No event row: the target is not in the context's organization (rule 5). Nothing was written.
+    if (row === undefined) throw new DataError(operation, "TARGET_NOT_FOUND");
     return { id: row.id };
   });
+}
+
+/**
+ * Rule 5: whether the target is in the organization, as an SQL condition. Each branch is scoped by the organization first,
+ * so an id of another organization is the same as an id that does not exist. The values are bound parameters.
+ */
+function targetInOrganization(kind: AuditTarget, organizationId: string, target: string) {
+  switch (kind) {
+    case "organization":
+      // The target IS the context's organization (set above, never from the input).
+      return sql`${target}::uuid = ${organizationId}::uuid`;
+    case "user":
+      return sql`EXISTS (SELECT 1 FROM public.memberships m
+                         WHERE m.organization_id = ${organizationId}::uuid AND m.user_id = ${target}::uuid)`;
+    case "invitation":
+      return sql`EXISTS (SELECT 1 FROM public.invitations i
+                         WHERE i.organization_id = ${organizationId}::uuid AND i.id = ${target}::uuid)`;
+    case "project":
+      return sql`EXISTS (SELECT 1 FROM public.projects p
+                         WHERE p.organization_id = ${organizationId}::uuid AND p.id = ${target}::uuid)`;
+    default: {
+      // A target kind added to AUDIT_TARGETS without a branch here is a compile error.
+      const unknown: never = kind;
+      return unknown;
+    }
+  }
 }
 
 export function auditRepository(tx: Tx, context: VerifiedContext): AuditScope {

@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { eraseAuditSubjects, type AuditErasureReport } from "../src/audit-erasure.js";
@@ -14,6 +14,7 @@ import { trackClones, type CloneDatabase } from "./support/harness.js";
 import { untilSomeoneWaits, waitingLocks } from "./support/locks.js";
 import { runOps } from "./support/ops-cli.js";
 import { addMember, newOrganization, newUser, openDatabase } from "./support/seed.js";
+import { seedProject } from "./support/audit-targets.js";
 
 // The audit erasure (audit foundation stop 7; ADR 0010 "Erasure path", rule 9 and the amendment of stop 7; register
 // rows 1 and 30), as the REAL erasure role on clones of the template, every expectation read back by the owner on a
@@ -60,7 +61,11 @@ const recordProject = (world: World, context: VerifiedContext, count = 1) =>
   withOrganization(world.database, context, async (scope) => {
     for (let i = 0; i < count; i += 1) {
       await scope.audit.record(
-        { action: "project.created", targetId: randomUUID(), metadata: {} },
+        {
+          action: "project.created",
+          targetId: await seedProject(world.probe, context),
+          metadata: {},
+        },
         { correlationId: null },
       );
     }
@@ -455,9 +460,10 @@ describe("races: erasure with a writer, and with the maintenance command, never 
     const gate = new Promise<void>((resolve) => (release = resolve));
     let wrote!: () => void;
     const written = new Promise<void>((resolve) => (wrote = resolve));
+    const target = await seedProject(world.probe, context);
     const done = withOrganization(world.database, context, async (scope) => {
       await scope.audit.record(
-        { action: "project.created", targetId: randomUUID(), metadata: {} },
+        { action: "project.created", targetId: target, metadata: {} },
         { correlationId: null },
       );
       wrote();

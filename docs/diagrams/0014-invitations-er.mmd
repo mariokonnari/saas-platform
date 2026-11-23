@@ -1,4 +1,4 @@
-%% ADR 0014: the data of organizations, memberships and invitations (decided 2026-11-20, built from stop 2 of the orgs-and-invites step).
+%% ADR 0014: the data of organizations, memberships and invitations (decided 2026-11-20; AS BUILT in stop 2, 2026-11-23: migrations 0006 and 0007).
 %% Source of the diagram embedded in docs/adr/0014-organizations-and-invitations.md. Keep the copies in sync.
 erDiagram
     users ||--o{ memberships : "joins through"
@@ -22,19 +22,19 @@ erDiagram
     memberships {
         uuid id PK
         uuid organization_id FK "RESTRICT"
-        uuid user_id FK "RESTRICT, a new index leads with it"
+        uuid user_id FK "RESTRICT, memberships_user_id_idx leads with it (0006)"
         text role "owner, admin, member, viewer"
         timestamptz created_at "joined date"
     }
     invitations {
-        uuid id PK "UNIQUE (organization_id, id) for composite lookups"
-        uuid organization_id FK "RESTRICT"
-        text email "the users CHECK, UNIQUE (organization_id, lower(email))"
-        text role "admin, member, viewer: never owner (D4)"
-        bytea token_hash "SHA-256, 32 bytes, UNIQUE, null until the job issues it"
-        uuid invited_by_user_id FK "RESTRICT, from the context, never the body"
-        timestamptz created_at "database clock"
-        timestamptz expires_at "created_at + 7 days, CHECK expires_at > created_at"
+        uuid id PK "UNIQUE (organization_id, id), no INSERT grant: the default only"
+        uuid organization_id FK "RESTRICT, runtime INSERT"
+        text email "the users CHECK, UNIQUE (organization_id, lower(email)), runtime INSERT"
+        text role "admin, member, viewer: never owner (D4), runtime INSERT"
+        bytea token_hash "SHA-256, 32 bytes, UNIQUE, null at insert, the only runtime UPDATE (0007)"
+        uuid invited_by_user_id FK "RESTRICT, runtime INSERT, set from the context (stop 4)"
+        timestamptz created_at "database clock, no INSERT grant"
+        timestamptz expires_at "now() + 7 days by default, no INSERT grant, CHECK expires_at > created_at"
     }
     audit_logs {
         uuid id PK

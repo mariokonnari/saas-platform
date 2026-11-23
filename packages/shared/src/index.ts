@@ -39,7 +39,7 @@ export {
   authTokenPurposeSchema,
   type AuthTokenPurpose,
 } from "./auth-tokens.js";
-export { ROLES, roleSchema, type Role } from "./roles.js";
+export { INVITATION_ROLES, ROLES, roleSchema, type InvitationRole, type Role } from "./roles.js";
 export {
   PERMISSIONS,
   authorize,

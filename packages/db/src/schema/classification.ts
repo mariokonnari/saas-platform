@@ -78,6 +78,12 @@ export const TABLE_DECLARATIONS: Readonly<Record<string, TableDeclaration>> = {
     scopedBy: "organization_id",
     reason: "The product's first tenant-owned resource; every project belongs to one organization.",
   },
+  "public.invitations": {
+    kind: "tenant-owned",
+    scopedBy: "organization_id",
+    reason:
+      "A pending invitation into one organization (ADR 0014); it grants no access until accepted, and every row belongs to that organization.",
+  },
   "audit.audit_logs": {
     kind: "tenant-owned",
     scopedBy: "organization_id",

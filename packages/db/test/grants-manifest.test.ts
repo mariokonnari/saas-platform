@@ -144,6 +144,11 @@ describe("the manifest says what we intend (checked on the file, not on the data
     const columns = lines().filter((l) => l.startsWith("column public."));
     expect(columns.map((l) => l.split(" owner=")[0])).toEqual([
       "column public.auth_tokens.consumed_at",
+      "column public.invitations.email",
+      "column public.invitations.invited_by_user_id",
+      "column public.invitations.organization_id",
+      "column public.invitations.role",
+      "column public.invitations.token_hash",
       "column public.projects.name",
       "column public.projects.updated_at",
       "column public.sessions.idle_expires_at",
@@ -152,8 +157,20 @@ describe("the manifest says what we intend (checked on the file, not on the data
       "column public.user_credentials.password_hash",
       "column public.users.email_verified_at",
     ]);
-    for (const line of columns)
-      expect(line, line).toContain(`grants: ${ROLE_NAMES.runtime}=UPDATE`);
+    // invitations (orgs-and-invites stop 2, migration 0007) is the first public table with a column-level INSERT: the four
+    // columns a new invitation is given, so its id, created_at and expires_at come from their defaults (the database's clock).
+    const INSERT_ONLY = [
+      "column public.invitations.email",
+      "column public.invitations.invited_by_user_id",
+      "column public.invitations.organization_id",
+      "column public.invitations.role",
+    ];
+    for (const line of columns) {
+      const column = line.split(" owner=")[0]!;
+      expect(line, line).toContain(
+        `grants: ${ROLE_NAMES.runtime}=${INSERT_ONLY.includes(column) ? "INSERT" : "UPDATE"}`,
+      );
+    }
     // The columns that must never change for the runtime role are absent from the list.
     const never: Record<string, string[]> = {
       projects: ["id", "organization_id", "created_by_user_id", "created_at"],
@@ -161,6 +178,8 @@ describe("the manifest says what we intend (checked on the file, not on the data
       sessions: ["id_hash", "user_id", "csrf_token", "created_at", "absolute_expires_at"],
       auth_tokens: ["token_hash", "user_id", "purpose", "expires_at", "created_at"],
       user_credentials: ["user_id"],
+      // No privilege of its own at all: the id and both times are the database's (migration 0007).
+      invitations: ["id", "created_at", "expires_at"],
     };
     for (const [table, immutableColumns] of Object.entries(never)) {
       for (const immutable of immutableColumns) {

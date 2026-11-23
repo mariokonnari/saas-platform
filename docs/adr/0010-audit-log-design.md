@@ -533,3 +533,51 @@ sequenceDiagram
 - **Caused by:** audit foundation stop 7, the owner's instruction of 2026-11-16 (that erasure be said plainly, and that a reader marker be decided).
 - **The original text above is unchanged.**
 - **Περίληψη:** η εντολή `ops erasure --user <uuid>` τρέχει μόνο ως ρόλος erasure. Βρίσκει, μόνο με ανάγνωση, τους οργανισμούς που κρατούν snapshots του προσώπου και τα σβήνει έναν οργανισμό τη φορά. Τυπώνει μόνο πλήθη, και μια δεύτερη εκτέλεση βγάζει μηδέν. Το erasure σβήνει τα email και τα ονόματα των παλιών events. Κάθε γραμμή του audit_logs μένει όπως ήταν, με το user id του προσώπου (ψευδωνυμία, όχι ανωνυμία). Ο λογαριασμός μένει, και ένα νέο event γράφει νέο snapshot. Ο reader δείχνει "expired" και όχι "erased": το "erased" θα χρειαζόταν tombstone ή ledger και θα αποκάλυπτε ότι το πρόσωπο ζήτησε διαγραφή.
+
+### 2026-11-23: the writer checks that the target belongs to the organization (ADR 0014 D7; orgs-and-invites stop 2)
+
+- **What changed:** `scope.audit.record` (rule 5 of `src/repositories/audit.ts`) now refuses a target that is not in the context's organization. The landing row of note N271 ("`scope.audit.record` does not check that a target id belongs to the organization") is closed.
+  - **The check, by target kind:**
+    - a `user` target must have a membership in the organization;
+    - an `invitation` or a `project` target must be a row of it;
+    - an `organization` target is the context's own organization, as before.
+  - **Where it runs:** inside the writer's one statement. The event `INSERT` became `INSERT ... SELECT ... WHERE (the check)`, so a missing target writes nothing at all, neither event nor subjects, and the call fails with `TARGET_NOT_FOUND`.
+  - **What a caller cannot learn from it:** an id of another organization behaves exactly like an id of nothing. The check reads no column of the target and takes no lock.
+- **What it asks of every caller:** an `INSERT` or `UPDATE` first, then `record`; `record` first, then a `DELETE`. The one deleting caller today, `projects.remove`, now locks its row (`SELECT ... FOR UPDATE`), records, then deletes.
+  - The locks are taken in the same order as before the reorder: the project row, then `audit_logs` and `audit_subjects`.
+  - A forced interleaving shows two removes of one project giving one `true`, one `false`, one event and no error (`test/projects-remove-order.test.ts`).
+- **Tests:**
+  - `[audit.record-target]` in the leak suite, as all four roles of organization A: B's project, B's member, B's invitation and a random id are each refused with `TARGET_NOT_FOUND`, and neither organization's events nor the invitations change. The control accepts the same three kinds of target in A.
+  - The tests that used to record events about made-up ids now name real projects, seeded as the table owner so their event counts are unchanged.
+  - Each branch of the check, and its organization filter, is broken on purpose and turns these tests red (brief note N337).
+- **Strongest argument against (from ADR 0014 D7):** the writer is now coupled to three tenant tables, and the order binds every caller.
+- **Stated limit:** the check sees the target as it is when the statement runs. A target deleted by another transaction after the check but before this one commits leaves an event about a row that is gone. The organization lock of stop 3 orders the membership and invitation paths, and `projects.remove` holds its row lock.
+- **Diagram** (source: [docs/diagrams/0010-record-target-check.mmd](../diagrams/0010-record-target-check.mmd)):
+
+```mermaid
+%% ADR 0010 amendment of 2026-11-23: scope.audit.record checks the target inside its one statement (ADR 0014 D7, orgs-and-invites stop 2).
+%% Source of the diagram embedded in docs/adr/0010-audit-log-design.md. Keep the copies in sync.
+flowchart TD
+    I(["record(input, request) with a VerifiedContext"]) --> S{"Shape, action, metadata,<br/>correlation id and target id valid?"}
+    S -->|no| X1["INVALID_INPUT before any statement"]
+    S -->|yes| K{"The event's target kind"}
+    K -->|organization| O["the target IS the context's organization<br/>(no id from the input)"]
+    K -->|user| U["EXISTS a membership of this organization<br/>with user_id = target"]
+    K -->|invitation| V["EXISTS an invitation of this organization<br/>with id = target"]
+    K -->|project| P["EXISTS a project of this organization<br/>with id = target"]
+    O --> W["ONE statement: INSERT event SELECT ... WHERE (the check),<br/>then the subjects from the event's RETURNING"]
+    U --> W
+    V --> W
+    P --> W
+    W --> R{"An event row came back?"}
+    R -->|yes| OK["The event and its subjects, in the caller's transaction"]
+    R -->|no| X2["TARGET_NOT_FOUND: nothing at all was written<br/>(an id of organization B is the same as an id of nothing)"]
+    OK -.-> ORD["Callers keep one order: an INSERT or UPDATE, then record;<br/>record, then a DELETE (projects.remove: lock the row, record, delete)"]
+    classDef deny fill:#fde2e2,stroke:#c9141e,color:#1d1d1f
+    class X1,X2 deny
+```
+
+- **Caused by:** ADR 0014 D7 and the instruction for stop 2 (brief notes N335 and N336).
+- **Περίληψη:** ο writer του audit ελέγχει πλέον, μέσα στο ίδιο statement, ότι ο στόχος ενός event ανήκει στον οργανισμό του context. Αν δεν ανήκει, δεν γράφεται τίποτε και η κλήση αποτυγχάνει με `TARGET_NOT_FOUND`. Κάθε caller καταγράφει μετά από INSERT και πριν από DELETE. Γι' αυτό το `projects.remove` κλειδώνει τη γραμμή, καταγράφει και μετά διαγράφει.
+
+**The original text above is unchanged.**

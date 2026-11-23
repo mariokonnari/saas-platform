@@ -43,6 +43,20 @@
       "when": 1794577875701,
       "tag": "0005_audit",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795431393384,
+      "tag": "0006_orgs_invites_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795431418746,
+      "tag": "0007_orgs_invites_grants",
+      "breakpoints": true
     }
   ]
 }

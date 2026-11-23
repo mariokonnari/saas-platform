@@ -12,6 +12,28 @@ table auth_tokens
   constraint auth_tokens_user_id_users_id_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   index CREATE UNIQUE INDEX auth_tokens_live_user_purpose_unique ON public.auth_tokens USING btree (user_id, purpose) WHERE (consumed_at IS NULL)
   index CREATE UNIQUE INDEX auth_tokens_pkey ON public.auth_tokens USING btree (token_hash)
+table invitations
+  column id uuid NOT NULL DEFAULT gen_random_uuid()
+  column organization_id uuid NOT NULL
+  column email text NOT NULL
+  column role text NOT NULL
+  column token_hash bytea NULL
+  column invited_by_user_id uuid NOT NULL
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column expires_at timestamp with time zone NOT NULL DEFAULT (now() + '7 days'::interval)
+  constraint invitations_email_check CHECK (((email !~ '[[:space:][:cntrl:]]'::text) AND ((length(email) >= 3) AND (length(email) <= 254))))
+  constraint invitations_expires_after_created_check CHECK ((expires_at > created_at))
+  constraint invitations_invited_by_user_id_users_id_fk FOREIGN KEY (invited_by_user_id) REFERENCES users(id) ON DELETE RESTRICT
+  constraint invitations_organization_id_id_unique UNIQUE (organization_id, id)
+  constraint invitations_organization_id_organizations_id_fk FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE RESTRICT
+  constraint invitations_pkey PRIMARY KEY (id)
+  constraint invitations_role_check CHECK ((role = ANY (ARRAY['admin'::text, 'member'::text, 'viewer'::text])))
+  constraint invitations_token_hash_check CHECK ((length(token_hash) = 32))
+  constraint invitations_token_hash_unique UNIQUE (token_hash)
+  index CREATE UNIQUE INDEX invitations_organization_id_email_lower_unique ON public.invitations USING btree (organization_id, lower(email))
+  index CREATE UNIQUE INDEX invitations_organization_id_id_unique ON public.invitations USING btree (organization_id, id)
+  index CREATE UNIQUE INDEX invitations_pkey ON public.invitations USING btree (id)
+  index CREATE UNIQUE INDEX invitations_token_hash_unique ON public.invitations USING btree (token_hash)
 table memberships
   column id uuid NOT NULL DEFAULT gen_random_uuid()
   column organization_id uuid NOT NULL
@@ -23,6 +45,7 @@ table memberships
   constraint memberships_pkey PRIMARY KEY (id)
   constraint memberships_role_check CHECK ((role = ANY (ARRAY['owner'::text, 'admin'::text, 'member'::text, 'viewer'::text])))
   constraint memberships_user_id_users_id_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT
+  index CREATE INDEX memberships_user_id_idx ON public.memberships USING btree (user_id)
   index CREATE UNIQUE INDEX memberships_organization_id_user_id_unique ON public.memberships USING btree (organization_id, user_id)
   index CREATE UNIQUE INDEX memberships_pkey ON public.memberships USING btree (id)
 table organizations

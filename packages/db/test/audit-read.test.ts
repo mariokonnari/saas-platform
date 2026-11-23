@@ -14,6 +14,7 @@ import { refused } from "./support/failure.js";
 import { trackClones, type CloneDatabase } from "./support/harness.js";
 import { relationLocks, untilSomeoneWaits, waitingLocks } from "./support/locks.js";
 import { addMember, newOrganization, newUser, openDatabase } from "./support/seed.js";
+import { seedProject } from "./support/audit-targets.js";
 
 // The read of the audit log, `scope.audit.list` (audit foundation stop 5; ADR 0010 rules 10 and 18, "Reading the log",
 // "Known gaps"), through the real data layer as the RUNTIME role, on clones of the template. Every expectation is
@@ -76,10 +77,13 @@ async function freshOrganization(world: World) {
 
 /** Writes `count` events in ONE transaction: they share one occurred_at (now() is the transaction's start, D3). */
 async function writeTogether(world: World, context: VerifiedContext, count: number) {
+  // The targets first, as the owner and outside the writer's transaction: its now() is when it starts (D3).
+  const targets: string[] = [];
+  for (let i = 0; i < count; i += 1) targets.push(await seedProject(world.probe, context));
   await withOrganization(world.database, context, async (scope) => {
     for (let i = 0; i < count; i += 1) {
       await scope.audit.record(
-        { action: "project.created", targetId: randomUUID(), metadata: {} },
+        { action: "project.created", targetId: targets[i]!, metadata: {} },
         { correlationId: null },
       );
     }
@@ -533,9 +537,10 @@ describe("the late-commit gap of ADR 0010 (a stated limit, accepted; shown, not 
       let written!: () => void;
       const wrote = new Promise<void>((resolve) => (written = resolve));
       // e1: its transaction starts now (its occurred_at), writes, and stays open.
+      const lateTarget = await seedProject(world.probe, org.actor);
       const late = withOrganization(world.database, org.actor, async (scope) => {
         await scope.audit.record(
-          { action: "project.created", targetId: randomUUID(), metadata: {} },
+          { action: "project.created", targetId: lateTarget, metadata: {} },
           { correlationId: null },
         );
         written();
@@ -588,7 +593,11 @@ describe("details expired (ADR 0010 rule 10): after erasure, and after the subje
           { correlationId: added },
         );
         await scope.audit.record(
-          { action: "project.created", targetId: randomUUID(), metadata: {} },
+          {
+            action: "project.created",
+            targetId: await seedProject(own.probe, org.actor),
+            metadata: {},
+          },
           { correlationId: null },
         );
       });

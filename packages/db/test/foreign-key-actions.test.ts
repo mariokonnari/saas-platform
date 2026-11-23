@@ -14,6 +14,8 @@ const SLOW = { timeout: 300_000 };
 
 /** RESTRICT: the tenant tables (note N126). A person or an organization with rows cannot be deleted by accident. */
 const RESTRICTED = [
+  "invitations.invited_by_user_id -> users.id ON DELETE RESTRICT ON UPDATE NO ACTION",
+  "invitations.organization_id -> organizations.id ON DELETE RESTRICT ON UPDATE NO ACTION",
   "memberships.organization_id -> organizations.id ON DELETE RESTRICT ON UPDATE NO ACTION",
   "memberships.user_id -> users.id ON DELETE RESTRICT ON UPDATE NO ACTION",
   "projects.created_by_user_id -> users.id ON DELETE RESTRICT ON UPDATE NO ACTION",
@@ -50,7 +52,7 @@ describe("the foreign-key actions of the schema are pinned", SLOW, () => {
   it("the real schema has exactly the pinned keys with exactly the pinned actions (the control for every failure below)", async () => {
     const actual = await actionsOf(clone);
     expect(compareForeignKeys(PINNED, actual)).toEqual({ missing: [], unexpected: [] });
-    expect(actual).toHaveLength(7);
+    expect(actual).toHaveLength(9); // 7, and the two of invitations (orgs-and-invites stop 2)
   });
 
   it("every tenant-table key is RESTRICT and every auth-table key is CASCADE, and nothing else exists", async () => {

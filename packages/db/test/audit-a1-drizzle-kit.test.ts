@@ -93,14 +93,23 @@ describe("A1: a hand-written PARTITION BY migration survives drizzle-kit generat
   it("generate --custom adds one empty migration (SQL, snapshot, journal entry); filled with partitioned tables, a second generate says No schema changes and writes nothing", async () => {
     const folder = await folderWithStandIn();
     try {
-      // RESULT: one .sql file, one snapshot and a changed journal (what --custom makes). It is 0006 since stop 2: the
-      // real folder's 0005 is the audit migration, itself made the same way.
-      expect(folder.custom).toMatch(/^0006_a1_stand_in\.sql$/);
-      expect(listFiles(folder.migrations)).toContain("meta/0006_snapshot.json");
+      // RESULT: one .sql file, one snapshot and a changed journal (what --custom makes). Its number is the one after the
+      // real folder's last migration, read from the real journal (it was a fixed 0006 until orgs-and-invites stop 2 added
+      // 0006 and 0007): the real 0005 is the audit migration, itself made the same way.
+      const next = String(
+        (
+          JSON.parse(readFileSync(path.join(realMigrations, "meta", "_journal.json"), "utf8")) as {
+            entries: unknown[];
+          }
+        ).entries.length,
+      ).padStart(4, "0");
+      expect(next).toBe("0008");
+      expect(folder.custom).toBe(`${next}_a1_stand_in.sql`);
+      expect(listFiles(folder.migrations)).toContain(`meta/${next}_snapshot.json`);
       const journal = JSON.parse(
         readFileSync(path.join(folder.migrations, "meta", "_journal.json"), "utf8"),
       ) as { entries: { tag: string }[] };
-      expect(journal.entries.at(-1)?.tag).toBe("0006_a1_stand_in");
+      expect(journal.entries.at(-1)?.tag).toBe(`${next}_a1_stand_in`);
       // The second generate, on the folder that now holds the hand-written partitioned tables:
       const check = await pendingMigrations(realSchema, folder.migrations);
       // RESULT: "No schema changes, nothing to migrate", no new file, exit 0. generate compares schema.ts with the

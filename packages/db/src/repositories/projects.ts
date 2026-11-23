@@ -1,6 +1,6 @@
 import { and, asc, eq } from "drizzle-orm";
 import type { VerifiedContext } from "../context.js";
-import { dataGuarded } from "../data-error.js";
+import { DataError, dataGuarded } from "../data-error.js";
 import { isUuid } from "../guards.js";
 import type { Tx } from "../handle.js";
 import type { Project, ProjectName } from "../models.js";
@@ -102,14 +102,23 @@ export function projectsRepository(tx: Tx, context: VerifiedContext): ProjectsSc
     remove(id, audit) {
       return dataGuarded("projects.remove", async () => {
         if (!isUuid(id)) return false;
-        const rows = await tx.delete(projects).where(mine(id)).returning({ id: projects.id });
-        if (rows.length !== 1) return false;
+        // Record BEFORE the delete (ADR 0014 D7): the writer checks that the target is a project of this organization,
+        // so the row must still be there. The row is locked first, so nothing deletes it between the event and the
+        // DELETE; the locks are taken in the order projects, then audit_logs and audit_subjects, as before the reorder.
+        const found = await tx
+          .select({ id: projects.id })
+          .from(projects)
+          .where(mine(id))
+          .for("update");
+        if (found.length !== 1) return false;
         await recordEvent(
           tx,
           context,
-          { action: "project.deleted", targetId: rows[0]!.id, metadata: {} },
+          { action: "project.deleted", targetId: found[0]!.id, metadata: {} },
           audit,
         );
+        const rows = await tx.delete(projects).where(mine(id)).returning({ id: projects.id });
+        if (rows.length !== 1) throw new DataError("projects.remove", "UNKNOWN");
         return true;
       });
     },

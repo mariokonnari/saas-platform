@@ -15,7 +15,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 // The first ESLint run in a process loads the whole config and the TypeScript parser (see lint-db-exceptions.test.ts).
-const TIMEOUT = 180_000;
+// That cold start runs in the beforeAll hook below, which keeps its own limit; the tests use the workspace's default (note N334).
 const IN_PACKAGE_TAGS = ["boundary:raw-sql", "boundary:connection", "boundary:raw-call"];
 
 let eslint: ESLint;
@@ -43,63 +43,43 @@ async function tagsAt(relativePath: string, text = VIOLATIONS): Promise<string[]
 }
 
 describe("decision D6: the leak suite has no raw SQL, and the support folder may", () => {
-  it(
-    "inside packages/db/test/leak the sql tag, pg and the raw calls are all banned, in a test file and in a helper",
-    async () => {
-      const expected = [...IN_PACKAGE_TAGS].sort();
-      expect(await tagsAt("packages/db/test/leak/new-attack.test.ts")).toEqual(expected);
-      expect(await tagsAt("packages/db/test/leak/helper.ts")).toEqual(expected);
-      expect(await tagsAt("packages/db/test/leak/nested/deeper.test.ts")).toEqual(expected);
-    },
-    TIMEOUT,
-  );
+  it("inside packages/db/test/leak the sql tag, pg and the raw calls are all banned, in a test file and in a helper", async () => {
+    const expected = [...IN_PACKAGE_TAGS].sort();
+    expect(await tagsAt("packages/db/test/leak/new-attack.test.ts")).toEqual(expected);
+    expect(await tagsAt("packages/db/test/leak/helper.ts")).toEqual(expected);
+    expect(await tagsAt("packages/db/test/leak/nested/deeper.test.ts")).toEqual(expected);
+  });
 
-  it(
-    "the same text is allowed in packages/db/test/support and in the other tests of packages/db",
-    async () => {
-      expect(await tagsAt("packages/db/test/support/leak-db.ts")).toEqual([]);
-      expect(await tagsAt("packages/db/test/support/anything-new.ts")).toEqual([]);
-      expect(await tagsAt("packages/db/test/schema-constraints.test.ts")).toEqual([]);
-    },
-    TIMEOUT,
-  );
+  it("the same text is allowed in packages/db/test/support and in the other tests of packages/db", async () => {
+    expect(await tagsAt("packages/db/test/support/leak-db.ts")).toEqual([]);
+    expect(await tagsAt("packages/db/test/support/anything-new.ts")).toEqual([]);
+    expect(await tagsAt("packages/db/test/schema-constraints.test.ts")).toEqual([]);
+  });
 
-  it(
-    "the profile covers the folder and nothing that merely starts with its name",
-    async () => {
-      expect(await tagsAt("packages/db/test/leak-notes/helper.ts")).toEqual([]);
-      expect(await tagsAt("packages/db/test/leakage.test.ts")).toEqual([]);
-    },
-    TIMEOUT,
-  );
+  it("the profile covers the folder and nothing that merely starts with its name", async () => {
+    expect(await tagsAt("packages/db/test/leak-notes/helper.ts")).toEqual([]);
+    expect(await tagsAt("packages/db/test/leakage.test.ts")).toEqual([]);
+  });
 
-  it(
-    "each form is banned on its own, so a single new form in the folder is caught",
-    async () => {
-      const alone: [string, string][] = [
-        ['import { sql } from "drizzle-orm";\nexport const x = sql;', "boundary:raw-sql"],
-        ['import pg from "pg";\nexport const x = pg;', "boundary:connection"],
-        ["export const x = (c: C) => c.query('select 1');", "boundary:raw-call"],
-        ["export const x = (db: Db) => db.$client;", "boundary:raw-call"],
-      ];
-      for (const [text, tag] of alone) {
-        expect(await tagsAt("packages/db/test/leak/one-form.test.ts", text), text).toEqual([tag]);
-      }
-    },
-    TIMEOUT,
-  );
+  it("each form is banned on its own, so a single new form in the folder is caught", async () => {
+    const alone: [string, string][] = [
+      ['import { sql } from "drizzle-orm";\nexport const x = sql;', "boundary:raw-sql"],
+      ['import pg from "pg";\nexport const x = pg;', "boundary:connection"],
+      ["export const x = (c: C) => c.query('select 1');", "boundary:raw-call"],
+      ["export const x = (db: Db) => db.$client;", "boundary:raw-call"],
+    ];
+    for (const [text, tag] of alone) {
+      expect(await tagsAt("packages/db/test/leak/one-form.test.ts", text), text).toEqual([tag]);
+    }
+  });
 
-  it(
-    "the real files of the leak folder lint clean, and the folder is not empty (so an empty list cannot pass)",
-    async () => {
-      const folder = path.join(repoRoot, "packages", "db", "test", "leak");
-      const files = readdirSync(folder).filter((name) => name.endsWith(".ts"));
-      expect(files).toEqual(
-        expect.arrayContaining(["projects.test.ts", "registry.ts", "registry.test.ts"]),
-      );
-      const results = await eslint.lintFiles(files.map((name) => path.join(folder, name)));
-      for (const result of results) expect(result.messages, result.filePath).toEqual([]);
-    },
-    TIMEOUT,
-  );
+  it("the real files of the leak folder lint clean, and the folder is not empty (so an empty list cannot pass)", async () => {
+    const folder = path.join(repoRoot, "packages", "db", "test", "leak");
+    const files = readdirSync(folder).filter((name) => name.endsWith(".ts"));
+    expect(files).toEqual(
+      expect.arrayContaining(["projects.test.ts", "registry.ts", "registry.test.ts"]),
+    );
+    const results = await eslint.lintFiles(files.map((name) => path.join(folder, name)));
+    for (const result of results) expect(result.messages, result.filePath).toEqual([]);
+  });
 });

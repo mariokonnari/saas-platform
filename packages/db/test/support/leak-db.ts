@@ -166,6 +166,24 @@ export function leakDb(owner: pg.Client, runtime: pg.Client) {
       );
     },
 
+    // ---- invitations (orgs-and-invites stop 2) --------------------------------------------------------------
+    // No repository reaches the table until stop 4, so a test that needs an invitation seeds it here, as the owner.
+    /** Seeds one invitation as the owner and returns its id. The address is unique per call. */
+    async insertInvitation(organizationId: string, invitedByUserId: string): Promise<string> {
+      const [row] = await rows<{ id: string }>(
+        `INSERT INTO invitations (organization_id, email, role, invited_by_user_id)
+         VALUES ($1, 'invitee-' || gen_random_uuid() || '@example.com', 'member', $2) RETURNING id`,
+        [organizationId, invitedByUserId],
+      );
+      return row!.id;
+    },
+    /** Every invitation row, read as the owner, in a fixed order: the "no row changed" check of a test. */
+    async allInvitations() {
+      return rows<{ id: string; organization_id: string; email: string; role: string }>(
+        "SELECT id, organization_id, email, role FROM invitations ORDER BY id",
+      );
+    },
+
     // ---- the audit tables (audit foundation stop 4) ----------------------------------------------------------
     /** The events of one organization, read as the owner, oldest first. */
     async auditEventsOf(organizationId: string) {

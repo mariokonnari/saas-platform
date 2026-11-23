@@ -14,7 +14,7 @@ const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const RULE_ID = "authzContext/no-verified-context-cast";
 /** The convention of note N302 (and of lint-leak-profile and lint-db-exceptions): under the full run one config lookup can
  * take seconds, so the ESLint tests share ONE instance, which loads the config once, and get 180 s each. */
-const TIMEOUT = 180_000;
+// ESLint's cold start runs in the beforeAll hook below, which keeps its own limit; the tests use the workspace's default (note N334).
 let eslint: ESLint;
 beforeAll(() => {
   eslint = new ESLint({ cwd: repoRoot });
@@ -47,16 +47,12 @@ describe("authz:verified-context-cast is aimed at the real type and the real mod
     expect(source).toContain("const issued = new WeakSet<object>();");
   });
 
-  it(
-    "the rule is off for the context module and the tests",
-    async () => {
-      expect(await ruleSetting(CONTEXT_MODULE)).toBeUndefined();
-      expect(await ruleSetting("packages/db/test/context.test.ts")).toBeUndefined();
-      expect(await ruleSetting("packages/db/test/leak/verify.test.ts")).toBeUndefined();
-      expect(await ruleSetting("apps/api/test/organization-routes.test.ts")).toBeUndefined();
-    },
-    TIMEOUT,
-  );
+  it("the rule is off for the context module and the tests", async () => {
+    expect(await ruleSetting(CONTEXT_MODULE)).toBeUndefined();
+    expect(await ruleSetting("packages/db/test/context.test.ts")).toBeUndefined();
+    expect(await ruleSetting("packages/db/test/leak/verify.test.ts")).toBeUndefined();
+    expect(await ruleSetting("apps/api/test/organization-routes.test.ts")).toBeUndefined();
+  });
 
   it.each([
     "packages/db/src/database.ts",
@@ -71,33 +67,25 @@ describe("authz:verified-context-cast is aimed at the real type and the real mod
     "apps/web/src/main.tsx",
     "packages/shared/src/authorization.ts",
     "eslint.config.js",
-  ])(
-    "the rule is an error for %s",
-    async (file) => {
-      expect(existsSync(path.join(repoRoot, file)), `${file} exists`).toBe(true);
-      expect(await ruleSetting(file)).toEqual([2]);
-    },
-    TIMEOUT,
-  );
+  ])("the rule is an error for %s", async (file) => {
+    expect(existsSync(path.join(repoRoot, file)), `${file} exists`).toBe(true);
+    expect(await ruleSetting(file)).toEqual([2]);
+  });
 
-  it(
-    "the real tree has no cast outside the context module: linting the shipped sources reports none",
-    async () => {
-      const results = await eslint.lintFiles([
-        "apps/api/src/**/*.ts",
-        "apps/worker/src/**/*.ts",
-        "apps/ops/src/**/*.ts",
-        "packages/db/src/**/*.ts",
-        "packages/core/src/**/*.ts",
-      ]);
-      const casts = results.flatMap((result) =>
-        result.messages
-          .filter((message) => message.ruleId === RULE_ID)
-          .map((message) => `${path.relative(repoRoot, result.filePath)}:${message.line}`),
-      );
-      expect(results.length).toBeGreaterThan(50);
-      expect(casts).toEqual([]);
-    },
-    TIMEOUT,
-  );
+  it("the real tree has no cast outside the context module: linting the shipped sources reports none", async () => {
+    const results = await eslint.lintFiles([
+      "apps/api/src/**/*.ts",
+      "apps/worker/src/**/*.ts",
+      "apps/ops/src/**/*.ts",
+      "packages/db/src/**/*.ts",
+      "packages/core/src/**/*.ts",
+    ]);
+    const casts = results.flatMap((result) =>
+      result.messages
+        .filter((message) => message.ruleId === RULE_ID)
+        .map((message) => `${path.relative(repoRoot, result.filePath)}:${message.line}`),
+    );
+    expect(results.length).toBeGreaterThan(50);
+    expect(casts).toEqual([]);
+  });
 });

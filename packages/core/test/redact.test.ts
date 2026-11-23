@@ -171,3 +171,92 @@ describe("ADR 0007: redactSensitive", () => {
     expect(out["thing"]).toBe(thing);
   });
 });
+
+// A person's name (orgs-and-invites stop 2; the owner's decision N314 on note N313). The value is generated on every run, so the test
+// proves the NAME never reaches the output (rule 15 is about credentials; the same habit costs nothing here).
+describe("a person's name is redacted by its key, as whole words, at any depth (N314)", () => {
+  const person = () => `person-${randomBytes(6).toString("hex")}`;
+  const SPELLINGS: Record<string, string[]> = {
+    displayName: [
+      "displayName",
+      "display_name",
+      "DISPLAY_NAME",
+      "display-name",
+      "DisplayName",
+      "displayname",
+      "ownerDisplayName",
+    ],
+    fullName: [
+      "fullName",
+      "full_name",
+      "FULL_NAME",
+      "full-name",
+      "FullName",
+      "fullname",
+      "inviteeFullName",
+    ],
+    firstName: [
+      "firstName",
+      "first_name",
+      "FIRST_NAME",
+      "first-name",
+      "FirstName",
+      "firstname",
+      "memberFirstName",
+    ],
+    lastName: [
+      "lastName",
+      "last_name",
+      "LAST_NAME",
+      "last-name",
+      "LastName",
+      "lastname",
+      "memberLastName",
+    ],
+  };
+
+  it.each(Object.keys(SPELLINGS))(
+    "%s, in every spelling, at the top, nested, in an array and inside an Error",
+    (key) => {
+      for (const spelling of SPELLINGS[key]!) {
+        const value = person();
+        const error = Object.assign(new Error("failed"), { [spelling]: value });
+        const out = redactSensitive({
+          [spelling]: value,
+          member: { profile: { [spelling]: value } },
+          list: [{ [spelling]: value }],
+          err: error,
+        });
+        expect(JSON.stringify(out), spelling).not.toContain(value);
+        expect(out[spelling], spelling).toBe(REDACTED);
+        expect((out["member"] as { profile: Record<string, unknown> }).profile[spelling]).toBe(
+          REDACTED,
+        );
+        expect((out["list"] as Record<string, unknown>[])[0]![spelling]).toBe(REDACTED);
+        expect((out["err"] as Record<string, unknown>)[spelling]).toBe(REDACTED);
+      }
+    },
+  );
+
+  it.each([
+    // The bare key and the labels the owner named (N314): a name of a queue, a job, a setting or an organization is not a person.
+    "name",
+    "Name",
+    "queueName",
+    "jobName",
+    "settingName",
+    "organizationName",
+    "userName",
+    "username",
+    // A word that only CONTAINS one of the parts is another word.
+    "firstNameless",
+    "lastly",
+    "fullness",
+    "displayed",
+    "nameFirst",
+  ])("control: the key %s stays visible", (key) => {
+    const value = person();
+    expect(redactSensitive({ [key]: value })).toEqual({ [key]: value });
+    expect(redactSensitive({ nested: [{ [key]: value }] })).toEqual({ nested: [{ [key]: value }] });
+  });
+});
