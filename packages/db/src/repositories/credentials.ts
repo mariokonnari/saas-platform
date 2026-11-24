@@ -29,7 +29,8 @@ export interface CredentialsScope {
   replaceIfUnchanged(userId: string, expectedHash: string, newHash: string): Promise<boolean>;
 }
 
-const isArgon2idHash = (value: unknown): value is string =>
+/** The stored-hash rule of the CHECK, checked first. Exported inside the package for register (orgs-and-invites stop 4b). */
+export const isArgon2idHash = (value: unknown): value is string =>
   typeof value === "string" && value.startsWith("$argon2id$") && value.length <= 255;
 
 export function credentialsRepository(tx: Tx): CredentialsScope {

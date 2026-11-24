@@ -12,7 +12,8 @@ import { readFrom, shippedSourceFiles } from "../src/policy/verify-membership-ca
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const files = shippedSourceFiles(repoRoot);
 const read = readFrom(repoRoot);
-const NAME = /\bwithUser\b/;
+// Since orgs-and-invites stop 4b, register row 12's second named function too: register from an invitation link, with no user yet.
+const NAME = /\b(?:withUser|registerByInvitation)\b/;
 const ALLOWED = /^(?:packages\/db\/src\/|apps\/api\/src\/)/;
 
 const naming = (reader: (file: string) => string) =>
@@ -26,6 +27,15 @@ describe("register rows 10 and 11: who may name withUser", () => {
     expect(found).toContain("packages/db/src/database.ts");
     expect(found).toContain("packages/db/src/index.ts");
   });
+
+  it.each(["apps/worker/src/handlers.ts", "apps/ops/src/cli.ts"])(
+    "control: registerByInvitation planted in %s is reported (register row 12)",
+    (target) => {
+      const planted = (file: string) =>
+        file === target ? `${read(file)}\nvoid registerByInvitation;` : read(file);
+      expect(naming(planted).filter((file) => !ALLOWED.test(file))).toEqual([target]);
+    },
+  );
 
   it.each([
     "apps/worker/src/main.ts",

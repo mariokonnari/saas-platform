@@ -161,12 +161,19 @@ describe("the scope: the named functions only, and never on the scope jobs get",
     const keys = await withUser(database, person.id, async (s) => ({
       scope: Object.keys(s).sort(),
       functions: Object.keys(s.myOrganizations).sort(),
+      invitations: Object.keys(s.invitations).sort(),
     }));
-    expect(keys).toEqual({ scope: ["myOrganizations"], functions: ["create", "list"] });
+    // `invitations.accept` joined the user scope in orgs-and-invites stop 4b (register row 12).
+    expect(keys).toEqual({
+      scope: ["invitations", "myOrganizations"],
+      functions: ["create", "list"],
+      invitations: ["accept"],
+    });
   });
 
   it("control: the unscoped scope (what a system job is given) has no myOrganizations", async () => {
     const keys = await withUnscoped(database, async (s) => Object.keys(s));
     expect(keys).not.toContain("myOrganizations");
+    expect(keys).not.toContain("invitations");
   });
 });

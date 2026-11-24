@@ -303,18 +303,26 @@ describe("grants: what the runtime role may and may not do (migration 0002)", SL
   const denied = async (run: () => PromiseLike<unknown>) =>
     expect((await refused(run)).code).toBe(PERMISSION_DENIED);
 
-  it("users: SELECT and INSERT only (an identity cannot be rewritten or removed through the runtime role)", async () => {
+  it("users: SELECT and INSERT, and since migration 0009 UPDATE of name and updated_at only (the address cannot be rewritten, no row removed)", async () => {
     const id = unique("rt");
     const address = `${id}@example.com`;
     await runtime.query("INSERT INTO users (email, name) VALUES ($1, 'Runtime')", [address]);
     const { rows } = await runtime.query("SELECT id, email FROM users WHERE email = $1", [address]);
     expect(rows).toHaveLength(1);
     await denied(() =>
-      runtime.query("UPDATE users SET name = 'Hijacked' WHERE email = $1", [address]),
+      runtime.query("UPDATE users SET email = 'hijack@example.com' WHERE email = $1", [address]),
     );
     await denied(() => runtime.query("DELETE FROM users WHERE email = $1", [address]));
     // Control: the owner can; so the refusal is the grant.
-    await owner.query("UPDATE users SET name = 'Owner edit' WHERE email = $1", [address]);
+    await owner.query("UPDATE users SET email = $2 WHERE email = $1", [
+      address,
+      `owner-${address}`,
+    ]);
+    // Migration 0009 (orgs-and-invites stop 4b, N357): the name can change, for the adoption of an unverified account.
+    const renamed = await runtime.query("UPDATE users SET name = 'Adopted' WHERE email = $1", [
+      `owner-${address}`,
+    ]);
+    expect(renamed.rowCount).toBe(1);
   });
 
   // Orgs-and-invites stop 3 (migration 0008): the deferred writes, in the commit of the code that uses them. Until then these

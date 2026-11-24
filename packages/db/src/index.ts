@@ -4,7 +4,13 @@
 // deleted in jobs sub-step 5c): the jobs facade is `scope.jobs.enqueue` and `createJobWorker`.
 // `databaseFromPool`, `readOnce`, `assertIssued` and the repositories are deliberately not here: the allowlist at
 // tools/src/db-surface/allowed-exports.json is exact.
-export { createDatabase, withOrganization, withUnscoped, withUser } from "./database.js";
+export {
+  createDatabase,
+  registerByInvitation,
+  withOrganization,
+  withUnscoped,
+  withUser,
+} from "./database.js";
 export { verifyMembership } from "./context.js";
 export { cleanupExpiredAuth } from "./auth-cleanup.js";
 export type { AuthCleanupCounts } from "./auth-cleanup.js";
@@ -19,8 +25,12 @@ export type {
   VerifiedActor,
 } from "./repositories/scope.js";
 export type {
+  InvitationAccept,
+  InvitationAcceptScope,
   InvitationCreate,
   InvitationJobScope,
+  InvitationRegister,
+  InvitationRegisterInput,
   InvitationRefusal,
   InvitationRevoke,
   InvitationSendCheck,

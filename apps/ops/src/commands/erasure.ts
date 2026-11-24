@@ -1,13 +1,22 @@
-import { AuditErasureError, eraseAuditSubjects, ROLE_NAMES } from "@saas/db/ops";
+import {
+  AuditErasureError,
+  eraseAuditSubjects,
+  eraseInviteeSnapshots,
+  ROLE_NAMES,
+  type AuditErasureReport,
+} from "@saas/db/ops";
 import { EnvError, loadErasureEnv } from "../env.js";
 import { EXIT_CONFIG, EXIT_FAILURE, EXIT_OK, EXIT_USAGE, type CommandContext } from "../io.js";
 import { describeFailure, secretsOf } from "./safe.js";
 
 export interface ErasureDeps {
   eraseAuditSubjects: typeof eraseAuditSubjects;
+  eraseInviteeSnapshots: typeof eraseInviteeSnapshots;
 }
 
-const DEFAULT_DEPS: ErasureDeps = { eraseAuditSubjects };
+const DEFAULT_DEPS: ErasureDeps = { eraseAuditSubjects, eraseInviteeSnapshots };
+/** More than any address: standard input beyond this is refused, not read into a message. */
+const MAX_STDIN_BYTES = 1024;
 const NAME = "ops erasure";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -18,14 +27,25 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * row stays, so does the person's account. It prints counts only, never an id, an email, a name or a driver message.
  * A second run reports zero. Exit 0 done, 1 failed (the organizations already done stay erased; run it again), 64
  * wrong command line, 78 bad environment.
+ *
+ * `ops erasure --email-stdin` (ADR 0014 D8, orgs-and-invites stop 4b): an invitee who never had an account has snapshots with no user
+ * id. The address is read from STANDARD INPUT (its first line, trimmed), never from the command line, so it is in no shell history and
+ * no process list; an address given as an argument is refused before anything is read. The output is counts only, as above.
  */
 export async function runErasure(
-  { io, env, args = [] }: CommandContext,
+  context: CommandContext,
   deps: ErasureDeps = DEFAULT_DEPS,
 ): Promise<number> {
+  const { io, env, args = [] } = context;
   const [flag, userId, ...extra] = args;
-  if (flag !== "--user" || userId === undefined || !UUID.test(userId) || extra.length > 0) {
-    io.err(`${NAME}: expected --user <uuid>, the person's user id. Nothing was changed.`);
+  const byAddress = flag === "--email-stdin" && userId === undefined;
+  if (
+    !byAddress &&
+    (flag !== "--user" || userId === undefined || !UUID.test(userId) || extra.length > 0)
+  ) {
+    io.err(
+      `${NAME}: expected --user <uuid> (the person's user id), or --email-stdin with the address on standard input (never on the command line). Nothing was changed.`,
+    );
     return EXIT_USAGE;
   }
 
@@ -48,13 +68,29 @@ export async function runErasure(
     return EXIT_CONFIG;
   }
 
+  let email: string | undefined;
+  if (byAddress) {
+    const input = context.stdin === undefined ? "" : await context.stdin();
+    email = input.length > MAX_STDIN_BYTES ? "" : (input.split(/\r?\n/)[0] ?? "").trim();
+    if (email === "") {
+      io.err(`${NAME}: --email-stdin needs one address on standard input. Nothing was changed.`);
+      return EXIT_USAGE;
+    }
+  }
+
   try {
-    const report = await deps.eraseAuditSubjects({
-      connectionString: config.ERASURE_DATABASE_URL,
-      userId: userId.toLowerCase(),
-    });
+    const report: AuditErasureReport =
+      email === undefined
+        ? await deps.eraseAuditSubjects({
+            connectionString: config.ERASURE_DATABASE_URL,
+            userId: (userId as string).toLowerCase(),
+          })
+        : await deps.eraseInviteeSnapshots({
+            connectionString: config.ERASURE_DATABASE_URL,
+            email,
+          });
     io.out(
-      `${NAME}: deleted ${report.deletedRows} audit_subjects row(s) of this person in ${report.organizations} organization(s)` +
+      `${NAME}: deleted ${report.deletedRows} audit_subjects row(s) of this ${email === undefined ? "person" : "invitee (no user id)"} in ${report.organizations} organization(s)` +
         (report.organizations > 0 ? ` (${report.deletedPerOrganization.join(", ")}).` : "."),
     );
     io.out(

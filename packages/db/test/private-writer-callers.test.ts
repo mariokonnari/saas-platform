@@ -6,11 +6,12 @@ import { packageRoot } from "./support/kit.js";
 // ADR 0014 D6 (orgs-and-invites stop 3): the package-private writer `recordForNewMembership` takes its author from a membership
 // row the same transaction has just inserted, for the writes that have no VerifiedContext. It is not exported from the package
 // entry (the public-surface allowlist of tools holds that), and inside the package only the named user-scoped functions may call
-// it: today `myOrganizations.create` (register row 11); stop 4 adds the invitation accept (row 12). The controls plant a call
+// it: `myOrganizations.create` (register row 11), and accept and register (row 12, orgs-and-invites stop 4b), whose shared step is in
+// invitations.ts. The controls plant a call
 // in another file, and a re-export from the entry.
 
 const PRIVATE_WRITER = "recordForNewMembership";
-const ALLOWED_CALLERS = ["src/repositories/my-organizations.ts"];
+const ALLOWED_CALLERS = ["src/repositories/invitations.ts", "src/repositories/my-organizations.ts"];
 const DEFINED_IN = "src/repositories/audit.ts";
 
 const sources = (): Record<string, string> => {

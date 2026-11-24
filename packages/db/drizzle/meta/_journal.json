@@ -64,6 +64,13 @@
       "when": 1795441633152,
       "tag": "0008_orgs_members_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1795528033152,
+      "tag": "0009_invitation_register_grants",
+      "breakpoints": true
     }
   ]
 }

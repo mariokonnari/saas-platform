@@ -6,6 +6,13 @@ import { attachReader, type Database, type Tx } from "./handle.js";
 import { assertJobContext, issueJobContext, type JobContext } from "./jobs/job-context.js";
 import { createJobLayer, type JobLayer } from "./jobs/layer.js";
 import { createSender, type JobSender } from "./jobs/sender.js";
+import type { AuditRequest } from "./repositories/audit.js";
+import {
+  registerByInvitationIn,
+  RegistrationRefusal,
+  type InvitationRegister,
+  type InvitationRegisterInput,
+} from "./repositories/invitations.js";
 import { assertUserId } from "./repositories/my-organizations.js";
 import {
   jobScope,
@@ -193,6 +200,27 @@ export async function withUser<T>(
 ): Promise<T> {
   assertUserId(userId);
   return runInTransaction(poolOf(database), (tx) => use(userScope(tx, userId)));
+}
+
+/**
+ * Register from an invitation link (exceptions-register row 12, the second named function; orgs-and-invites stop 4b; ADR 0014 D2): no
+ * session and no user yet, so it is bound to nothing but the token's hash. ONE transaction in the lock order (the users row, its tokens
+ * and credential, then the organization); a refusal rolls back everything it did, an inserted or adopted users row included. For API
+ * routes only, like withUser (a scan holds its callers); the caller hashes the password OUTSIDE (no hash runs inside a transaction).
+ */
+export async function registerByInvitation(
+  database: Database,
+  input: InvitationRegisterInput,
+  audit: AuditRequest,
+): Promise<InvitationRegister> {
+  try {
+    return await runInTransaction(poolOf(database), (tx) =>
+      registerByInvitationIn(tx, input, audit),
+    );
+  } catch (error) {
+    if (error instanceof RegistrationRefusal) return error.result;
+    throw error;
+  }
 }
 
 const real = scopedLayerFor<JobQueues>(JOB_QUEUES);

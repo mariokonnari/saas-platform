@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { databaseFromPool } from "../src/database.js";
 import { createSender } from "../src/jobs/sender.js";
 import {
+  registerByInvitation,
   verifyMembership,
   withOrganization,
   withUnscoped,
@@ -133,6 +134,8 @@ const JOB_CALLS: Readonly<Record<string, Arguments>> = {
 const USER_CALLS: Readonly<Record<string, Arguments>> = {
   "myOrganizations.list": () => [],
   "myOrganizations.create": () => [{ name: "A new organization" }, { correlationId: null }],
+  // Born guarded in orgs-and-invites stop 4b (register row 12).
+  "invitations.accept": () => [digest(), { correlationId: null }],
 };
 
 type Scope = Record<string, Record<string, (...args: unknown[]) => Promise<unknown>>>;
@@ -307,6 +310,21 @@ describe("a failing statement lets no value out", () => {
     );
     expectation(`job.${name}`, error);
   });
+
+  it(
+    "registerByInvitation (the second named function of register row 12, born guarded in stop 4b)",
+    SLOW,
+    async () => {
+      const error = await failureOf(() =>
+        registerByInvitation(
+          database,
+          { tokenHash: digest(), name: "A person", passwordHash: phc() },
+          { correlationId: null },
+        ),
+      );
+      expect(isGuardedFailure(error)).toBe(true);
+    },
+  );
 
   it("verifyMembership", SLOW, async () => {
     const error = await failureOf(() => verifyMembership(database, randomUUID(), randomUUID()));

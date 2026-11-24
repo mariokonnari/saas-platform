@@ -1,4 +1,4 @@
-%% ADR 0014: an invitation end to end (decided 2026-11-20; create, list, revoke and the first tenant job AS BUILT in stop 4a, 2026-11-23; accept and register are stop 4b, as decided, not built yet).
+%% ADR 0014: an invitation end to end (decided 2026-11-20; create, list, revoke and the first tenant job AS BUILT in stop 4a, 2026-11-23; accept and register AS BUILT in stop 4b, 2026-11-24, data layer: the routes are stop 5).
 %% Source of the diagram embedded in docs/adr/0014-organizations-and-invitations.md (its newest amendment). Keep the copies in sync.
 sequenceDiagram
     autonumber
@@ -24,4 +24,16 @@ sequenceDiagram
     Note over W,M: A revoke that commits after the COMMIT and before the send does not stop this email: its link is dead (the one 400)
     A->>API: revoke {invitationId}: lock the organization, fresh role, invitation:revoke, the row FOR UPDATE, mayRevokeInvitation
     API->>DB: invite.revoked (before the DELETE, D7), then DELETE the row and its hash, COMMIT
-    M-->>I: opens the link (accept or register: stop 4b)
+    M-->>I: opens the link, the page reads the token (the page and the routes: stops 5 and 6)
+    alt signed in (accept, withUser)
+        I->>DB: read the live invitation by token hash, no lock (unknown, expired, revoked, used: the one refusal)
+        I->>DB: lock the organizations row, then the invitation row by hash FOR UPDATE (this decides a race)
+        I->>DB: D3: the user's address equals the invited one? else invitation_for_another_account. Already a member? already_member, nothing changes
+        I->>DB: INSERT the membership, invite.accepted by it (new snapshot, D6 to D8), DELETE the invitation, COMMIT
+    else no account, or an unverified one (registerByInvitation, the password hashed before)
+        I->>DB: read the live invitation by token hash, no lock (unknown: the one refusal before any lock)
+        I->>DB: find or insert the users row by lower(address), lock it, read the invitation again (gone: the one refusal)
+        I->>DB: verified already? log_in_to_accept, rolled back, the invitation stays
+        I->>DB: delete its tokens (the old link dies), the credential, verified, the name typed, then the organization and the invitation
+        I->>DB: INSERT the membership, invite.accepted, DELETE the invitation, COMMIT. No session: log in next
+    end

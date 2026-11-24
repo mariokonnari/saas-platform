@@ -24,6 +24,12 @@ import { ROLE_NAMES } from "./roles/names.js";
 //      EXCLUSIVE mode, waits for an open erasure transaction or makes it wait, but the erasure never asks for
 //      `audit_logs`, so the two can never deadlock (test/audit-erasure.test.ts shows each order).
 //
+// THE SECOND LOOKUP, BY ADDRESS (ADR 0014 D8, orgs-and-invites stop 4b; register rows 1 and 30). An invitee who never had an account
+// has snapshots with NO user id: the address copied from the invitation row by the writer. `eraseInviteeSnapshots` finds the
+// organizations that hold `lower(email) = lower($1) AND subject_user_id IS NULL` (read-only, rule 2) and deletes those rows one
+// organization at a time (rule 3, with the address in place of the user id); a row that names a user is never touched by it (that
+// person is erased by user id). The address comes from the caller, which reads it from standard input, never from the command line.
+//
 // What erasure is NOT (the ADR 0010 amendments): every `audit_logs` row stays unchanged, with the person's user id
 // (pseudonymous, not anonymous); the `users` row, the sessions and the memberships stay (account deletion is out of
 // scope); and while the account exists, a later event records a NEW snapshot.
@@ -67,6 +73,18 @@ const LOOKUP =
   "SELECT DISTINCT organization_id::text AS organization_id FROM audit.audit_subjects WHERE subject_user_id = $1::uuid ORDER BY 1";
 const ERASE =
   "DELETE FROM audit.audit_subjects WHERE organization_id = $1::uuid AND subject_user_id = $2::uuid";
+const LOOKUP_INVITEE =
+  "SELECT DISTINCT organization_id::text AS organization_id FROM audit.audit_subjects WHERE subject_user_id IS NULL AND lower(email) = lower($1) ORDER BY 1";
+const ERASE_INVITEE =
+  "DELETE FROM audit.audit_subjects WHERE organization_id = $1::uuid AND subject_user_id IS NULL AND lower(email) = lower($2)";
+
+/** The users CHECK on an address: 3 to 254 characters, no white space or control character. */
+const ADDRESS = /^[^\s\p{Cc}]{3,254}$/u;
+
+export interface InviteeErasureOptions extends Omit<AuditErasureOptions, "userId"> {
+  /** The invitee's address, as typed on standard input (trimmed here; compared in any case). Never logged, never in a result. */
+  email: string;
+}
 
 /** `ops erasure --user <uuid>`: deletes the person's subject rows, one organization at a time. */
 export async function eraseAuditSubjects(
@@ -75,6 +93,27 @@ export async function eraseAuditSubjects(
   if (!isUuid(options.userId)) {
     throw new AuditErasureError("the user id is not a uuid; nothing was changed");
   }
+  return runErasure(options, LOOKUP, ERASE, options.userId);
+}
+
+/** `ops erasure --email-stdin`: deletes an invitee's snapshots that carry no user id (ADR 0014 D8), one organization at a time. */
+export async function eraseInviteeSnapshots(
+  options: InviteeErasureOptions,
+): Promise<AuditErasureReport> {
+  const email = typeof options.email === "string" ? options.email.trim() : "";
+  if (!ADDRESS.test(email)) {
+    throw new AuditErasureError("the address is not a valid address; nothing was changed");
+  }
+  return runErasure(options, LOOKUP_INVITEE, ERASE_INVITEE, email);
+}
+
+/** The shared body: the role check, the read-only lookup, then one DELETE per organization (rules 1 to 5 above). */
+async function runErasure(
+  options: Omit<AuditErasureOptions, "userId">,
+  lookup: string,
+  erase: string,
+  subject: string,
+): Promise<AuditErasureReport> {
   const lockTimeoutMs = options.lockTimeoutMs ?? 5000;
   if (!Number.isInteger(lockTimeoutMs) || lockTimeoutMs < 1) {
     throw new AuditErasureError("lockTimeoutMs must be a positive integer; nothing was changed");
@@ -103,7 +142,7 @@ export async function eraseAuditSubjects(
     // The lookup (register row 1): read-only, its own transaction.
     await send("BEGIN READ ONLY");
     await send(`SET LOCAL lock_timeout = ${lockTimeoutMs}`);
-    const found = await send(LOOKUP, [options.userId]);
+    const found = await send(lookup, [subject]);
     await send("COMMIT");
     const organizations = found.rows.map((row) => String(row.organization_id));
     report.organizations = organizations.length;
@@ -111,7 +150,7 @@ export async function eraseAuditSubjects(
     for (const organizationId of organizations) {
       await send("BEGIN");
       await send(`SET LOCAL lock_timeout = ${lockTimeoutMs}`);
-      const deleted = await send(ERASE, [organizationId, options.userId]);
+      const deleted = await send(erase, [organizationId, subject]);
       await send("COMMIT");
       report.deletedPerOrganization.push(deleted.rowCount ?? 0);
       report.deletedRows += deleted.rowCount ?? 0;

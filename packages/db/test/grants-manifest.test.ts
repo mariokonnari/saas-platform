@@ -170,6 +170,9 @@ describe("the manifest says what we intend (checked on the file, not on the data
       "column public.user_credentials.password_changed_at",
       "column public.user_credentials.password_hash",
       "column public.users.email_verified_at",
+      // Migration 0009 (orgs-and-invites stop 4b): register adopts an unverified account and replaces its name (N324, the owner's decision).
+      "column public.users.name",
+      "column public.users.updated_at",
     ]);
     // Every column privilege, exactly. A column-level INSERT names the columns a new row is given, so the others come from
     // their defaults: invitations (migration 0007). Every other column line is an UPDATE only (memberships.role and
@@ -189,7 +192,8 @@ describe("the manifest says what we intend (checked on the file, not on the data
     // The columns that must never change for the runtime role are absent from the list.
     const never: Record<string, string[]> = {
       projects: ["id", "organization_id", "created_by_user_id", "created_at"],
-      users: ["id", "email", "name", "created_at", "updated_at"],
+      // Never the address or the id: who an account belongs to cannot be rewritten (migrations 0004 and 0009).
+      users: ["id", "email", "created_at"],
       sessions: ["id_hash", "user_id", "csrf_token", "created_at", "absolute_expires_at"],
       auth_tokens: ["token_hash", "user_id", "purpose", "expires_at", "created_at"],
       user_credentials: ["user_id"],

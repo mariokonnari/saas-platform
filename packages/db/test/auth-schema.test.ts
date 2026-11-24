@@ -92,12 +92,12 @@ describe(
       expect(after.rows[0].email_verified_at).toBeInstanceOf(Date);
     });
 
-    it("refuses the runtime role every other column of users (42501): who an account belongs to cannot be rewritten", async () => {
+    it("refuses the runtime role the address, the id and created_at of users (42501): who an account belongs to cannot be rewritten", async () => {
       const userId = await newUser();
+      // name and updated_at left this list in orgs-and-invites stop 4b: migration 0009 grants them for the adoption of an unverified
+      // account (the owner's decision, N357). The address and the id stay refused.
       for (const [column, value] of [
         ["email", "'hijack@example.com'"],
-        ["name", "'Renamed'"],
-        ["updated_at", "now()"],
         ["created_at", "now()"],
         ["id", "gen_random_uuid()"],
       ] as const) {
@@ -107,7 +107,16 @@ describe(
         expect(failure.code, column).toBe(PERMISSION_DENIED);
       }
       // Control: the owner can change them, so the refusal above is the grant and nothing else.
-      await owner.query("UPDATE users SET name = 'Renamed by the owner' WHERE id = $1", [userId]);
+      await owner.query("UPDATE users SET email = $2 WHERE id = $1", [
+        userId,
+        `owner-${userId}@example.com`,
+      ]);
+      // And what 0009 allows: the name and updated_at, as the runtime role.
+      const renamed = await runtime.query(
+        "UPDATE users SET name = 'Renamed', updated_at = now() WHERE id = $1",
+        [userId],
+      );
+      expect(renamed.rowCount).toBe(1);
     });
 
     it("refuses the runtime role DELETE on users (42501), which is why a cascade can never fire from the application", async () => {

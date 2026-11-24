@@ -1,0 +1,20 @@
+%% ADR 0014: the one lock order of the step, AS BUILT in stop 4b (2026-11-24), with ADR 0013's auth order before it, and why no cycle can form.
+%% Source of the diagram embedded in docs/adr/0014-organizations-and-invitations.md (its amendment of stop 4b). Keep the copies in sync.
+flowchart LR
+    L1["1. users row<br/>(FOR NO KEY UPDATE)"] --> L2["2. auth_tokens, user_credentials,<br/>sessions rows of that user"]
+    L2 --> L3["3. organizations row FOR UPDATE<br/>(the organization's one mutex)"]
+    L3 --> L4["4. memberships and invitations rows<br/>of that organization"]
+    L4 --> L5["5. audit_logs, then audit_subjects<br/>(the writer, last)"]
+
+    A13(["ADR 0013: verify, reset, change password,<br/>resend, log out everywhere"]) -.->|"1 then 2, never 3 to 5"| L1
+    REG(["register (stop 4b)"]) -.->|"1, 2, 3, 4, 5 in that order;<br/>the invitation first read with no lock"| L1
+    ACC(["accept (stop 4b)"]) -.->|"3, 4, 5; the users row only read (D3)"| L3
+    MEM(["role change, remove, leave, rename,<br/>invite, revoke"]) -.->|"3, 4, 5"| L3
+    JOB(["invitation.send job"]) -.->|"ONE invitations row and nothing else:<br/>it may wait, it never holds while waiting"| L4
+    ERA(["ops erasure"]) -.->|"audit_subjects only"| L5
+
+    WHY["Why no cycle: a cycle needs one transaction holding a lock of a higher level while it waits for a lower one.<br/>Every path takes its locks in increasing level order, and within level 4 every path that holds a row there<br/>holds the organization's mutex first, except the job, which holds a single row and waits for nothing else.<br/>No retry on 40P01: a path that broke the order would fail loudly (the forced races pin each pair)."]
+    L5 ~~~ WHY
+
+    classDef level fill:#e0e7ff,stroke:#4338ca,color:#1d1d1f
+    class L1,L2,L3,L4,L5 level

@@ -30,7 +30,7 @@ const COMMANDS = {
   },
   erasure: {
     summary:
-      "Erase one person's personal snapshots (audit_subjects rows) in every organization; audit_logs unchanged (ADR 0010); usage: erasure --user <uuid>",
+      "Erase one person's personal snapshots (audit_subjects rows) in every organization; audit_logs unchanged (ADR 0010); usage: erasure --user <uuid>, or erasure --email-stdin (an invitee with no account: the address on standard input, ADR 0014 D8)",
     credential: "ERASURE_DATABASE_URL (erasure role)",
     handler: runErasure as CommandHandler | undefined,
   },
@@ -64,6 +64,8 @@ export function usage(): string {
 export interface CliContext {
   /** The environment a command may read through its own loader. main.ts passes `process.env`. */
   env: Source;
+  /** Standard input, read to its end. main.ts passes process.stdin's; only `erasure --email-stdin` reads it. */
+  stdin?: () => Promise<string>;
   /** Replaces a command's implementation. Tests use it so that no command touches a database. */
   handlers?: Partial<Record<CommandName, CommandHandler>>;
 }
@@ -94,5 +96,10 @@ export async function runCli(
     io.err(`ops ${command}: not implemented yet. Nothing was changed.`);
     return EXIT_FAILURE;
   }
-  return handler({ io, env: context.env, args: argv.slice(1) });
+  return handler({
+    io,
+    env: context.env,
+    args: argv.slice(1),
+    ...(context.stdin === undefined ? {} : { stdin: context.stdin }),
+  });
 }

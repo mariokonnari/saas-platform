@@ -593,3 +593,20 @@ flowchart TD
 - **Περίληψη:** όταν ο στόχος ενός event είναι πρόσκληση, ο writer αντιγράφει τη διεύθυνση του προσκεκλημένου από τη γραμμή της πρόσκλησης, χωρίς id χρήστη και χωρίς όνομα. Η διαγραφή κατά διεύθυνση έρχεται στο stop 4b.
 
 **The original text above is unchanged.**
+
+### 2026-11-24: erasure of an invitee's snapshots by address (orgs-and-invites stop 4b; ADR 0014 D8)
+
+- **What was built:** `eraseInviteeSnapshots` in `packages/db/src/audit-erasure.ts` and `ops erasure --email-stdin`. An invitee who never had an account has snapshots with no user id and the address the writer copied from the invitation row.
+- **How it runs:** the same module and rules as erasure by user id:
+  - the erasure role only;
+  - a read-only lookup (`lower(email) = lower($1) AND subject_user_id IS NULL`, the second lookup of register row 1);
+  - one `DELETE` per organization, each in its own transaction, with the address bound as a parameter;
+  - counts only in the result.
+- **What it never touches:** a row that names a user. That person is erased by user id.
+- **Where the address comes from:** standard input (its first line, trimmed, at most 1024 characters), never the command line, so it is in no shell history and no process list. An address given as an argument is refused (64) before standard input is read.
+- **Stated limit:** `audit_subjects` has no index on `lower(email)`, so the lookup scans every partition of the table. This is acceptable for a rare operator command, and measured nowhere.
+- **Tests:** `invitee-erasure.test.ts` (two organizations erased, another address's rows and user-linked rows kept, one `DELETE` per organization, no address in a statement; the real command with standard input, a second run reporting 0, the address on the command line refused); `apps/ops/test/erasure.test.ts`.
+- **Caused by:** ADR 0014 D8 and the instruction for stop 4b (brief note N356).
+- **Περίληψη:** τα snapshots ενός προσκεκλημένου χωρίς λογαριασμό διαγράφονται κατά διεύθυνση, έναν οργανισμό τη φορά, με τη διεύθυνση από το standard input και ποτέ από τη γραμμή εντολών.
+
+**The original text above is unchanged.**

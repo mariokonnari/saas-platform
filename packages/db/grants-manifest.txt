@@ -37,6 +37,8 @@ column public.sessions.last_seen_at owner=saas_migration grants: saas_runtime=UP
 column public.user_credentials.password_changed_at owner=saas_migration grants: saas_runtime=UPDATE
 column public.user_credentials.password_hash owner=saas_migration grants: saas_runtime=UPDATE
 column public.users.email_verified_at owner=saas_migration grants: saas_runtime=UPDATE
+column public.users.name owner=saas_migration grants: saas_runtime=UPDATE
+column public.users.updated_at owner=saas_migration grants: saas_runtime=UPDATE
 function audit.refuse_change() owner=saas_migration grants: none
 function audit.refuse_subject_change() owner=saas_migration grants: none
 function pgboss.create_queue(queue_name text, options jsonb) owner=saas_migration grants: PUBLIC=EXECUTE

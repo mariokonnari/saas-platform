@@ -563,3 +563,94 @@ flowchart TD
 - **Περίληψη:** χτίστηκαν η δημιουργία, η λίστα και η ανάκληση προσκλήσεων με την ίδια σειρά κλειδωμάτων, το `JobContext` του οργανισμού και το πρώτο tenant job. Ο owner διάλεξε το B: το job κλείνει το transaction πριν στείλει το email. Μια ανάκληση ανάμεσα στα δύο δεν σταματά το email, αλλά το link του είναι νεκρό. Η αποδοχή, η εγγραφή και η διαγραφή κατά διεύθυνση είναι το stop 4b.
 
 **The original text and diagrams above are unchanged.**
+
+### 2026-11-24: stop 4b as built: accept, register with the adoption of an unverified account, the invitee erasure, and the lock order as built
+
+- **What was built** (brief notes N356 to N362), in the data layer and ops; the routes that apply the password policy, the gate, the 400, the 201 and the rate limits are stop 5 (the owner's choice A at stop 4b):
+  - **Accept**, `withUser(database, userId, s => s.invitations.accept(tokenHash, audit))`, and **register**, `registerByInvitation(database, { tokenHash, name, passwordHash }, audit)`: register row 12's two named functions, now Registered, both held to the data package and the API by a scan.
+  - **Migration 0009**: the runtime role may update `users.name` and `updated_at` (never the email or the id), for the adoption's name (the owner's decision at stop 4b).
+  - **`ops erasure --email-stdin`** (D8; the ADR 0010 amendment of today).
+- **Who wins, as recorded (the owner's choice A at stop 4b):** the instruction asked for one `DELETE ... RETURNING` to decide. That would record `invite.accepted` after the row is gone, which D7's target check refuses and which leaves D8 nothing to copy the address from. So, as "Single use and expiry" says: the invitation is first read with no lock (an unknown token stops before any lock), then the organizations row is locked, then the live row is selected by hash `FOR UPDATE`. A second consumer waits on the lock and then finds nothing. The event is recorded, then the row is deleted.
+- **Accept, as built:** after the claim, D3 comes before anything about the person (a different account learns nothing about membership). An existing member gets `already_member`, nothing changes, and the invitation stays (the owner's choice A at stop 4b, as the route table above says). Otherwise the membership is inserted with the invited role, and `invite.accepted {role}` is written by the package-private writer (D6) with that membership as author. Its target snapshot is a NEW row copying the address from the invitation (F5, D8). Then the delete.
+- **Register, as built:** the inputs are checked first (the name rule of the users CHECK, an argon2id hash). Then:
+  1. The invitation is read with no lock.
+  2. The users row is found or inserted by `lower(address)` and locked `FOR NO KEY UPDATE`.
+  3. The invitation is read again. **My addition:** a second register of the same token, which waited for the row, then finds it gone and gets the one refusal, rather than learning that the address now has an account.
+  4. A verified account gets `log_in_to_accept`.
+  5. Otherwise every token of the user is deleted, the credential is set, and the row is marked verified with the typed name.
+  6. Then the organization, the invitation `FOR UPDATE`, the membership, the event, the delete.
+  - A refusal anywhere rolls the whole transaction back, an inserted or adopted users row included. No session is created.
+- **The one refusal:** every bad token (unknown, expired, revoked, used, never sent, malformed) is `{ ok: false, reason: "invalid_invitation" }`, the same object for accept and register. No result names the invited address.
+- **The lock order, as built** (source: [docs/diagrams/0014-lock-order.mmd](../diagrams/0014-lock-order.mmd)): users, then that user's tokens, credential and sessions (ADR 0013), then the organization, then its memberships and invitations, then the audit tables. Every path takes them in that order. The job holds one invitations row and waits for nothing else. Forced races pin every pair the instruction named, with no `40P01`.
+
+```mermaid
+%% ADR 0014: the one lock order of the step, AS BUILT in stop 4b (2026-11-24), with ADR 0013's auth order before it, and why no cycle can form.
+%% Source of the diagram embedded in docs/adr/0014-organizations-and-invitations.md (its amendment of stop 4b). Keep the copies in sync.
+flowchart LR
+    L1["1. users row<br/>(FOR NO KEY UPDATE)"] --> L2["2. auth_tokens, user_credentials,<br/>sessions rows of that user"]
+    L2 --> L3["3. organizations row FOR UPDATE<br/>(the organization's one mutex)"]
+    L3 --> L4["4. memberships and invitations rows<br/>of that organization"]
+    L4 --> L5["5. audit_logs, then audit_subjects<br/>(the writer, last)"]
+
+    A13(["ADR 0013: verify, reset, change password,<br/>resend, log out everywhere"]) -.->|"1 then 2, never 3 to 5"| L1
+    REG(["register (stop 4b)"]) -.->|"1, 2, 3, 4, 5 in that order;<br/>the invitation first read with no lock"| L1
+    ACC(["accept (stop 4b)"]) -.->|"3, 4, 5; the users row only read (D3)"| L3
+    MEM(["role change, remove, leave, rename,<br/>invite, revoke"]) -.->|"3, 4, 5"| L3
+    JOB(["invitation.send job"]) -.->|"ONE invitations row and nothing else:<br/>it may wait, it never holds while waiting"| L4
+    ERA(["ops erasure"]) -.->|"audit_subjects only"| L5
+
+    WHY["Why no cycle: a cycle needs one transaction holding a lock of a higher level while it waits for a lower one.<br/>Every path takes its locks in increasing level order, and within level 4 every path that holds a row there<br/>holds the organization's mutex first, except the job, which holds a single row and waits for nothing else.<br/>No retry on 40P01: a path that broke the order would fail loudly (the forced races pin each pair)."]
+    L5 ~~~ WHY
+
+    classDef level fill:#e0e7ff,stroke:#4338ca,color:#1d1d1f
+    class L1,L2,L3,L4,L5 level
+```
+
+**The invitation end to end, as built** (source: [docs/diagrams/0014-invitation-sequence.mmd](../diagrams/0014-invitation-sequence.mmd); the copy in the amendment of stop 4a is a dated snapshot):
+
+```mermaid
+%% ADR 0014: an invitation end to end (decided 2026-11-20; create, list, revoke and the first tenant job AS BUILT in stop 4a, 2026-11-23; accept and register AS BUILT in stop 4b, 2026-11-24, data layer: the routes are stop 5).
+%% Source of the diagram embedded in docs/adr/0014-organizations-and-invitations.md (its newest amendment). Keep the copies in sync.
+sequenceDiagram
+    autonumber
+    actor A as Admin or owner
+    participant API as API (organization group, stop 5)
+    participant DB as PostgreSQL
+    participant W as Worker (job layer)
+    participant M as Mailbox
+    actor I as Invitee
+
+    A->>API: create {email, role} through scope.invitations.create
+    API->>DB: BEGIN, lock the organizations row FOR UPDATE
+    API->>DB: re-read the actor's role, invitation:create, then mayInvite on that fresh role (owner never: INVALID_INPUT, and the CHECK)
+    API->>DB: a member of THIS organization? already_member. A live invitation? invitation_pending. An expired one: deleted (D9)
+    API->>DB: the one raw INSERT of four columns (register row 32), then invite.created (the writer copies the address, D8)
+    API->>DB: enqueue invitation.send {organizationId, invitationId} in the same transaction, COMMIT
+    API-->>A: the same result whether the address has an account or not
+    W->>DB: issueJobContext: the organization row (gone: no-op, completed). A JobContext: the organization only
+    W->>DB: scoped: findForSend, the LIVE row locked FOR UPDATE (gone, revoked or expired: nothing sent)
+    W->>DB: findForSend also decides D15 in the data layer: the inviter's fresh role, invitation:create, mayInvite (refused: nothing sent, "Not sent"). The worker reads no role
+    W->>DB: store SHA-256 of a new 32-byte token (a retry replaces it), COMMIT: the transaction closes before the send (choice B)
+    W->>M: the accept link, the token in its URL fragment (never a query), Message-ID from the job id
+    Note over W,M: A revoke that commits after the COMMIT and before the send does not stop this email: its link is dead (the one 400)
+    A->>API: revoke {invitationId}: lock the organization, fresh role, invitation:revoke, the row FOR UPDATE, mayRevokeInvitation
+    API->>DB: invite.revoked (before the DELETE, D7), then DELETE the row and its hash, COMMIT
+    M-->>I: opens the link, the page reads the token (the page and the routes: stops 5 and 6)
+    alt signed in (accept, withUser)
+        I->>DB: read the live invitation by token hash, no lock (unknown, expired, revoked, used: the one refusal)
+        I->>DB: lock the organizations row, then the invitation row by hash FOR UPDATE (this decides a race)
+        I->>DB: D3: the user's address equals the invited one? else invitation_for_another_account. Already a member? already_member, nothing changes
+        I->>DB: INSERT the membership, invite.accepted by it (new snapshot, D6 to D8), DELETE the invitation, COMMIT
+    else no account, or an unverified one (registerByInvitation, the password hashed before)
+        I->>DB: read the live invitation by token hash, no lock (unknown: the one refusal before any lock)
+        I->>DB: find or insert the users row by lower(address), lock it, read the invitation again (gone: the one refusal)
+        I->>DB: verified already? log_in_to_accept, rolled back, the invitation stays
+        I->>DB: delete its tokens (the old link dies), the credential, verified, the name typed, then the organization and the invitation
+        I->>DB: INSERT the membership, invite.accepted, DELETE the invitation, COMMIT. No session: log in next
+    end
+```
+
+- **Caused by:** the instruction for stop 4b (brief note N356).
+- **Περίληψη:** χτίστηκαν η αποδοχή και η εγγραφή μέσω πρόσκλησης, με υιοθεσία ανεπιβεβαίωτου λογαριασμού και μία άρνηση για κάθε κακό token. Η σειρά κλειδωμάτων είναι πρώτα ο χρήστης, μετά ο οργανισμός, και καμία διαδρομή δεν την αντιστρέφει. Χτίστηκε και η διαγραφή των snapshots ενός προσκεκλημένου, με τη διεύθυνση από το standard input. Όπως είχε αποφασιστεί, νικά το κλείδωμα του οργανισμού, όχι ένα DELETE ... RETURNING. Τα routes έρχονται στο stop 5.
+
+**The original text and diagrams above are unchanged.**

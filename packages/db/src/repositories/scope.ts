@@ -25,8 +25,10 @@ import { auditRepository, type AuditScope } from "./audit.js";
 import { authTokensRepository, type AuthTokensScope } from "./auth-tokens.js";
 import { credentialsRepository, type CredentialsScope } from "./credentials.js";
 import {
+  invitationAcceptRepository,
   invitationJobRepository,
   invitationsRepository,
+  type InvitationAcceptScope,
   type InvitationJobScope,
   type InvitationsScope,
 } from "./invitations.js";
@@ -81,6 +83,8 @@ export interface UnscopedScope<R extends QueueRegistry = JobQueues> {
  */
 export interface UserScope {
   myOrganizations: MyOrganizationsScope;
+  /** Accept an invitation as this user (register row 12, orgs-and-invites stop 4b): bound to the invited address (D3). */
+  invitations: InvitationAcceptScope;
 }
 
 /** What `memberships.verifyActor` returns: a fresh read, frozen, and NOT a VerifiedContext (withOrganization refuses it). */
@@ -108,7 +112,10 @@ export interface JobScope {
 }
 
 export function userScope(tx: Tx, userId: string): UserScope {
-  return Object.freeze({ myOrganizations: myOrganizationsRepository(tx, userId) });
+  return Object.freeze({
+    myOrganizations: myOrganizationsRepository(tx, userId),
+    invitations: Object.freeze(invitationAcceptRepository(tx, userId)),
+  });
 }
 
 /** The real registry's job layer: an invitation always enqueues `invitation.send`, whatever registry the scope was built for. */

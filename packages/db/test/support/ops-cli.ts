@@ -115,6 +115,8 @@ export function runOps(
   args: string[],
   env: Record<string, string>,
   timeoutMs = 120_000,
+  /** Written to the child's standard input, then closed (`ops erasure --email-stdin`). Without it the input is ignored. */
+  stdin?: string,
 ): Promise<OpsResult> {
   requireBuiltOps();
   const childEnv: Record<string, string | undefined> = { ...process.env, NO_COLOR: "1" };
@@ -124,12 +126,13 @@ export function runOps(
     const child = spawn(process.execPath, [OPS_ENTRY, ...args], {
       cwd: repoRoot,
       env: childEnv as NodeJS.ProcessEnv,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     });
+    if (stdin !== undefined) child.stdin!.end(stdin);
     let stdout = "";
     let stderr = "";
-    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
-    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+    child.stdout!.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
+    child.stderr!.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
     const timer = setTimeout(() => {
       child.kill();
       reject(new Error(`ops ${args.join(" ")} did not finish within ${timeoutMs} ms`));

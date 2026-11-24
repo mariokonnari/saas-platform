@@ -10,14 +10,17 @@ import {
 } from "@saas/shared";
 import { and, asc, eq, sql } from "drizzle-orm";
 import type { VerifiedContext } from "../context.js";
-import { DataError, dataGuarded } from "../data-error.js";
-import { isUuid } from "../guards.js";
+import { asDigest } from "../auth-input.js";
+import { DataError, dataGuarded, sqlState } from "../data-error.js";
+import { lockOrInsertByEmail, userHasAddress } from "../email.js";
+import { asRole, isUuid } from "../guards.js";
 import type { Tx } from "../handle.js";
 import type { JobContext } from "../jobs/job-context.js";
 import type { OrganizationJobs } from "../jobs/layer.js";
 import type { Invitation } from "../models.js";
-import { invitations, memberships, users } from "../schema/tables.js";
-import { recordEvent, type AuditRequest } from "./audit.js";
+import { authTokens, invitations, memberships, users } from "../schema/tables.js";
+import { recordEvent, recordForNewMembership, type AuditRequest } from "./audit.js";
+import { credentialsRepository, isArgon2idHash } from "./credentials.js";
 import { freshRole, lockOrganization } from "./organization-lock.js";
 
 // Invitations of ONE organization (ADR 0014; orgs-and-invites stop 4a; exceptions-register row 32 for the one raw statement).
@@ -327,4 +330,227 @@ export function invitationJobRepository(tx: Tx, context: JobContext): Invitation
       });
     },
   };
+}
+
+// ---- ACCEPT AND REGISTER (orgs-and-invites stop 4b; register row 12, two named functions; ADR 0014 D2, D3, D6, D7, D8) ------------------
+//
+// Both consume an invitation by the HASH of the token in the link (the caller hashes it; the token itself never reaches this file). Every
+// bad token, whatever the reason (unknown, expired, revoked, already used, not a digest), is the ONE refusal `invalid_invitation`, so a
+// token holder learns nothing about which it was; the invited address is never in a result. Who wins when two consumers race is decided
+// by the LIVE row selected FOR UPDATE under the organization's lock (ADR 0014 "Single use and expiry", the owner's choice A at stop 4b):
+// the second waits for the lock, then finds nothing. The event is recorded BEFORE the delete (D7), so the writer still finds the row and
+// copies the invitee's address into a NEW snapshot (D8; F5: a snapshot is never updated), and its author is the membership just inserted
+// (the package-private writer, D6).
+//
+// THE LOCK ORDERS (ADR 0014 "The one lock order", and the amendment of stop 4b):
+//   accept    the invitation read with no lock; the organizations row FOR UPDATE; the invitation row FOR UPDATE; the membership; the audit
+//             tables. The person's users row is only read (D3), never locked.
+//   register  the invitation read with no lock; the users row found or inserted and locked (FOR NO KEY UPDATE); its auth_tokens and
+//             user_credentials; then the organizations row, the invitation row, the membership, the audit tables. Users BEFORE the
+//             organization, the order of ADR 0013 (users, then tokens, credentials, sessions) followed by ADR 0014's.
+
+/** Accept's answer. A refusal changes nothing. */
+export type InvitationAccept =
+  | { ok: true; organizationId: string }
+  | {
+      ok: false;
+      /** Unknown, expired, revoked, used or malformed: the one 400 of ADR 0014. */
+      reason:
+        | "invalid_invitation"
+        /** D3: the signed-in person's address is not the invited one. The invited address is never shown. */
+        | "invitation_for_another_account"
+        /** Already a member of the organization: nothing changes, and the invitation stays (ADR 0014; the owner's choice A at stop 4b). */
+        | "already_member";
+    };
+
+/** Register's answer: the same `ok` for a new person and an adopted unverified account (D2). A refusal changes nothing. */
+export type InvitationRegister =
+  { ok: true } | { ok: false; reason: "invalid_invitation" | "log_in_to_accept" };
+
+export interface InvitationAcceptScope {
+  /** Accepts an invitation for the signed-in person (the user `withUser` was bound to): the membership, invite.accepted, the row gone. */
+  accept(tokenHash: Uint8Array, audit: AuditRequest): Promise<InvitationAccept>;
+}
+
+export interface InvitationRegisterInput {
+  /** SHA-256 of the token in the link. */
+  tokenHash: Uint8Array;
+  /** The name the invitee typed: the users CHECK (not blank, at most 200). */
+  name: string;
+  /** The argon2id hash of the invitee's password, computed by the caller OUTSIDE the transaction (no hash runs inside one). */
+  passwordHash: string;
+}
+
+interface Pending {
+  id: string;
+  organizationId: string;
+  email: string;
+  role: InvitationRole;
+}
+
+const pendingColumns = {
+  id: invitations.id,
+  organizationId: invitations.organizationId,
+  email: invitations.email,
+  role: invitations.role,
+};
+const liveWithHash = (tokenHash: Buffer) =>
+  and(eq(invitations.tokenHash, tokenHash), sql`${invitations.expiresAt} > now()`);
+const INVALID = { ok: false, reason: "invalid_invitation" } as const;
+
+/** The live invitation with this token, read with NO lock: an unknown token stops here, before any lock is taken. */
+async function peekByToken(tx: Tx, tokenHash: Buffer): Promise<Pending | null> {
+  const [row] = await tx.select(pendingColumns).from(invitations).where(liveWithHash(tokenHash));
+  return row === undefined ? null : { ...row, role: asInvitationRole(row.role) };
+}
+
+/** Under the organization's lock: the same live invitation, its row locked. Null when another consumer or a revoke took it first. */
+async function claimByToken(
+  tx: Tx,
+  tokenHash: Buffer,
+  organizationId: string,
+): Promise<Pending | null> {
+  const [row] = await tx
+    .select(pendingColumns)
+    .from(invitations)
+    .where(and(eq(invitations.organizationId, organizationId), liveWithHash(tokenHash)))
+    .for("update");
+  return row === undefined ? null : { ...row, role: asInvitationRole(row.role) };
+}
+
+/** The membership with the invited role, invite.accepted by it (before the delete, D7), then the invitation row deleted. */
+async function join(
+  tx: Tx,
+  invitation: Pending,
+  userId: string,
+  audit: AuditRequest,
+  operation: string,
+): Promise<void> {
+  const [membership] = await tx
+    .insert(memberships)
+    .values({ organizationId: invitation.organizationId, userId, role: invitation.role })
+    .returning({
+      organizationId: memberships.organizationId,
+      userId: memberships.userId,
+      role: memberships.role,
+    });
+  if (membership === undefined) throw new DataError(operation, "UNKNOWN");
+  await recordForNewMembership(
+    tx,
+    { ...membership, role: asRole(membership.role) },
+    { action: "invite.accepted", targetId: invitation.id, metadata: { role: invitation.role } },
+    audit,
+  );
+  const deleted = await tx
+    .delete(invitations)
+    .where(
+      and(
+        eq(invitations.organizationId, invitation.organizationId),
+        eq(invitations.id, invitation.id),
+      ),
+    )
+    .returning({ id: invitations.id });
+  if (deleted.length !== 1) throw new DataError(operation, "UNKNOWN");
+}
+
+/** Accept, bound to the authenticated user's id (register row 12; reached only through withUser, API routes only). */
+export function invitationAcceptRepository(tx: Tx, userId: string): InvitationAcceptScope {
+  return {
+    accept(tokenHash, audit) {
+      return dataGuarded("invitations.accept", async () => {
+        const hash = asDigest(tokenHash);
+        if (hash === null) return INVALID;
+        const seen = await peekByToken(tx, hash);
+        if (seen === null) return INVALID;
+        if (!(await lockOrganization(tx, seen.organizationId))) return INVALID;
+        const claimed = await claimByToken(tx, hash, seen.organizationId);
+        if (claimed === null) return INVALID;
+        // D3 before anything else about the person: a different account learns nothing about who is a member.
+        if (!(await userHasAddress(tx, userId, claimed.email)))
+          return { ok: false, reason: "invitation_for_another_account" };
+        if ((await freshRole(tx, claimed.organizationId, userId)) !== null)
+          return { ok: false, reason: "already_member" };
+        await join(tx, claimed, userId, audit, "invitations.accept");
+        return { ok: true, organizationId: claimed.organizationId };
+      });
+    },
+  };
+}
+
+/** Thrown inside register's transaction to roll it back and answer `result` (a user row inserted or adopted is undone). */
+export class RegistrationRefusal extends Error {
+  override name = "RegistrationRefusal";
+  constructor(readonly result: Extract<InvitationRegister, { ok: false }>) {
+    super(result.reason);
+  }
+}
+
+/**
+ * Register from the link (ADR 0014 D2 A and the adoption of N324), in the caller's transaction (database.ts rolls it back on a refusal).
+ * A new address gets a verified user; an UNVERIFIED account is adopted: the same id, marked verified, the invitee's password and name,
+ * and every live token of that user deleted, so its old verification link stops working. The answer is the same for both. A VERIFIED
+ * account is `log_in_to_accept`, and the invitation stays. No session is created here: the person logs in next.
+ */
+export async function registerByInvitationIn(
+  tx: Tx,
+  input: InvitationRegisterInput,
+  audit: AuditRequest,
+): Promise<{ ok: true }> {
+  // A failed statement leaves as the neutral DataError (its message would quote the address or the name); a refusal passes through so
+  // that the caller rolls back and answers it.
+  try {
+    return await registerSteps(tx, input, audit);
+  } catch (error) {
+    if (error instanceof RegistrationRefusal || error instanceof DataError) throw error;
+    throw new DataError("invitations.register", sqlState(error));
+  }
+}
+
+async function registerSteps(
+  tx: Tx,
+  input: InvitationRegisterInput,
+  audit: AuditRequest,
+): Promise<{ ok: true }> {
+  const operation = "invitations.register";
+  const given = (input ?? {}) as Partial<InvitationRegisterInput>;
+  const hash = asDigest(given.tokenHash);
+  if (hash === null) throw new RegistrationRefusal(INVALID);
+  if (typeof given.name !== "string" || !/\S/.test(given.name) || given.name.length > 200)
+    throw new DataError(operation, "INVALID_INPUT");
+  if (!isArgon2idHash(given.passwordHash)) throw new DataError(operation, "INVALID_INPUT");
+  const name = given.name;
+  const passwordHash = given.passwordHash;
+
+  // 1. The invitation with no lock: an unknown token stops before any lock.
+  const seen = await peekByToken(tx, hash);
+  if (seen === null) throw new RegistrationRefusal(INVALID);
+  // 2. The users row of the invited address, found or inserted, and locked: the users row first (ADR 0013's order).
+  const user = await lockOrInsertByEmail(tx, { email: seen.email, name });
+  // A second register of the same token, or a revoke, may have committed while this waited for the row: read again (no lock).
+  if ((await peekByToken(tx, hash)) === null) throw new RegistrationRefusal(INVALID);
+  // 3. A verified account must log in to accept; nothing is changed and the invitation stays.
+  if (user.emailVerifiedAt !== null)
+    throw new RegistrationRefusal({ ok: false, reason: "log_in_to_accept" });
+  // 4. Adopt or complete the row: its live tokens deleted (the old verification link dies), the credential, verified, the name.
+  await tx.delete(authTokens).where(eq(authTokens.userId, user.id));
+  await credentialsRepository(tx).set(user.id, passwordHash);
+  const updated = await tx
+    .update(users)
+    .set({
+      name,
+      updatedAt: sql`now()`,
+      emailVerifiedAt: sql`coalesce(${users.emailVerifiedAt}, now())`,
+    })
+    .where(eq(users.id, user.id))
+    .returning({ id: users.id });
+  if (updated.length !== 1) throw new DataError(operation, "UNKNOWN");
+  // 5. Then the organization (ADR 0014's order), the invitation under its lock, the membership, the event, the delete.
+  if (!(await lockOrganization(tx, seen.organizationId))) throw new RegistrationRefusal(INVALID);
+  const claimed = await claimByToken(tx, hash, seen.organizationId);
+  if (claimed === null) throw new RegistrationRefusal(INVALID);
+  // An unverified account cannot hold a membership (it has no session to accept with), so this is a broken invariant, not an answer.
+  if ((await freshRole(tx, claimed.organizationId, user.id)) !== null)
+    throw new DataError(operation, "UNKNOWN");
+  await join(tx, claimed, user.id, audit, operation);
+  return { ok: true };
 }

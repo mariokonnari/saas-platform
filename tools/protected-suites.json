@@ -381,6 +381,30 @@
       "workspace": "tools",
       "files": ["test/job-context-issuers.test.ts"],
       "minTests": 33
+    },
+    {
+      "name": "accept, signed in: each invitable role joins with invite.accepted and a new snapshot, every bad token the one refusal, D3 for another account, an existing member changes nothing (register row 12; ADR 0014 D3, D6 to D8; orgs-and-invites stop 4b, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/invitation-accept.test.ts"],
+      "minTests": 11
+    },
+    {
+      "name": "the forced races of accept and register: accept against revoke, two accepts, register against a sign-up, against the account's own verification, against a second register; no retry on 40P01 (ADR 0014 D2, Single use and expiry; orgs-and-invites stop 4b, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/invitation-consume-races.test.ts"],
+      "minTests": 8
+    },
+    {
+      "name": "register from the link: a new person, the adoption of an unverified account (same id, password, name, old link dead, the same answer), a verified account refused, no session, the lock order read from the locks (register row 12; ADR 0014 D2, N324; orgs-and-invites stop 4b, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/invitation-register.test.ts"],
+      "minTests": 12
+    },
+    {
+      "name": "erasure of an invitee's snapshots by address: the real erasure role, one organization at a time, user-linked rows kept, the real command reading standard input only (ADR 0014 D8, register rows 1 and 30; orgs-and-invites stop 4b, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/invitee-erasure.test.ts"],
+      "minTests": 4
     }
   ]
 }
