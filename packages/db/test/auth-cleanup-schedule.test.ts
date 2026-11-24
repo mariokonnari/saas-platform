@@ -269,6 +269,7 @@ describe("a firing on virtual time (a TestClock, the migration role)", () => {
           database,
           handlers: {
             "email.send": async () => undefined,
+            "invitation.send": async () => undefined,
             // The real handler's work (apps/worker cannot be imported here; its log line is tested in auth-cleanup.test.ts).
             "auth.cleanup": async (job, context) => {
               runs.push(job.jobId);

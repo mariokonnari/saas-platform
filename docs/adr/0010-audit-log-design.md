@@ -581,3 +581,15 @@ flowchart TD
 - **Περίληψη:** ο writer του audit ελέγχει πλέον, μέσα στο ίδιο statement, ότι ο στόχος ενός event ανήκει στον οργανισμό του context. Αν δεν ανήκει, δεν γράφεται τίποτε και η κλήση αποτυγχάνει με `TARGET_NOT_FOUND`. Κάθε caller καταγράφει μετά από INSERT και πριν από DELETE. Γι' αυτό το `projects.remove` κλειδώνει τη γραμμή, καταγράφει και μετά διαγράφει.
 
 **The original text above is unchanged.**
+
+### 2026-11-23: the invitee's snapshot (orgs-and-invites stop 4a; ADR 0014 D8)
+
+- **What changed in the writer:** for an event whose target is an `invitation`, the same one statement also writes a `target` subject row. Its address is copied from the invitation row of the event's organization; it has no user id and no name. A caller cannot supply or forge it, and the event is refused (`TARGET_NOT_FOUND`) when the invitation is not a row of the context's organization (D7, unchanged).
+- **Why no schema change:** `audit_subjects` already allows a null `subject_user_id` and a null `display_name` when an address is present (migration 0005).
+- **The read:** `scope.audit.list` now expects a snapshot for an invitation target as for a user target. It shows `{ email, displayName: null }`, or `"expired"` when the row is gone (retention or erasure).
+- **Not in this stop:** erasure of an invitee's snapshot by address (`ops erasure --email-stdin`, D8) is stop 4b; until then such a row is removed only by retention.
+- **Tests:** `invitations.test.ts` (the snapshot of `invite.created` and of `invite.revoked`, which outlives the deleted row; the read and its "expired"); `leak/audit.test.ts` (`[audit.record-target]`, unchanged).
+- **Caused by:** ADR 0014 D8 and the instruction for stop 4a (brief note N348).
+- **Περίληψη:** όταν ο στόχος ενός event είναι πρόσκληση, ο writer αντιγράφει τη διεύθυνση του προσκεκλημένου από τη γραμμή της πρόσκλησης, χωρίς id χρήστη και χωρίς όνομα. Η διαγραφή κατά διεύθυνση έρχεται στο stop 4b.
+
+**The original text above is unchanged.**

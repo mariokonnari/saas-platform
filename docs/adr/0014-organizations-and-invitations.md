@@ -480,3 +480,86 @@ flowchart TD
 - **Περίληψη:** οι εγγραφές μελών κλειδώνουν πρώτα τη γραμμή του οργανισμού και ξαναδιαβάζουν τον ρόλο του χρήστη. Ελέγχουν το δικαίωμα πριν κοιτάξουν τον στόχο, μετά τους κανόνες ανάθεσης και τον κανόνα του τελευταίου owner. Καταγράφουν πριν από κάθε DELETE. Η δημιουργία και η λίστα οργανισμών είναι σε ξεχωριστό scope, που δεν το παίρνει ποτέ job. Τα INSERT έγιναν σε επίπεδο πίνακα, γιατί το Drizzle ονομάζει όλες τις στήλες. Το ίδιο θέμα για τα invitations είναι απόφαση του stop 4.
 
 **The original text and diagrams above are unchanged.**
+
+### 2026-11-23: stop 4a as built: invitations in the organization scope, the JobContext and the first tenant job, the owner's choice B, and the sequence as built
+
+- **What was built** (brief notes N348 to N354; stop 4 was split by the owner: 4a now, 4b for accept, register and erasure):
+  - **`scope.invitations`** (`packages/db/src/repositories/invitations.ts`, register row 32): `create({email, role}, audit)`, `list()`, `revoke(id, audit)`.
+  - **The organization-bound `JobContext`** (register row 24, Registered) and its job scope; the worker runs tenant queues.
+  - **The queue `invitation.send`** (ids only), its handler in `apps/worker`, the template `invitationEmail` in `packages/core`.
+  - **The invitee's snapshot (D8)** in the audit writer; its erasure by address is stop 4b.
+  - **The two `jobs.enqueue` entries wrapped** with the neutral `DataError` (the frozen pending list from 4 to 2).
+- **Create, as built:** the order of every write (the organization row `FOR UPDATE`, the actor's role again, `invitation:create` on it, then `mayInvite`); `already_member` when the address belongs to a member of THIS organization; `invitation_pending` for a live invitation to the address (any case); an expired one is deleted in the same transaction (D9) and **records no event**: it was recorded when it was created, and it grants nothing. Then the one raw insert of four columns, `invite.created {role}`, and the job in the same transaction. **The result never says whether the address has an account**: no step reads whether a user exists.
+- **An invitation never grants owner (D4), twice:** the repository refuses a role outside `INVITATION_ROLES` with `INVALID_INPUT` before any statement, and the CHECK refuses an owner row even from the runtime role directly.
+- **Revoke, as built:** the lock, the fresh role, `invitation:revoke` before the target is looked at (a member asking about an id that does not exist gets `forbidden`, not `not_found`), the row `FOR UPDATE`, `mayRevokeInvitation`, `invite.revoked` BEFORE the delete (D7), then `DELETE`.
+- **The job, as built: the owner's choice B (2026-11-23).** One short transaction of the job scope. `findForSend` locks the live row (gone, revoked or expired: nothing sent, the job completes) and **decides D15 in the data layer**: the inviter's role read again, `invitation:create` on it, and, my addition inside D15, `mayInvite` for the invited role (an owner demoted to admin no longer sends an admin invitation). It returns `gone`, `inviter_refused`, or `ready` with the id, the address and the expiry only. Then the SHA-256 of a new 32-byte token replaces any earlier hash. **The transaction closes before the send**, as `email.send` does.
+  - **Why D15 is in the data layer and the email names no role:** the guard "only the hook reads a role in the apps" (`tools/src/policy/authorization-reach.ts`) refused my first version, where the worker read the inviter's and the invitation's role. The guard is not widened; the decision moved to where membership decisions already live, and the role is shown by the invitation page (stop 4b).
+  - **The option I recommended and the owner did not choose (A):** send while holding the row lock, which rules out an email for a revoked invitation entirely, at the cost of a connection and the organization's mutex held across SMTP.
+  - **Stated limit of B:** a revoke that commits after the job's commit and before the send does not stop the email; its link is dead (the row and its hash are gone), so it opens the one 400. A revoke that commits before the job leaves nothing to send. Both orders are pinned by forced interleavings, at the data layer and through the real worker.
+- **A finding against this ADR's "Flows" (rule 16):** the snapshot diagram has the job "UPDATE token_hash" and send with no statement of when its transaction closes, and "the job against a revoke" was not decided. The owner decided it now (choice B, brief note N349).
+- **The current diagrams** (the snapshots above and the stop-3 copy are not edited, CLAUDE.md rule 10). **The invitation, as built** (source: [docs/diagrams/0014-invitation-sequence.mmd](../diagrams/0014-invitation-sequence.mmd)):
+
+```mermaid
+%% ADR 0014: an invitation end to end (decided 2026-11-20; create, list, revoke and the first tenant job AS BUILT in stop 4a, 2026-11-23; accept and register are stop 4b, as decided, not built yet).
+%% Source of the diagram embedded in docs/adr/0014-organizations-and-invitations.md (its newest amendment). Keep the copies in sync.
+sequenceDiagram
+    autonumber
+    actor A as Admin or owner
+    participant API as API (organization group, stop 5)
+    participant DB as PostgreSQL
+    participant W as Worker (job layer)
+    participant M as Mailbox
+    actor I as Invitee
+
+    A->>API: create {email, role} through scope.invitations.create
+    API->>DB: BEGIN, lock the organizations row FOR UPDATE
+    API->>DB: re-read the actor's role, invitation:create, then mayInvite on that fresh role (owner never: INVALID_INPUT, and the CHECK)
+    API->>DB: a member of THIS organization? already_member. A live invitation? invitation_pending. An expired one: deleted (D9)
+    API->>DB: the one raw INSERT of four columns (register row 32), then invite.created (the writer copies the address, D8)
+    API->>DB: enqueue invitation.send {organizationId, invitationId} in the same transaction, COMMIT
+    API-->>A: the same result whether the address has an account or not
+    W->>DB: issueJobContext: the organization row (gone: no-op, completed). A JobContext: the organization only
+    W->>DB: scoped: findForSend, the LIVE row locked FOR UPDATE (gone, revoked or expired: nothing sent)
+    W->>DB: findForSend also decides D15 in the data layer: the inviter's fresh role, invitation:create, mayInvite (refused: nothing sent, "Not sent"). The worker reads no role
+    W->>DB: store SHA-256 of a new 32-byte token (a retry replaces it), COMMIT: the transaction closes before the send (choice B)
+    W->>M: the accept link, the token in its URL fragment (never a query), Message-ID from the job id
+    Note over W,M: A revoke that commits after the COMMIT and before the send does not stop this email: its link is dead (the one 400)
+    A->>API: revoke {invitationId}: lock the organization, fresh role, invitation:revoke, the row FOR UPDATE, mayRevokeInvitation
+    API->>DB: invite.revoked (before the DELETE, D7), then DELETE the row and its hash, COMMIT
+    M-->>I: opens the link (accept or register: stop 4b)
+```
+
+**How every write decides, with invite and revoke** (source: [docs/diagrams/0014-membership-change-decision.mmd](../diagrams/0014-membership-change-decision.mmd)):
+
+```mermaid
+%% ADR 0014: how every membership or organization write decides, and the one lock order (decided 2026-11-20, D5 and D7; AS BUILT in stop 3, 2026-11-23; invite and revoke added in stop 4a, 2026-11-23).
+%% Source of the diagram embedded in docs/adr/0014-organizations-and-invitations.md. Keep the copies in sync.
+flowchart TD
+    S(["A write under /organizations/:organizationId:<br/>changeRole, remove, leave, rename,<br/>invite, revoke (stop 4a)"]) --> H{"The group's hook (stop 5):<br/>session, membership, permission<br/>(read outside the transaction)"}
+    T(["A named user-scoped function (withUser):<br/>create an organization (row 11),<br/>accept or register (row 12, stop 4b)"]) --> NEW["INSERT the organization or the membership,<br/>then the event by the package-private writer,<br/>author = the membership row just inserted (D6)"]
+    H -->|"stranger"| N404["404, identical for every stranger"]
+    H -->|"member without the permission"| N403["403, one fixed body"]
+    H -->|"passes"| LO["BEGIN. 1. Lock the organizations row FOR UPDATE<br/>(the organization's one mutex: lockOrganization)"]
+    LO --> RR{"2. The actor's role read AGAIN under the lock<br/>(freshRole: the hook's role may be stale, F7)"}
+    RR -->|"no membership any more"| NM["not_member, nothing written"]
+    RR -->|"a role"| P{"The action's permission, on the FRESH role,<br/>BEFORE any target is looked at<br/>(so a role without it learns nothing)"}
+    P -->|no| F1["forbidden, nothing written"]
+    P -->|yes| SELF{"remove: is the target the actor?"}
+    SELF -->|yes| SF["self (that is leave), nothing written"]
+    SELF -->|no| TG{"3. The target's row, locked FOR UPDATE:<br/>the membership, or the invitation (revoke).<br/>invite: a member of this organization? already_member;<br/>a live invitation? invitation_pending"}
+    TG -->|"not a member of this organization"| NF["not_found, nothing written"]
+    TG -->|found| RA{"Role-assignment rules on the fresh rows:<br/>mayChangeRole, mayRemoveMember,<br/>mayInvite, mayRevokeInvitation"}
+    RA -->|no| F2["forbidden, nothing written"]
+    RA -->|yes| LOW{"The owner count, under the lock:<br/>removesLastOwner?"}
+    LOW -->|yes| LAST["last_owner, nothing written"]
+    LOW -->|no| WR["4. The write and its event, so the target exists when recorded:<br/>changeRole and rename: UPDATE, then scope.audit.record<br/>remove and leave: scope.audit.record, then DELETE<br/>invite: INSERT (four columns), invite.created, then the job<br/>revoke: invite.revoked, then DELETE"]
+    WR --> C["COMMIT: audit_logs, then audit_subjects<br/>are locked last, by the writer"]
+    J(["invitation.send job (stop 4a)"]) --> JL["Locks ONLY its invitations row<br/>and holds nothing else; the transaction<br/>closes before the send (choice B):<br/>it may wait, it cannot form a cycle"]
+    classDef deny fill:#fde2e2,stroke:#c9141e,color:#1d1d1f
+    class N404,N403,NM,F1,SF,NF,F2,LAST deny
+```
+
+- **Caused by:** the instruction for stop 4a (brief note N348).
+- **Περίληψη:** χτίστηκαν η δημιουργία, η λίστα και η ανάκληση προσκλήσεων με την ίδια σειρά κλειδωμάτων, το `JobContext` του οργανισμού και το πρώτο tenant job. Ο owner διάλεξε το B: το job κλείνει το transaction πριν στείλει το email. Μια ανάκληση ανάμεσα στα δύο δεν σταματά το email, αλλά το link του είναι νεκρό. Η αποδοχή, η εγγραφή και η διαγραφή κατά διεύθυνση είναι το stop 4b.
+
+**The original text and diagrams above are unchanged.**

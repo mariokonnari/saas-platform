@@ -6,9 +6,9 @@ import type { TableDeclaration } from "../../src/schema/classification.js";
 //   1. every TENANT-OWNED table of the classification (ADR 0001 rule 6) has an entry, so a new tenant-owned table
 //      cannot ship without someone writing down what the suite does about it (the audit tables waited on a frozen
 //      NOT_YET_REACHED list from stop 2 until `scope.audit.record` reached them in stop 4, when it emptied and was
-//      deleted with its guard: the owner's decision D11, notes N265 and N270). The same list is back for invitations
-//      (orgs-and-invites stop 2, note N335): the table exists from migration 0006 and its repository arrives in stop 4;
-//      until then it is in NOT_YET_REACHED below, frozen, and a guard fails the moment the table becomes reachable;
+//      deleted with its guard: the owner's decision D11, notes N265 and N270). The same list came back for invitations
+//      (orgs-and-invites stop 2, note N335) and emptied in stop 4a, when the invitations repository arrived: it was deleted
+//      with its guards, as in N270, and invitations has its model below;
 //   2. the operations of each scope equal the operations registered here, in both directions, so a NEW repository
 //      function with no test fails CI, and a registered operation that was removed fails too;
 //   3. every registered operation and path is carried by a test: a test whose TITLE contains the operation's tag,
@@ -33,7 +33,7 @@ export interface RegisteredModel {
   /** Other tenant-owned tables the model's operations write (the audit model writes audit_subjects with each event). */
   alsoCovers?: readonly string[];
   /** Where the model sits in `OrganizationScope`. (The organization is `organization`, singular: one row.) */
-  scope: "projects" | "memberships" | "organization" | "audit";
+  scope: "projects" | "memberships" | "organization" | "audit" | "invitations";
   /** One entry per function of the repository, by its real name: `Object.keys(scope.projects)` must equal these. */
   operations: Record<string, RegisteredOperation>;
   /** The other ways into the table that the suite attacks: constraints and the second organization. */
@@ -103,6 +103,25 @@ export const REGISTRY = {
       "[audit.record-target]",
     ],
   },
+  // Invitations (orgs-and-invites stop 4a). The organization scope's three functions, and the job scope's two, which are paths here
+  // because the job scope is not the organization scope: [invitations.job-scope] holds its functions to exactly those two.
+  invitations: {
+    table: "public.invitations",
+    scope: "invitations",
+    operations: {
+      create: { kind: "create", covers: ["[invitations.create]"] },
+      list: { kind: "list", covers: ["[invitations.list]"] },
+      revoke: { kind: "delete", covers: ["[invitations.revoke]"] },
+    },
+    paths: [
+      "[invitations.unique]",
+      "[invitations.job-find]",
+      "[invitations.job-token]",
+      "[invitations.job-actor]",
+      "[invitations.job-organization]",
+      "[invitations.job-scope]",
+    ],
+  },
 } satisfies Record<string, RegisteredModel>;
 
 /** Paths that belong to no model: the door, the lock on it, the pool, hostile input, and the registry itself. */
@@ -132,12 +151,10 @@ export function registeredTags(registry: Registry = REGISTRY): string[] {
 export function tablesWithoutEntry(
   declarations: Readonly<Record<string, TableDeclaration>>,
   registry: Registry = REGISTRY,
-  notYetReached: readonly string[] = NOT_YET_REACHED,
 ): string[] {
-  const registered = new Set([
-    ...Object.values(registry).flatMap((model) => [model.table, ...(model.alsoCovers ?? [])]),
-    ...notYetReached,
-  ]);
+  const registered = new Set(
+    Object.values(registry).flatMap((model) => [model.table, ...(model.alsoCovers ?? [])]),
+  );
   return Object.entries(declarations)
     .filter(([, declaration]) => declaration.kind === "tenant-owned")
     .map(([table]) => table)
@@ -189,80 +206,4 @@ export const TITLE_READER_SAMPLE = [
 /** Every `[tag]` written in a list of titles. */
 export function tagsIn(titles: readonly string[]): Set<string> {
   return new Set(titles.flatMap((title) => title.match(/\[[A-Za-z][\w.-]*\]/g) ?? []));
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// NOT YET REACHED (orgs-and-invites stop 2, note N335; the conditions of N265, which come from the auth step's frozen list).
-// A tenant-owned table of the classification that no scope can reach yet. It needs no model while it is listed, because
-// nothing can attack it through the data layer; the guards below keep that true:
-//   - the list is FROZEN at birth: an entry not in NOT_YET_REACHED_AT_BIRTH is growth, and growth fails (it may only shrink);
-//   - a listed table that is NAMED in src/repositories/ (the repositories and scope.ts), or that a key of the organization
-//     scope or of the unscoped scope is named after, is REACHED, and a reached table that is still listed fails: it must
-//     leave the list and get a model with its attacks in the same change;
-//   - it must be EMPTY by stop 4, which builds the invitation repository (a landing row of the brief).
-// One read is named here on purpose: the audit writer's target check (ADR 0014 D7) asks whether an invitation target is a
-// row of the context's organization. It reads no column and returns no row, and [audit.record-target] attacks it from
-// organization B. It is pinned by its exact number of mentions in audit.ts, so a second use there counts as reached.
-// ---------------------------------------------------------------------------------------------------------------------
-
-export const NOT_YET_REACHED: readonly string[] = ["public.invitations"];
-
-/** The list as it was born. Never edited: an entry may leave NOT_YET_REACHED, none may join it. */
-export const NOT_YET_REACHED_AT_BIRTH: readonly string[] = Object.freeze(["public.invitations"]);
-
-/** Entries of the list that were not there at birth: growth. Must be empty. */
-export function notYetReachedGrowth(list: readonly string[] = NOT_YET_REACHED): string[] {
-  return list.filter((table) => !NOT_YET_REACHED_AT_BIRTH.includes(table)).sort();
-}
-
-/** The one named read that does not count as reaching a listed table: its file and its exact number of mentions. */
-export const READS_BEFORE_REACHED: Readonly<
-  Record<string, { file: string; mentions: number; why: string }>
-> = {
-  "public.invitations": {
-    file: "src/repositories/audit.ts",
-    mentions: 1,
-    why: "ADR 0014 D7: record checks that an invitation target is a row of the organization (EXISTS, no column, no row returned); attacked by [audit.record-target].",
-  },
-};
-
-/** How a table is written in source: `invitations` (the schema's export, or the table in SQL), as a whole word. */
-function mentionsOf(table: string, text: string): number {
-  const name = table.split(".").at(-1)!;
-  return (text.match(new RegExp(`\\b${name}\\b`, "g")) ?? []).length;
-}
-
-/**
- * The listed tables that are reachable: named in a source file of src/repositories/ (beyond the one pinned read), or with a
- * scope key named after them (`invitations` or `invitation`). `sources` maps a path relative to packages/db to its text.
- */
-export function reachedWhileListed(
-  list: readonly string[],
-  sources: Readonly<Record<string, string>>,
-  scopeKeys: readonly string[],
-  reads: typeof READS_BEFORE_REACHED = READS_BEFORE_REACHED,
-): string[] {
-  return list
-    .filter((table) => {
-      const name = table.split(".").at(-1)!;
-      const singular = name.replace(/s$/, "");
-      if (scopeKeys.some((key) => key === name || key === singular)) return true;
-      return Object.entries(sources).some(([file, text]) => {
-        const count = mentionsOf(table, text);
-        const allowed = reads[table]?.file === file ? reads[table]!.mentions : 0;
-        return count > allowed;
-      });
-    })
-    .sort();
-}
-
-/** The pinned reads whose count no longer matches (a removed read must be unpinned, so the pin cannot go stale). */
-export function staleReads(
-  sources: Readonly<Record<string, string>>,
-  reads: typeof READS_BEFORE_REACHED = READS_BEFORE_REACHED,
-): string[] {
-  return Object.entries(reads)
-    .filter(([table, read]) => mentionsOf(table, sources[read.file] ?? "") !== read.mentions)
-    .map(([table]) => table)
-    .sort();
 }

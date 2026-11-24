@@ -1,8 +1,8 @@
-%% ADR 0014: how every membership or organization write decides, and the one lock order (decided 2026-11-20, D5 and D7; AS BUILT in stop 3, 2026-11-23).
+%% ADR 0014: how every membership or organization write decides, and the one lock order (decided 2026-11-20, D5 and D7; AS BUILT in stop 3, 2026-11-23; invite and revoke added in stop 4a, 2026-11-23).
 %% Source of the diagram embedded in docs/adr/0014-organizations-and-invitations.md. Keep the copies in sync.
 flowchart TD
-    S(["A write under /organizations/:organizationId:<br/>changeRole, remove, leave, rename"]) --> H{"The group's hook (stop 5):<br/>session, membership, permission<br/>(read outside the transaction)"}
-    T(["A named user-scoped function (withUser):<br/>create an organization (row 11),<br/>accept or register (row 12, stop 4)"]) --> NEW["INSERT the organization or the membership,<br/>then the event by the package-private writer,<br/>author = the membership row just inserted (D6)"]
+    S(["A write under /organizations/:organizationId:<br/>changeRole, remove, leave, rename,<br/>invite, revoke (stop 4a)"]) --> H{"The group's hook (stop 5):<br/>session, membership, permission<br/>(read outside the transaction)"}
+    T(["A named user-scoped function (withUser):<br/>create an organization (row 11),<br/>accept or register (row 12, stop 4b)"]) --> NEW["INSERT the organization or the membership,<br/>then the event by the package-private writer,<br/>author = the membership row just inserted (D6)"]
     H -->|"stranger"| N404["404, identical for every stranger"]
     H -->|"member without the permission"| N403["403, one fixed body"]
     H -->|"passes"| LO["BEGIN. 1. Lock the organizations row FOR UPDATE<br/>(the organization's one mutex: lockOrganization)"]
@@ -12,14 +12,14 @@ flowchart TD
     P -->|no| F1["forbidden, nothing written"]
     P -->|yes| SELF{"remove: is the target the actor?"}
     SELF -->|yes| SF["self (that is leave), nothing written"]
-    SELF -->|no| TG{"3. The target's membership row,<br/>locked FOR UPDATE"}
+    SELF -->|no| TG{"3. The target's row, locked FOR UPDATE:<br/>the membership, or the invitation (revoke).<br/>invite: a member of this organization? already_member;<br/>a live invitation? invitation_pending"}
     TG -->|"not a member of this organization"| NF["not_found, nothing written"]
-    TG -->|found| RA{"Role-assignment rules on the fresh rows:<br/>mayChangeRole, mayRemoveMember"}
+    TG -->|found| RA{"Role-assignment rules on the fresh rows:<br/>mayChangeRole, mayRemoveMember,<br/>mayInvite, mayRevokeInvitation"}
     RA -->|no| F2["forbidden, nothing written"]
     RA -->|yes| LOW{"The owner count, under the lock:<br/>removesLastOwner?"}
     LOW -->|yes| LAST["last_owner, nothing written"]
-    LOW -->|no| WR["4. The write and its event, so the target exists when recorded:<br/>changeRole and rename: UPDATE, then scope.audit.record<br/>remove and leave: scope.audit.record, then DELETE"]
+    LOW -->|no| WR["4. The write and its event, so the target exists when recorded:<br/>changeRole and rename: UPDATE, then scope.audit.record<br/>remove and leave: scope.audit.record, then DELETE<br/>invite: INSERT (four columns), invite.created, then the job<br/>revoke: invite.revoked, then DELETE"]
     WR --> C["COMMIT: audit_logs, then audit_subjects<br/>are locked last, by the writer"]
-    J(["invitation.send job (stop 4)"]) --> JL["Locks ONLY its invitations row<br/>and holds nothing else:<br/>it may wait, it cannot form a cycle"]
+    J(["invitation.send job (stop 4a)"]) --> JL["Locks ONLY its invitations row<br/>and holds nothing else; the transaction<br/>closes before the send (choice B):<br/>it may wait, it cannot form a cycle"]
     classDef deny fill:#fde2e2,stroke:#c9141e,color:#1d1d1f
     class N404,N403,NM,F1,SF,NF,F2,LAST deny

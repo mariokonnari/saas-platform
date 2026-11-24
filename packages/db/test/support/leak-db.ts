@@ -207,8 +207,8 @@ export function leakDb(owner: pg.Client, runtime: pg.Client) {
       );
     },
 
-    // ---- invitations (orgs-and-invites stop 2) --------------------------------------------------------------
-    // No repository reaches the table until stop 4, so a test that needs an invitation seeds it here, as the owner.
+    // ---- invitations (orgs-and-invites stop 2; the repository arrived in stop 4a) ----------------------------------
+    // Seeded here as the owner, so a fixture invitation exists whatever the repository does; the leak tests then attack it.
     /** Seeds one invitation as the owner and returns its id. The address is unique per call. */
     async insertInvitation(organizationId: string, invitedByUserId: string): Promise<string> {
       const [row] = await rows<{ id: string }>(
@@ -220,8 +220,14 @@ export function leakDb(owner: pg.Client, runtime: pg.Client) {
     },
     /** Every invitation row, read as the owner, in a fixed order: the "no row changed" check of a test. */
     async allInvitations() {
-      return rows<{ id: string; organization_id: string; email: string; role: string }>(
-        "SELECT id, organization_id, email, role FROM invitations ORDER BY id",
+      return rows<{
+        id: string;
+        organization_id: string;
+        email: string;
+        role: string;
+        token_hash: string | null;
+      }>(
+        "SELECT id, organization_id, email, role, encode(token_hash, 'hex') AS token_hash FROM invitations ORDER BY id",
       );
     },
 

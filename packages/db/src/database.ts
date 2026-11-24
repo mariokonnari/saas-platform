@@ -3,13 +3,16 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { assertIssued, type VerifiedContext } from "./context.js";
 import { attachReader, type Database, type Tx } from "./handle.js";
+import { assertJobContext, issueJobContext, type JobContext } from "./jobs/job-context.js";
 import { createJobLayer, type JobLayer } from "./jobs/layer.js";
 import { createSender, type JobSender } from "./jobs/sender.js";
 import { assertUserId } from "./repositories/my-organizations.js";
 import {
+  jobScope,
   organizationScope,
   unscopedScope,
   userScope,
+  type JobScope,
   type OrganizationScope,
   type UnscopedScope,
   type UserScope,
@@ -18,7 +21,8 @@ import {
 // The database module (register row 22): the one pool, and the one way a transaction runs. Everything an
 // application does with tenant data goes through `withOrganization`, and everything it does without an
 // organization goes through `withUnscoped`; the named user-scoped functions go through `withUser` (orgs-and-invites stop 3);
-// all three run on `runInTransaction` and nothing else does.
+// the handler of a tenant job goes through `withJob` with a JobContext the job layer issued (register row 24, stop 4a).
+// All four run on `runInTransaction` and nothing else does.
 
 /** Waiting longer than this for a free connection is an error, not a request that hangs for ever. */
 const CONNECTION_TIMEOUT_MS = 10_000;
@@ -153,6 +157,26 @@ export function scopedLayerFor<R extends QueueRegistry>(registry: R) {
       return runInTransaction(poolOf(database), (tx) =>
         use(unscopedScope(tx, layer, senderOf(database))),
       );
+    },
+    /**
+     * The job layer's one way to get a JobContext (register row 24): reads the organization in its own short transaction and issues
+     * a context bound to it, or null when it is gone. NOT exported from the package entry; its one caller is the worker of the job
+     * layer (jobs/worker.ts), which a scan in tools holds.
+     */
+    issueJobContext(database: Database, organizationId: string): Promise<JobContext | null> {
+      return runInTransaction(poolOf(database), (tx) => issueJobContext(tx, organizationId));
+    },
+    /**
+     * Runs `use` in one transaction with the job scope of `context`'s organization. The context must be one the job layer issued:
+     * a forged, cast, copied or missing one, or a VerifiedContext, is refused here at run time, before a connection is taken.
+     */
+    async withJob<T>(
+      database: Database,
+      context: JobContext,
+      use: (scope: JobScope) => Promise<T>,
+    ): Promise<T> {
+      assertJobContext(context);
+      return runInTransaction(poolOf(database), (tx) => use(jobScope(tx, context)));
     },
   };
 }

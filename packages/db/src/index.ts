@@ -11,7 +11,22 @@ export type { AuthCleanupCounts } from "./auth-cleanup.js";
 export type { VerifiedContext } from "./context.js";
 export type { Database } from "./handle.js";
 export type { EnqueueResult, JobEnqueueOptions } from "./jobs/layer.js";
-export type { OrganizationScope, UnscopedScope, UserScope } from "./repositories/scope.js";
+export type {
+  JobScope,
+  OrganizationScope,
+  UnscopedScope,
+  UserScope,
+  VerifiedActor,
+} from "./repositories/scope.js";
+export type {
+  InvitationCreate,
+  InvitationJobScope,
+  InvitationRefusal,
+  InvitationRevoke,
+  InvitationSendCheck,
+  InvitationToSend,
+  InvitationsScope,
+} from "./repositories/invitations.js";
 export type { MembershipRefusal, MembershipWrite } from "./repositories/memberships.js";
 export type { OrganizationWrite } from "./repositories/organizations.js";
 export type {
@@ -25,6 +40,7 @@ export type {
 } from "./repositories/audit.js";
 export { DataError } from "./data-error.js";
 export type {
+  Invitation,
   Membership,
   MyOrganization,
   Organization,
@@ -36,7 +52,7 @@ export type {
 } from "./models.js";
 export { createJobWorker, jobWorkerPoolSize, PermanentJobError } from "./jobs/worker.js";
 export type {
-  JobContext,
+  HandlerContextOf,
   JobHandler,
   JobHandlers,
   JobInput,
@@ -44,4 +60,6 @@ export type {
   JobLogFields,
   JobWorker,
   JobWorkerOptions,
+  SystemHandlerContext,
+  TenantHandlerContext,
 } from "./jobs/worker.js";

@@ -5,12 +5,11 @@ import {
   type NamesOf,
   type QueueDefinition,
   type QueueRegistry,
-  type SystemQueuesOf,
 } from "@saas/shared";
 import { PgBoss, type Clock, type JobResult, type JobWithMetadata } from "pg-boss";
 import { scopedLayerFor } from "../database.js";
 import type { Database } from "../handle.js";
-import type { UnscopedScope } from "../repositories/scope.js";
+import type { JobScope, UnscopedScope } from "../repositories/scope.js";
 
 // The worker side of the job layer (jobs-and-email step, sub-step 5a; ADR 0005 amendment of 2026-11-02). This file is
 // the ONLY code that calls `boss.work` (a scan test holds it, like `.send(` and `createQueue(`), and it imports nothing
@@ -53,19 +52,35 @@ export interface JobInput<Payload> {
   payload: Payload;
 }
 
-export interface JobContext<R extends QueueRegistry> {
-  /** The unscoped scope (global tables only), in one transaction: the context of a system job (ADR 0005 amendment, rule 8). */
+/** What the handler of a SYSTEM queue gets: the unscoped scope (global tables only), in one transaction (ADR 0005 rule 8). */
+export interface SystemHandlerContext<R extends QueueRegistry> {
   unscoped<T>(use: (scope: UnscopedScope<R>) => Promise<T>): Promise<T>;
 }
 
+/**
+ * What the handler of a TENANT queue gets (register row 24, orgs-and-invites stop 4a): the job's organization id and `scoped`, which
+ * runs `use` in one transaction with the job scope of that organization. The JobContext itself stays inside the job layer: the handler
+ * never holds it, so it cannot keep it, pass it on or put it in a payload. No user and no role (ADR 0005 rule 4).
+ */
+export interface TenantHandlerContext {
+  readonly organizationId: string;
+  scoped<T>(use: (scope: JobScope) => Promise<T>): Promise<T>;
+}
+
+/** The context of a queue's handler, by the queue's scope in the registry. */
+export type HandlerContextOf<
+  R extends QueueRegistry,
+  Q extends NamesOf<R>,
+> = R[Q]["scope"] extends "tenant" ? TenantHandlerContext : SystemHandlerContext<R>;
+
 export type JobHandler<R extends QueueRegistry, Q extends NamesOf<R>> = (
   job: JobInput<PayloadOf<R, Q>>,
-  context: JobContext<R>,
+  context: HandlerContextOf<R, Q>,
 ) => Promise<void>;
 
-/** One handler per SYSTEM queue, so a queue without a handler is a compile error. Tenant queues are not supported yet. */
+/** One handler per queue of the registry, system and tenant, so a queue without a handler is a compile error. */
 export type JobHandlers<R extends QueueRegistry = JobQueues> = {
-  readonly [Q in SystemQueuesOf<R>]: JobHandler<R, Q>;
+  readonly [Q in NamesOf<R>]: JobHandler<R, Q>;
 };
 
 export interface JobWorkerOptions<R extends QueueRegistry = JobQueues> {
@@ -103,9 +118,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const SAFE_CODE = /^[A-Za-z0-9_.:-]{1,64}$/;
 
 /**
- * The pool size rule: one connection for every handler that can run at once (the sum of the concurrency of the system
- * queues), plus `POOL_HEADROOM`. It sizes TWO pools, and they are not the same pool:
- *  - the Database the handlers' `unscoped` transactions run on. Each running handler can hold one of its connections, so
+ * The pool size rule: one connection for every handler that can run at once (the sum of the concurrency of every queue, system
+ * and tenant: a tenant handler's `scoped` transaction holds a connection too, since stop 4a), plus `POOL_HEADROOM`. It sizes TWO
+ * pools, and they are not the same pool:
+ *  - the Database the handlers' transactions run on. Each running handler can hold one of its connections, so
  *    a pool smaller than the total concurrency makes handlers wait for each other (shown by a test: with the computed
  *    size all run in parallel, with a pool of one they take turns);
  *  - the worker's own pg-boss pool (the fetches, the settlements, the maintenance pass). A handler of this kind holds
@@ -114,9 +130,8 @@ const SAFE_CODE = /^[A-Za-z0-9_.:-]{1,64}$/;
  */
 export function poolSizeFor(registry: QueueRegistry): number {
   return (
-    Object.values(registry)
-      .filter((queue) => queue.scope === "system")
-      .reduce((sum, queue) => sum + queue.policy.concurrency, 0) + POOL_HEADROOM
+    Object.values(registry).reduce((sum, queue) => sum + queue.policy.concurrency, 0) +
+    POOL_HEADROOM
   );
 }
 
@@ -152,19 +167,29 @@ export function createJobWorkerFor<R extends QueueRegistry>(
   seams: JobWorkerTestSeams = {},
 ): JobWorker {
   const queues = Object.entries(registry);
-  const tenant = queues.filter(([, queue]) => queue.scope === "tenant").map(([name]) => name);
-  if (tenant.length > 0) {
-    throw new Error(
-      `the job worker does not support tenant queues yet (${tenant.join(", ")}): their handler side is built with the first real tenant job (ADR 0005 amendment, note N146)`,
-    );
-  }
-  const handlerOf = handlers as Readonly<Record<string, JobHandler<R, never> | undefined>>;
+  type AnyHandler = (job: JobInput<never>, context: unknown) => Promise<void>;
+  const handlerOf = handlers as unknown as Readonly<Record<string, AnyHandler | undefined>>;
   for (const [name] of queues) {
     if (handlerOf[name] === undefined) throw new Error(`queue "${name}" has no handler`);
   }
-  const context: JobContext<R> = {
-    unscoped: (use) => scopedLayerFor(registry).withUnscoped(database, use),
-  };
+  const layer = scopedLayerFor(registry);
+  const systemContext: SystemHandlerContext<R> = Object.freeze({
+    unscoped: <T>(use: (scope: UnscopedScope<R>) => Promise<T>) =>
+      layer.withUnscoped(database, use),
+  });
+
+  /**
+   * The context of one TENANT job (register row 24): the job layer reads the organization of the payload and issues a JobContext,
+   * or returns null when the organization is gone (a no-op). The handler gets the id and a closure over the context, never the object.
+   */
+  async function tenantContextFor(organizationId: string): Promise<TenantHandlerContext | null> {
+    const jobContext = await layer.issueJobContext(database, organizationId);
+    if (jobContext === null) return null;
+    return Object.freeze({
+      organizationId: jobContext.organizationId,
+      scoped: <T>(use: (scope: JobScope) => Promise<T>) => layer.withJob(database, jobContext, use),
+    });
+  }
 
   const boss = new PgBoss({
     connectionString,
@@ -214,10 +239,29 @@ export function createJobWorkerFor<R extends QueueRegistry>(
       );
       return { id: job.id, status: "deadletter", output: { errorClass: "InvalidPayload" } };
     }
-    const payload = parsed.data as { correlationId: string };
+    const payload = parsed.data as { correlationId: string; organizationId?: string };
     log.info({ ...base, correlationId: payload.correlationId }, "job started");
     try {
-      await (handlerOf[queue] as JobHandler<R, never>)(
+      let context: unknown = systemContext;
+      if (definition.scope === "tenant") {
+        // The schema of a tenant queue requires a uuid organizationId (registryProblems), so it is there.
+        const tenant = await tenantContextFor(payload.organizationId as string);
+        if (tenant === null) {
+          // ADR 0005 rule 4: a job whose organization is gone does nothing. Completed, not retried: retrying cannot bring it back.
+          log.warn(
+            {
+              ...base,
+              correlationId: payload.correlationId,
+              durationMs: elapsed(),
+              outcome: "completed",
+            },
+            "job organization no longer exists, nothing done",
+          );
+          return { id: job.id, status: "completed" };
+        }
+        context = tenant;
+      }
+      await (handlerOf[queue] as AnyHandler)(
         {
           jobId: job.id,
           attempt,

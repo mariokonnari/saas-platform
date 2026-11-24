@@ -9,6 +9,8 @@ import {
   issuePurposes,
   scanAuthCallers,
   sensitiveCalls,
+  AUTH_MODULE_DIR,
+  NOT_IN_AUTH_MODULE,
 } from "../src/policy/auth-callers.js";
 
 // Auth stop 3, item 5 (notes N195 and N206): only apps/api/src/auth may use the five sensitive data functions. This scan is the
@@ -93,16 +95,42 @@ describe("the real tree", () => {
 describe("the one exception (the owner's decisions, notes N221 and N226)", () => {
   const FILE = "apps/worker/src/email-tokens.ts";
 
-  it("is exactly one file and one function", () => {
-    expect(AUTH_CALLER_EXCEPTIONS).toEqual([{ file: FILE, call: "authTokens.issue" }]);
+  it("is exactly one file and two functions: the auth tokens (N221, N226) and the invitation token's hash (N355)", () => {
+    expect(AUTH_CALLER_EXCEPTIONS).toEqual([
+      { file: FILE, call: "authTokens.issue" },
+      { file: FILE, call: "invitations.storeTokenHash" },
+    ]);
   });
 
-  it("the real file makes that call twice, and they are the only calls of the sensitive functions in the worker", () => {
+  it("the real file makes those calls (issue twice, the invitation hash once), and they are the only calls of the sensitive functions in the worker", () => {
     const source = readFileSync(path.join(repoRoot, FILE), "utf8");
     expect(sensitiveCalls(FILE, source).map((c) => c.call)).toEqual([
       "authTokens.issue",
       "authTokens.issue",
+      "invitations.storeTokenHash",
     ]);
+  });
+
+  it("invitations.storeTokenHash anywhere else is reported: the handler, another worker file, the API's auth module, the API (N355)", () => {
+    const fake = (file: string) =>
+      sensitiveCalls(file, "await scope.invitations.storeTokenHash(id, hash);").filter(
+        (call) =>
+          !(call.file.startsWith(AUTH_MODULE_DIR) && !NOT_IN_AUTH_MODULE.includes(call.call)) &&
+          !isAuthCallerException(call),
+      );
+    for (const file of [
+      "apps/worker/src/handlers.ts",
+      "apps/worker/src/main.ts",
+      "apps/api/src/auth/routes.ts",
+      "apps/api/src/app.ts",
+    ]) {
+      expect(
+        fake(file).map((c) => c.call),
+        file,
+      ).toEqual(["invitations.storeTokenHash"]);
+    }
+    // Control: the token file itself.
+    expect(fake(FILE)).toEqual([]);
   });
 
   it("its issue calls name exactly email_verification and password_reset, one each, as literals (note N226)", () => {

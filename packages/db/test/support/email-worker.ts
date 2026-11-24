@@ -21,8 +21,12 @@ const ENTRY = path.join(
 );
 const TSCONFIG = path.join(repoRoot, "apps", "worker", "tsconfig.json");
 
-/** The handlers' pool of 3, plus pg-boss's own pool (the rule of `poolSizeFor` for the real registry: 4 + 1 + the headroom of 4). */
-const WORKER_CONNECTIONS = 12;
+/**
+ * The handlers' pool of 2, plus pg-boss's own pool (the rule of `poolSizeFor` for the real registry: email.send 4 + auth.cleanup 1 +
+ * invitation.send 2, since orgs-and-invites stop 4a, + the headroom of 4 = 11). With the API child beside it (api-auth-flow.test.ts) a file
+ * holds 2 + 5 + 13 = 20, the budget.
+ */
+const WORKER_CONNECTIONS = 13;
 
 const CREDENTIAL_VARIABLES = [
   "ADMIN_DATABASE_URL",

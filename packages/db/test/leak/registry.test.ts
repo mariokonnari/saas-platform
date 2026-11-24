@@ -2,18 +2,12 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
-import { withOrganization, withUnscoped } from "../../src/index.js";
+import { withOrganization } from "../../src/index.js";
 import { TABLE_DECLARATIONS, type TableDeclaration } from "../../src/schema/classification.js";
 import { trackClones } from "../support/harness.js";
 import { startLeakWorld, type LeakWorld } from "../support/leak-world.js";
 import {
-  NOT_YET_REACHED,
-  NOT_YET_REACHED_AT_BIRTH,
-  READS_BEFORE_REACHED,
   REGISTRY,
-  notYetReachedGrowth,
-  reachedWhileListed,
-  staleReads,
   TITLE_READER_SAMPLE,
   WRITE_KINDS,
   entriesWithoutTable,
@@ -62,6 +56,7 @@ describe("rule 1: every tenant-owned table of the classification has an entry", 
         .sort(),
     ).toEqual([
       "audit.audit_logs",
+      "public.invitations",
       "public.memberships",
       "public.organizations",
       "public.projects",
@@ -109,6 +104,7 @@ describe("rule 2: the operations of each scope equal the registered ones, in bot
         memberships: Object.keys(scope.memberships).sort(),
         organization: Object.keys(scope.organization).sort(),
         audit: Object.keys(scope.audit).sort(),
+        invitations: Object.keys(scope.invitations).sort(),
       }));
       // `jobs` is the queue, not a model: its rules are in jobs-enqueue.test.ts.
       expect(found.scopes.filter((key) => key !== "jobs")).toEqual(
@@ -203,91 +199,18 @@ describe("rule 3: every registered operation is carried by a test, and every tes
   });
 });
 
-// NOT YET REACHED (orgs-and-invites stop 2, note N335): invitations exists from migration 0006 and no scope reaches it until
-// stop 4. The guards of N265, rebuilt: the list is frozen, a listed table that becomes reachable fails, the one pinned read
-// (the audit writer's target check, ADR 0014 D7) cannot grow, and without the list the table would need a model.
-describe("the frozen list of tenant-owned tables that no scope reaches yet", () => {
-  const packageRoot = fileURLToPath(new URL("../../", import.meta.url));
-  /** Every source of src/repositories/, keyed by its path relative to packages/db, with forward slashes. */
-  const repositorySources = (): Record<string, string> => {
-    const folder = path.join(packageRoot, "src", "repositories");
-    return Object.fromEntries(
-      readdirSync(folder, { recursive: true, encoding: "utf8" })
-        .filter((file) => file.endsWith(".ts"))
-        .map((file) => [
-          `src/repositories/${file.split(path.sep).join("/")}`,
-          readFileSync(path.join(folder, file), "utf8"),
-        ]),
+// THE FROZEN LIST IS GONE (orgs-and-invites stop 4a). invitations was the one table on NOT_YET_REACHED from stop 2; the list had to be
+// empty by stop 4, and it emptied when the invitations repository arrived. It was deleted with its guards and its pinned read, as the
+// audit tables' list was in N270, and the table has its model above. Without that model, rule 1 reports it.
+describe("the frozen list of tenant-owned tables that no scope reaches yet emptied and is gone", () => {
+  it("[registry] control: without its model, invitations is a tenant-owned table with no entry", () => {
+    const withoutInvitations = Object.fromEntries(
+      Object.entries(REGISTRY).filter(([key]) => key !== "invitations"),
     );
-  };
-  const scopeKeys = async (): Promise<string[]> => [
-    ...(await withOrganization(world.database, world.ctx.a.owner, async (scope) =>
-      Object.keys(scope),
-    )),
-    ...(await withUnscoped(world.database, async (scope) => Object.keys(scope))),
-  ];
-
-  it(
-    "[registry] invitations is listed, the list has not grown, and invitations is not reached: no repository names it beyond the pinned read, and no scope key is named after it",
-    async () => {
-      expect([...NOT_YET_REACHED]).toEqual(["public.invitations"]);
-      expect([...NOT_YET_REACHED_AT_BIRTH]).toEqual(["public.invitations"]);
-      expect(Object.isFrozen(NOT_YET_REACHED_AT_BIRTH)).toBe(true);
-      expect(notYetReachedGrowth()).toEqual([]);
-      const sources = repositorySources();
-      expect(Object.keys(sources)).toContain("src/repositories/scope.ts");
-      expect(Object.keys(sources)).toContain("src/repositories/audit.ts");
-      const keys = await scopeKeys();
-      expect(keys).toContain("projects");
-      expect(keys).toContain("users");
-      expect(reachedWhileListed(NOT_YET_REACHED, sources, keys)).toEqual([]);
-      expect(staleReads(sources)).toEqual([]);
-      expect(TABLE_DECLARATIONS["public.invitations"]?.kind).toBe("tenant-owned");
-    },
-    SLOW,
-  );
-
-  it("[registry] control: an entry added to the list is growth, and a removed one is not", () => {
-    expect(notYetReachedGrowth([...NOT_YET_REACHED, "public.scratch_widgets"])).toEqual([
-      "public.scratch_widgets",
-    ]);
-    expect(notYetReachedGrowth([])).toEqual([]);
-  });
-
-  it("[registry] control: a repository that names invitations, a second mention in audit.ts, or a scope key named after it is reached", () => {
-    const sources = repositorySources();
-    const naming = {
-      ...sources,
-      "src/repositories/projects.ts": `${sources["src/repositories/projects.ts"]}\n// reads invitations too`,
-    };
-    expect(reachedWhileListed(NOT_YET_REACHED, naming, [])).toEqual(["public.invitations"]);
-    const twice = {
-      ...sources,
-      "src/repositories/audit.ts": `${sources["src/repositories/audit.ts"]}\nconst t = "invitations";`,
-    };
-    expect(reachedWhileListed(NOT_YET_REACHED, twice, [])).toEqual(["public.invitations"]);
-    expect(reachedWhileListed(NOT_YET_REACHED, sources, ["invitations"])).toEqual([
+    expect(tablesWithoutEntry(TABLE_DECLARATIONS, withoutInvitations)).toEqual([
       "public.invitations",
     ]);
-    expect(reachedWhileListed(NOT_YET_REACHED, sources, ["invitation"])).toEqual([
-      "public.invitations",
-    ]);
-    // A key that only contains the word is another key.
-    expect(reachedWhileListed(NOT_YET_REACHED, sources, ["invitationsCount"])).toEqual([]);
-  });
-
-  it("[registry] control: a pinned read that is no longer there is stale, so the pin cannot outlive the read", () => {
-    const sources = repositorySources();
-    const read = READS_BEFORE_REACHED["public.invitations"]!;
-    const without = {
-      ...sources,
-      [read.file]: sources[read.file]!.replace(/\binvitations\b/g, "projects"),
-    };
-    expect(staleReads(without)).toEqual(["public.invitations"]);
-  });
-
-  it("[registry] control: without the list, invitations is a tenant-owned table with no model", () => {
-    expect(tablesWithoutEntry(TABLE_DECLARATIONS, REGISTRY, [])).toEqual(["public.invitations"]);
     expect(tablesWithoutEntry(TABLE_DECLARATIONS)).toEqual([]);
+    expect(TABLE_DECLARATIONS["public.invitations"]?.kind).toBe("tenant-owned");
   });
 });

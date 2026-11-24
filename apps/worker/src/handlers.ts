@@ -1,5 +1,6 @@
 import {
   accountExists,
+  invitationEmail,
   MailerError,
   messageIdFor,
   passwordChanged,
@@ -21,7 +22,11 @@ import {
   RATE_LIMIT_CLEANUP_AFTER_SECONDS,
   type EmailTemplate,
 } from "@saas/shared";
-import { issuePasswordResetToken, issueVerificationToken } from "./email-tokens.js";
+import {
+  issueInvitationToken,
+  issuePasswordResetToken,
+  issueVerificationToken,
+} from "./email-tokens.js";
 
 /** The part of a logger the handlers need. @saas/core's logger fits. */
 export interface HandlerLog {
@@ -127,6 +132,34 @@ export function createHandlers({
   production,
   messageIdDomain,
 }: HandlerDeps): JobHandlers {
+  const link: MakeLink = (path, fragment) =>
+    buildLink(baseUrl, path, {}, { production, ...(fragment === undefined ? {} : { fragment }) });
+
+  /** Sends one rendered message with the job's Message-ID. A permanent failure is a MailRejectedError; a transient one is rethrown. */
+  async function deliver(
+    ids: Record<string, unknown>,
+    jobId: string,
+    to: string,
+    message: RenderedEmail,
+  ): Promise<void> {
+    try {
+      await mailer.send({ to, ...message, messageId: messageIdFor(jobId, messageIdDomain) });
+    } catch (error) {
+      if (!(error instanceof MailerError)) throw error;
+      log.warn(
+        {
+          ...ids,
+          kind: error.kind,
+          errorClass: error.name,
+          errorCode: error.code,
+          ...(error.responseCode === undefined ? {} : { responseCode: error.responseCode }),
+        },
+        "email send failed",
+      );
+      throw error.kind === "permanent" ? new MailRejectedError(error) : error;
+    }
+  }
+
   return {
     "email.send": async ({ payload, jobId, attempt, correlationId, signal }, context) => {
       const ids = {
@@ -137,13 +170,6 @@ export function createHandlers({
         attempt,
       };
 
-      const link: MakeLink = (path, fragment) =>
-        buildLink(
-          baseUrl,
-          path,
-          {},
-          { production, ...(fragment === undefined ? {} : { fragment }) },
-        );
       const prepared = await context.unscoped(async (scope) => {
         const user = await scope.users.findById(payload.userId);
         if (user === null) return null;
@@ -158,27 +184,62 @@ export function createHandlers({
       }
 
       signal.throwIfAborted();
-      try {
-        await mailer.send({
-          to: prepared.to,
-          ...prepared.message,
-          messageId: messageIdFor(jobId, messageIdDomain),
-        });
-      } catch (error) {
-        if (!(error instanceof MailerError)) throw error;
-        log.warn(
-          {
-            ...ids,
-            kind: error.kind,
-            errorClass: error.name,
-            errorCode: error.code,
-            ...(error.responseCode === undefined ? {} : { responseCode: error.responseCode }),
-          },
-          "email send failed",
-        );
-        throw error.kind === "permanent" ? new MailRejectedError(error) : error;
-      }
+      await deliver(ids, jobId, prepared.to, prepared.message);
       log.info(ids, "email sent");
+    },
+
+    // The invitation email, the first TENANT job (ADR 0014, orgs-and-invites stop 4a; register row 24). The payload holds the invitation's
+    // id and nothing else; the job layer gave this handler its organization (a JobContext it keeps to itself).
+    //
+    //   1. In ONE short transaction of the job scope: `findForSend` loads the LIVE invitation in this organization, locking its row (gone,
+    //      revoked or expired: nothing is sent, the job completes), and decides in the data layer whether the inviter STILL may invite
+    //      this role (D15: removed, demoted below invitation:create, or below the role assignment rule: nothing is sent; this file reads
+    //      no role, the guard of tools/src/policy/authorization-reach.ts); make a token and store only its hash, replacing any
+    //      earlier one (a retry makes the earlier link stop working). The transaction CLOSES before the send (the owner's choice B at
+    //      stop 4a, the rule of email.send: a slow mail server never holds a connection or the row).
+    //   2. Send `/invitations/accept#token=...` (the token in the fragment, ADR 0013 D1 rule 1) with a Message-ID made from the job id.
+    //   STATED LIMIT of choice B: a revoke that commits after step 1 and before step 2 does not stop the email; its link is then dead
+    //   (the row and its hash are gone), so it opens the one 400. A revoke that commits before step 1 leaves nothing to send.
+    //
+    // Logging: ids, the attempt and the outcome. Never the address, the organization's name, the token or the link. The email names no role.
+    "invitation.send": async ({ payload, jobId, attempt, correlationId, signal }, context) => {
+      const ids = {
+        jobId,
+        organizationId: context.organizationId,
+        invitationId: payload.invitationId,
+        correlationId,
+        attempt,
+      };
+      const prepared = await context.scoped(async (scope) => {
+        // The data layer decides "gone" and D15 (the inviter's fresh role), so this file reads no role.
+        const check = await scope.invitations.findForSend(payload.invitationId);
+        if (check.status === "gone") return { outcome: "gone" } as const;
+        if (check.status === "inviter_refused") return { outcome: "inviter_refused" } as const;
+        const organization = await scope.organization.get();
+        if (organization === null) return { outcome: "gone" } as const;
+        const token = await issueInvitationToken(scope, check.invitation.id);
+        if (token === null) return { outcome: "gone" } as const;
+        return {
+          outcome: "send",
+          to: check.invitation.email,
+          message: invitationEmail({
+            organizationName: organization.name,
+            link: link("/invitations/accept", { token }),
+            expiresAt: check.invitation.expiresAt,
+          }),
+        } as const;
+      });
+      if (prepared.outcome === "gone") {
+        log.info(ids, "invitation no longer pending, nothing sent");
+        return;
+      }
+      if (prepared.outcome === "inviter_refused") {
+        log.warn(ids, "inviter may no longer invite, nothing sent");
+        return;
+      }
+      signal.throwIfAborted();
+      await deliver(ids, jobId, prepared.to, prepared.message);
+      log.info(ids, "invitation email sent");
     },
 
     // The auth cleanup (stop 6, note N229): bounded batches through the unscoped scope (`cleanupExpiredAuth` in packages/db says how it

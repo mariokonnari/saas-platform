@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type pg from "pg";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { databaseFromPool } from "../src/database.js";
+import { createSender } from "../src/jobs/sender.js";
 import {
   verifyMembership,
   withOrganization,
@@ -13,6 +14,7 @@ import {
 import { csrf, digest, phc } from "./support/auth.js";
 import { createFaultyPool, type FaultyPool } from "./support/faulty-pool.js";
 import { trackClones, type CloneDatabase } from "./support/harness.js";
+import { testScopes } from "./support/job-registry.js";
 import { addMember, newOrganization, newUser } from "./support/seed.js";
 
 // No data function may let a value out in an error (auth stop 5a, the owner's condition; note N224). Drizzle writes the statement and its
@@ -49,11 +51,10 @@ const FROZEN_SNAPSHOT: readonly string[] = [
  * `remove` left in audit foundation stop 4 (the owner's decision D4): they are audited and wrapped with the neutral
  * DataError, and `audit.record` was born guarded. `verifyMembership` left in the authorization foundation's stop 2,
  * wrapped with the same DataError (8 to 7). `organization.get`, `memberships.get` and `memberships.list` left in orgs-and-invites
- * stop 3, wrapped with the DataError when their writes arrived (7 to 4).
+ * stop 3, wrapped with the DataError when their writes arrived (7 to 4). Both `jobs.enqueue` left in stop 4a, when the first tenant
+ * job arrived: the database part of an enqueue is wrapped with the DataError, its refusals stay JobEnqueueError (4 to 2).
  */
 const PENDING_UNGUARDED: readonly string[] = [
-  "unscoped.jobs.enqueue",
-  "organization.jobs.enqueue",
   "organization.projects.get",
   "organization.projects.list",
 ];
@@ -111,7 +112,21 @@ const ORGANIZATION_CALLS: Readonly<Record<string, Arguments>> = {
   ],
   // Born guarded in stop 5, like record: a failed read leaves as `audit.list failed (SQLSTATE)`.
   "audit.list": () => [{ limit: 10, action: "project.created" }],
-  "jobs.enqueue": () => ["email.send", { userId: randomUUID(), template: "test-email" }],
+  // Born guarded in orgs-and-invites stop 4a. The address and the role are what a failed statement would carry into a message.
+  "invitations.create": () => [{ email: email(), role: "member" }, { correlationId: null }],
+  "invitations.list": () => [],
+  "invitations.revoke": () => [randomUUID(), { correlationId: null }],
+  // A TENANT queue: the organization scope refuses a system queue before any statement (JobEnqueueError), which would test nothing
+  // about a failing statement. Until stop 4a this entry named email.send and was pending, so the refusal went unnoticed.
+  "jobs.enqueue": () => ["invitation.send", { invitationId: randomUUID() }],
+};
+
+/** The job scope of a tenant job (register row 24, orgs-and-invites stop 4a), born guarded. */
+const JOB_CALLS: Readonly<Record<string, Arguments>> = {
+  "organization.get": () => [],
+  "memberships.verifyActor": () => [randomUUID(), "invitation:create"],
+  "invitations.findForSend": () => [randomUUID()],
+  "invitations.storeTokenHash": () => [randomUUID(), digest()],
 };
 
 /** The named user-scoped functions (withUser, orgs-and-invites stop 3), born guarded. */
@@ -157,14 +172,22 @@ let context: VerifiedContext;
 let unscopedFunctions: string[];
 let organizationFunctions: string[];
 let userFunctions: string[];
+let jobFunctions: string[];
 let userId: string;
+let organizationIdOfJob: string;
 
 beforeAll(async () => {
   clone = await clones.create();
   owner = await clone.connect("migration");
-  clones.reserve(2, "the faulty pool");
+  clones.reserve(3, "the faulty pool and a job sender");
   faulty = createFaultyPool({ connectionString: clone.url.runtime, max: 2 });
-  database = databaseFromPool(faulty, () => undefined);
+  // A real sender (its own connection, which never fails): the enqueue's INSERT runs on the faulty transaction, so its failure is
+  // the injected one, and the wrapping of stop 4a is what is tested.
+  database = databaseFromPool(
+    faulty,
+    () => undefined,
+    createSender({ connectionString: clone.url.runtime, onError: () => undefined }),
+  );
   const user = await newUser(owner);
   userId = user.id;
   const organization = await newOrganization(owner);
@@ -179,6 +202,14 @@ beforeAll(async () => {
   await withUser(database, user.id, async (scope) => {
     userFunctions = functionsOf(scope as unknown as Scope);
   });
+  organizationIdOfJob = organization.id;
+  await testScopes.withJob(
+    database,
+    (await testScopes.issueJobContext(database, organization.id))!,
+    async (scope) => {
+      jobFunctions = functionsOf(scope as unknown as Scope);
+    },
+  );
 }, SLOW.timeout);
 afterAll(async () => {
   faulty.failQueries = false;
@@ -227,6 +258,9 @@ describe("the table is complete: a new function with no entry fails", () => {
   it("every function of the real user scope has an entry, and no entry is stale", SLOW, () => {
     expect([...userFunctions].sort()).toEqual(Object.keys(USER_CALLS).sort());
   });
+  it("every function of the job scope has an entry, and no entry is stale", SLOW, () => {
+    expect([...jobFunctions].sort()).toEqual(Object.keys(JOB_CALLS).sort());
+  });
 });
 
 describe("the pending list is frozen", () => {
@@ -236,7 +270,7 @@ describe("the pending list is frozen", () => {
     () => {
       for (const entry of PENDING_UNGUARDED) expect(FROZEN_SNAPSHOT).toContain(entry);
       expect(new Set(PENDING_UNGUARDED).size).toBe(PENDING_UNGUARDED.length);
-      expect(PENDING_UNGUARDED.length).toBeLessThanOrEqual(4);
+      expect(PENDING_UNGUARDED.length).toBeLessThanOrEqual(2);
     },
   );
 });
@@ -261,6 +295,17 @@ describe("a failing statement lets no value out", () => {
       withUser(database, userId, (scope) => call(scope as unknown as Scope, name, args())),
     );
     expectation(`user.${name}`, error);
+  });
+
+  it.each(Object.entries(JOB_CALLS))("job %s", SLOW, async (name, args) => {
+    // The context is issued while statements still succeed; only the job scope's own statement fails.
+    const context = (await testScopes.issueJobContext(database, organizationIdOfJob))!;
+    const error = await failureOf(() =>
+      testScopes.withJob(database, context, (scope) =>
+        call(scope as unknown as Scope, name, args()),
+      ),
+    );
+    expectation(`job.${name}`, error);
   });
 
   it("verifyMembership", SLOW, async () => {

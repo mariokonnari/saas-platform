@@ -109,8 +109,8 @@ export const EMAIL_TEMPLATES = [
 export type EmailTemplate = (typeof EMAIL_TEMPLATES)[number];
 
 /**
- * The real registry: two system queues and no tenant queue (decision D2, note N146). A tenant queue arrives with the
- * first real tenant job (orgs and invites); the tenant path is tested with a registry that exists only in tests.
+ * The real registry: two system queues and ONE tenant queue, `invitation.send`, the first real tenant job (orgs-and-invites
+ * stop 4a; ADR 0014, register row 24). The tenant path's generic rules are still tested with a registry that exists only in tests.
  */
 export const JOB_QUEUES = defineQueues({
   // The auth cleanup (ADR 0013 stop 6, note N229): expired sessions, expired tokens and old rate-limit windows, in bounded batches,
@@ -146,6 +146,23 @@ export const JOB_QUEUES = defineQueues({
       expireInSeconds: 120,
       concurrency: 4,
       deadLetter: "email.send.dead",
+      queuePolicy: "short",
+    },
+  }),
+  // The invitation email (ADR 0014, orgs-and-invites stop 4a): enqueued by `scope.invitations.create` in the SAME transaction as the
+  // invitation. Ids only: the organization (filled in by the job layer from the context) and the invitation. The address, the role
+  // and the token are never here (ADR 0005 rule 3): the handler reads the row in its organization and makes the token itself.
+  "invitation.send": tenantQueue({
+    payload: tenantPayload({ invitationId: z.uuid() }),
+    policy: {
+      // The policy of email.send: a mail server that is down for a while still gets the message, a retry replaces the token.
+      retryLimit: 5,
+      retryDelaySeconds: 30,
+      retryBackoff: true,
+      retryDelayMaxSeconds: 900,
+      expireInSeconds: 120,
+      concurrency: 2,
+      deadLetter: "invitation.send.dead",
       queuePolicy: "short",
     },
   }),

@@ -8,6 +8,7 @@ import {
   type TenantQueuesOf,
 } from "@saas/shared";
 import { assertIssued, type VerifiedContext } from "../context.js";
+import { dataGuarded } from "../data-error.js";
 import type { Tx } from "../handle.js";
 import { enqueue } from "./enqueue.js";
 import type { JobSender } from "./sender.js";
@@ -129,12 +130,20 @@ export function createJobLayer<R extends QueueRegistry>(registry: R): JobLayer<R
     // correlation id, which is unique and so never collides.
     const singletonKey =
       options.dedupeKey ?? (definition.policy.queuePolicy === "short" ? correlationId : undefined);
-    const boss = await sender().ready();
-    const jobId = await enqueue(boss, tx, queue, stored.data, {
-      ...(singletonKey === undefined ? {} : { singletonKey }),
-      ...(options.startAfter === undefined ? {} : { startAfter: options.startAfter }),
+    // Everything above refuses a bad call with a JobEnqueueError that names the queue and the fields, never a value. What follows
+    // touches the database, and a failure there leaves as the neutral DataError (`jobs.enqueue failed (SQLSTATE)`): pg-boss and
+    // Drizzle can put the statement's parameters, the payload, in the message they throw (orgs-and-invites stop 4a; the frozen
+    // pending list of query-functions-guarded.test.ts lost both enqueue entries in the same change).
+    return dataGuarded("jobs.enqueue", async () => {
+      const boss = await sender().ready();
+      const jobId = await enqueue(boss, tx, queue, stored.data, {
+        ...(singletonKey === undefined ? {} : { singletonKey }),
+        ...(options.startAfter === undefined ? {} : { startAfter: options.startAfter }),
+      });
+      return jobId === null
+        ? ({ status: "deduplicated" } as const)
+        : ({ status: "queued", jobId, correlationId } as const);
     });
-    return jobId === null ? { status: "deduplicated" } : { status: "queued", jobId, correlationId };
   }
 
   return {

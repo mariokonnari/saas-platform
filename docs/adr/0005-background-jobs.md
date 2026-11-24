@@ -522,3 +522,39 @@ sequenceDiagram
     Note over W,DB: a worker killed with SIGKILL leaves its job active. A supervising worker (supervise true) finds it after expireInSeconds, on its next maintenance pass (superviseIntervalSeconds and monitorIntervalSeconds, a minute by default), moves it to retry, and the job runs once more with retry_count 1 (note N173)
     Note over W,DB: cron: a schedule row in pgboss.schedule is fired by a worker started with schedule true, one job per minute slot, even when two workers have schedule true (note N172), the schedule rows are written from the registry's cron field by ensureQueues under ops migrate (auth stop 6, note N229, before it the field was read by nothing, N171), and every production worker has schedule true
 ```
+
+### 2026-11-23: the tenant handler side, built with the first tenant job (orgs-and-invites stop 4a)
+
+- **What the amendment of 2026-11-02 designed and this stop built** (brief notes N348 to N354; exceptions-register row 24, now Registered):
+  - **The `JobContext`** (`packages/db/src/jobs/job-context.ts`): issued only by the job layer after it reads the payload's organization; frozen; `organizationId` and no other key; recorded in a module-private `WeakSet`; refused by `withJob` when forged, cast, copied, missing, or a member's `VerifiedContext`. `withOrganization` refuses a JobContext in turn.
+  - **The worker runs tenant queues.** The registry's construction-time refusal of a tenant queue is gone. For each tenant job the layer issues a context; a missing organization completes the job as a no-op with one warning (ids only), and the handler is not called (rule 4).
+  - **What a tenant handler gets:** `{ organizationId, scoped(use) }`, never the context object, so it cannot keep it, pass it on or put it in a payload. `scoped` runs one transaction of the **job scope**: `organization.get`, `memberships.verifyActor(userId, permission)` and the queue's own functions (`invitations.findForSend`, `storeTokenHash`). There is no audit writer, no member write, no enqueue: "a narrower scope than a member's".
+  - **`verifyActor`, as built:** the membership read again at run time, then the permission on that fresh role; null when the person was removed or lacks it. Its result is a plain frozen record, never a VerifiedContext ("a job never carries or keeps one").
+- **Changed from the design's wording:** the design wrote `ctx.verifyActor()` calling `verifyMembership` again. As built it is a function of the job scope that reads inside the job's own transaction, because `verifyMembership` returns a VerifiedContext and a job must never hold one. The name `JobContext` used to denote the system handler's argument `{ unscoped }`; that type is now `SystemHandlerContext`, and the tenant one is `TenantHandlerContext`.
+- **The pool rule changed:** `poolSizeFor` sums the concurrency of every queue, system and tenant (a tenant handler's transaction holds a connection too). The real registry: 4 + 1 + 2 + the headroom of 4 = 11.
+- **Guards:** the WeakSet and the tests of `test/job-context.test.ts`; a scan of who may name `issueJobContext`, `assertJobContext` and `withJob` (`tools/test/job-context-issuers.test.ts`); the lint rule `authz:job-context-cast`; the leak tests run from the job scope; the removed-actor test (ADR 0014 D15).
+- **The diagram, as built** (source: [docs/diagrams/jobs-context-design.mmd](../diagrams/jobs-context-design.mmd)):
+
+```mermaid
+flowchart TD
+    %% How a job handler gets its data access. Designed in jobs and email sub-step 1 (decision note N146); the TENANT side BUILT in
+    %% orgs-and-invites stop 4a (2026-11-23, register row 24). Source of the diagram embedded in docs/project-brief.md. Keep the two in sync.
+    enq["Enqueue (inside the business transaction)<br/>payload = envelope + ids only.<br/>NEVER a VerifiedContext, a role or a user object"]
+    enq --> run["Worker claims the job, validates the payload with the registry's Zod schema"]
+    run --> kind{"scope of the queue<br/>in the registry"}
+    kind -->|"system"| sys["ctx.unscoped(use): the global-table allowlist only (ADR 0005 rule 8).<br/>BUILT (jobs and email)"]
+    kind -->|"tenant"| iss{"The job layer reads the payload's organization<br/>(issueJobContext, its own short transaction)"}
+    iss -->|"gone"| gone["No-op: completed, the handler not called, one warning with ids only"]
+    iss -->|"found"| ten["JobContext: frozen, organizationId only (no user, no role), in a private WeakSet;<br/>refused if forged, cast or copied. The handler gets { organizationId, scoped(use) },<br/>never the context object. The job scope: organization.get, memberships.verifyActor,<br/>invitations.findForSend and storeTokenHash. No audit writer, no member write, no enqueue.<br/>BUILT in stop 4a (register row 24, Registered)"]
+    ten --> actor{"does the job act as the person?"}
+    actor -->|"no (default)"| done1["Runs bound to the organization<br/>(authorization happened when the action was accepted, ADR 0005 rule 4)"]
+    actor -->|"yes: memberships.verifyActor(userId, permission)"| va["The membership read again at run time, the permission on the fresh role:<br/>null after the person was removed or demoted (ADR 0002 rule 7, ADR 0014 D15).<br/>A plain frozen record, never a VerifiedContext"]
+
+    classDef built fill:#d1fae5,stroke:#047857,color:#1f2937
+    class sys,ten,va,gone built
+```
+
+- **Caused by:** the first real tenant job, the instruction for orgs-and-invites stop 4a (brief note N348).
+- **Περίληψη:** χτίστηκε η πλευρά του handler για τα tenant jobs. Το `JobContext` φέρει μόνο τον οργανισμό, το εκδίδει μόνο το job layer, και ο handler δεν το κρατά ποτέ: παίρνει μόνο ένα `scoped`. Το `verifyActor` ξαναδιαβάζει το membership την ώρα που τρέχει το job.
+
+**The original text above is unchanged.**

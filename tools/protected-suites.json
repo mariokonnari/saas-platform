@@ -333,6 +333,54 @@
       "workspace": "tools",
       "files": ["test/user-scope-callers.test.ts"],
       "minTests": 5
+    },
+    {
+      "name": "invitations in the organization scope as every role: create for every invitable role, never owner (and the CHECK), the 409s, the same result with or without an account, list, revoke, the invitee's snapshot, the expired row replaced with its own invite.created, findForSend deciding gone and D15 (ADR 0014; orgs-and-invites stop 4a, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/invitations.test.ts"],
+      "minTests": 60
+    },
+    {
+      "name": "the organization-bound JobContext: issued only for an existing organization, one key, frozen; forged, cast, copied and member contexts refused both ways; the job scope's exact functions; verifyActor at run time (register row 24; orgs-and-invites stop 4a, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/job-context.test.ts"],
+      "minTests": 15
+    },
+    {
+      "name": "the forced races of the invitation writes: two creates for one address, create against revoke and the job against a revoke in both orders, a second job run replaces the hash; no retry on 40P01 (ADR 0014 D5, choice B; orgs-and-invites stop 4a, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/invitation-races.test.ts"],
+      "minTests": 6
+    },
+    {
+      "name": "the invitation email through the real worker: the fragment link and its stored SHA-256, nothing secret in a log line or a job row, a retry replaces the hash, D15 and gone send nothing, the job against a revoke in both orders (ADR 0014, D15, choice B; orgs-and-invites stop 4a, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/invitation-email.test.ts"],
+      "minTests": 4
+    },
+    {
+      "name": "the tenant side of the job worker: the handler gets exactly { organizationId, scoped }, a missing organization is a completed no-op (register row 24; orgs-and-invites stop 4a, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/jobs-worker-tenant.test.ts"],
+      "minTests": 3
+    },
+    {
+      "name": "the cross-tenant leak suite for invitations: list, create and revoke as every role of A, and B's invitations from A's job scope (ADR 0014 Required tests; orgs-and-invites stop 4a, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/leak/invitations.test.ts"],
+      "minTests": 22
+    },
+    {
+      "name": "the invitation.send handler: the transaction closes before the send, no role named, each outcome, mail failures (ADR 0014, D15, choice B; orgs-and-invites stop 4a, the owner's decision at its approval)",
+      "workspace": "apps/worker",
+      "files": ["test/invitation-handler.test.ts"],
+      "minTests": 6
+    },
+    {
+      "name": "only the job layer issues a JobContext, asserts it or runs the job scope: the scan and its controls (register row 24; orgs-and-invites stop 4a, the owner's decision at its approval)",
+      "workspace": "tools",
+      "files": ["test/job-context-issuers.test.ts"],
+      "minTests": 33
     }
   ]
 }

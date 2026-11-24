@@ -10,3 +10,6 @@ scope.authTokens.issue({ userId });
 // The compare-and-set of change password (stop 5b, note N226) is banned here too.
 // expect: no-restricted-syntax auth:sensitive-callers worker-replace
 scope.credentials.replaceIfUnchanged(userId, expected, next);
+// The invitation token's hash (N355): not in the handler or any other worker file, only in email-tokens.ts.
+// expect: no-restricted-syntax auth:sensitive-callers worker-store-hash
+scope.invitations.storeTokenHash(invitationId, hash);

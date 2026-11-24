@@ -53,7 +53,7 @@ beforeAll(async () => {
 }, 60_000);
 
 describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
-  it("has the fourteen registered modules", () => {
+  it("has the fifteen registered modules", () => {
     expect(exceptions.map((e) => e.file).sort()).toEqual([
       "packages/db/src/audit-erasure.ts",
       "packages/db/src/audit-maintenance.ts",
@@ -65,6 +65,7 @@ describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
       "packages/db/src/repositories/audit.ts",
       "packages/db/src/repositories/auth-tokens.ts",
       "packages/db/src/repositories/credentials.ts",
+      "packages/db/src/repositories/invitations.ts",
       "packages/db/src/repositories/rate-limits.ts",
       "packages/db/src/repositories/sessions.ts",
       "packages/db/src/roles/bootstrap.ts",
@@ -93,7 +94,7 @@ describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
     }
   });
 
-  it.each([13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31])(
+  it.each([13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32])(
     "the register has a row #%i",
     (row) => {
       expect(register.has(row), `row ${row}`).toBe(true);
@@ -138,6 +139,21 @@ describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
     expect(result!.messages).toEqual([]);
   });
 
+  // Row 24 (the organization-bound JobContext, orgs-and-invites stop 4a) is, like row 23, an exception to ADR 0001 rule 5 and ADR 0005,
+  // not to the lint rules: job-context.ts uses the query builder only, so it lifts nothing and has no block.
+  it("row #24 is Registered, names job-context.ts, has no block, and the real file is clean with every rule on", async () => {
+    const text = register.get(24)!;
+    expect(text).toContain("packages/db/src/jobs/job-context.ts");
+    expect(text).toContain("JobContext");
+    expect(text).toMatch(/\|\s*Registered\s*\|\s*$/);
+    expect(exceptions.some((e) => e.register === 24)).toBe(false);
+    expect(exceptions.some((e) => e.file === "packages/db/src/jobs/job-context.ts")).toBe(false);
+    const [result] = await eslint.lintFiles([
+      path.join(repoRoot, "packages/db/src/jobs/job-context.ts"),
+    ]);
+    expect(result!.messages).toEqual([]);
+  });
+
   // Row 18 (createJobs returned a PgBoss) was closed by the jobs facade (jobs-and-email step, sub-step 2): the row stays
   // for the record, with the status Closed, and nothing that pointed at the gap is left to point at it.
   it("row #18 is Closed: it records the gap and its closing, and the lint tag and the known-gap list are gone", () => {
@@ -171,6 +187,7 @@ describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
     "packages/db/src/audit-maintenance.ts",
     "packages/db/src/repositories/audit.ts",
     "packages/db/src/audit-erasure.ts",
+    "packages/db/src/repositories/invitations.ts",
   ])("%s trips exactly the rules its exception lifts", async (file) => {
     const entry = exceptions.find((e) => e.file === file)!;
     const source = readFileSync(path.join(repoRoot, file), "utf8");

@@ -150,8 +150,9 @@ describe("a job runs once and completes (the RUNTIME role)", () => {
         "email.send": async ({ payload, correlationId, attempt }) => {
           seen.push({ userId: payload.userId, correlationId, attempt });
         },
-        // Not part of this test (no job is enqueued on it); the real registry requires a handler for every system queue.
+        // Not part of this test (no job is enqueued on them); the real registry requires a handler for every queue.
         "auth.cleanup": async () => undefined,
+        "invitation.send": async () => undefined,
       };
       const worker = createJobWorker({
         connectionString: clone.url.runtime,
@@ -423,11 +424,11 @@ describe("policy from the registry: concurrency and the pool", () => {
   it("the pool rule: the sum of the concurrency of the queues plus a fixed headroom", () => {
     expect(POOL_HEADROOM).toBeGreaterThanOrEqual(2);
     expect(poolSizeFor(RUNTIME_QUEUES)).toBe(1 + 1 + 1 + 1 + 3 + 1 + POOL_HEADROOM);
-    // email.send (4) and auth.cleanup (1, auth stop 6).
-    expect(poolSizeFor(JOB_QUEUES)).toBe(4 + 1 + POOL_HEADROOM);
+    // email.send (4), auth.cleanup (1, auth stop 6) and invitation.send (2, orgs-and-invites stop 4a).
+    expect(poolSizeFor(JOB_QUEUES)).toBe(4 + 1 + 2 + POOL_HEADROOM);
     expect(jobWorkerPoolSize()).toBe(poolSizeFor(JOB_QUEUES));
-    // Tenant queues do not count: the worker does not run them.
-    expect(poolSizeFor(TEST_JOB_QUEUES)).toBe(1 + 1 + POOL_HEADROOM);
+    // Tenant queues count since stop 4a: the worker runs them, and each running handler's job scope holds a connection.
+    expect(poolSizeFor(TEST_JOB_QUEUES)).toBe(1 + 1 + 1 + 1 + POOL_HEADROOM);
   });
 
   /**
@@ -655,9 +656,9 @@ describe("graceful stop", () => {
   );
 });
 
-describe("the worker does not support tenant queues yet, and a queue without a handler is an error", () => {
+describe("the worker runs tenant queues (stop 4a), and a queue without a handler is an error", () => {
   it(
-    "refuses a registry that holds a tenant queue, naming it (control: a registry of system queues is accepted)",
+    "accepts a registry that holds tenant queues (until stop 4a it refused one, naming it), and a registry of system queues",
     async () => {
       const give = clones.reserve(4, "a Database");
       const database = createDatabase({
@@ -673,12 +674,11 @@ describe("the worker does not support tenant queues yet, and a queue without a h
           log: recordingLog().log,
           onError: () => undefined,
         };
-        expect(() =>
-          createJobWorkerFor(TEST_JOB_QUEUES, {
-            ...common,
-            handlers: handlersFor(TEST_JOB_QUEUES).handlers,
-          }),
-        ).toThrow(/tenant queues.*test\.tenant-touch/);
+        const tenant: JobWorker = createJobWorkerFor(TEST_JOB_QUEUES, {
+          ...common,
+          handlers: handlersFor(TEST_JOB_QUEUES).handlers,
+        });
+        await tenant.stop();
         const worker: JobWorker = createJobWorkerFor(RUNTIME_QUEUES, {
           ...common,
           handlers: handlersFor(RUNTIME_QUEUES).handlers,
@@ -695,7 +695,7 @@ describe("the worker does not support tenant queues yet, and a queue without a h
   it(
     "a queue without a handler does not compile, and a handler missing at run time is refused",
     async () => {
-      // @ts-expect-error a queue without a handler is a compile error: Handlers is a record over every system queue
+      // @ts-expect-error a queue without a handler is a compile error: Handlers is a record over every queue
       const incomplete: JobHandlers<typeof RUNTIME_QUEUES> = { "w.once": async () => undefined };
       const give = clones.reserve(4, "a Database");
       const database = createDatabase({

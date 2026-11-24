@@ -25,7 +25,9 @@ import type { Tx } from "../handle.js";
 //      against the registry, the metadata against its strict schema, the ids as uuids. A wrong input is refused before
 //      any statement with a fixed message.
 //   3. THE SNAPSHOTS ARE READ HERE, NOT GIVEN (D5). The actor's, and a target user's, address and name are read from
-//      `users` inside the same statement, so a caller cannot write a forged snapshot.
+//      `users` inside the same statement, so a caller cannot write a forged snapshot. An INVITATION target's snapshot is the
+//      invitee's address, copied from the invitation row of the event's organization in the same statement, with no user id and
+//      no name (ADR 0014 D8, orgs-and-invites stop 4a): an invitee may have no account, and erasure finds it by the address.
 //   4. ONE STATEMENT. The event and its subjects are written by one INSERT ... WITH, whose subjects take the event's
 //      `id` and `occurred_at` from its RETURNING: the time never leaves the database, so a JavaScript Date (milliseconds)
 //      can never round it and break the composite key (the finding of stop 2, note N262). Within it the relations are
@@ -148,6 +150,7 @@ async function writeEvent(
     target = targetId;
   }
   const targetUser = event.target === "user" ? target : null;
+  const targetInvitation = event.target === "invitation" ? target : null;
   const targetIsHere = targetInOrganization(event.target, context.organizationId, target);
 
   return dataGuarded(operation, async () => {
@@ -168,6 +171,10 @@ async function writeEvent(
           (audit_log_id, occurred_at, organization_id, subject_kind, subject_user_id, email, display_name)
         SELECT event.id, event.occurred_at, event.organization_id, people.subject_kind, u.id, u.email, u.name
           FROM event CROSS JOIN people JOIN public.users u ON u.id = people.user_id
+        UNION ALL
+        SELECT event.id, event.occurred_at, event.organization_id, 'target', NULL, i.email, NULL
+          FROM event JOIN public.invitations i
+            ON i.organization_id = event.organization_id AND i.id = ${targetInvitation}::uuid
         RETURNING subject_kind
       )
       SELECT event.id::text AS id, (SELECT count(*) FROM subjects)::int AS subjects FROM event`);
@@ -231,9 +238,9 @@ export function auditRepository(tx: Tx, context: VerifiedContext): AuditScope {
 //      that is not a uuid, a time that is not a real UTC instant: one neutral refusal, `audit.list failed
 //      (INVALID_INPUT)`, never a database error (a month 13 sent to PostgreSQL would come back as 22008).
 //   5. "DETAILS EXPIRED" (ADR 0010 rule 10). A subject row can be gone: dropped with its partition by retention (12
-//      months, before the event's 24) or deleted by erasure. Where a subject is expected (a user actor, a user target)
-//      and its row is missing, the event says "expired"; where none is expected (a system actor, a project target) it
-//      says null.
+//      months, before the event's 24) or deleted by erasure. Where a subject is expected (a user actor, a user target, an
+//      invitation target since stop 4a) and its row is missing, the event says "expired"; where none is expected (a system
+//      actor, a project or organization target) it says null.
 //
 // LOCKS. A read takes ACCESS SHARE on the tables it reads, held until the caller's transaction ends. It never blocks
 // the writer (ROW EXCLUSIVE does not conflict with it), and a maintenance run with nothing to do takes no table lock;
@@ -465,7 +472,7 @@ async function listEvents(tx: Tx, context: VerifiedContext, options: unknown): P
         id: row.target_id,
         details: subjectView(
           row.target_present,
-          row.target_type === "user",
+          row.target_type === "user" || row.target_type === "invitation",
           row.target_email,
           row.target_name,
         ),

@@ -1,5 +1,5 @@
 import { emailTokenDigest, newEmailToken } from "@saas/core";
-import type { UnscopedScope } from "@saas/db";
+import type { JobScope, UnscopedScope } from "@saas/db";
 import { EMAIL_VERIFICATION_TTL_SECONDS, PASSWORD_RESET_TTL_SECONDS } from "@saas/shared";
 
 // The ONE file of the worker that may call `authTokens.issue` (the owner's decisions, notes N221 and N226): ADR 0005 and ADR 0013 have the
@@ -40,4 +40,18 @@ export async function issuePasswordResetToken(
     ttlSeconds: PASSWORD_RESET_TTL_SECONDS,
   });
   return token;
+}
+
+/**
+ * The invitation token (ADR 0014, orgs-and-invites stop 4a): 32 random bytes, of which only the SHA-256 is stored, in the job's
+ * transaction, replacing any earlier hash, so a retry of the job makes the link of the earlier attempt stop working. Null when the
+ * invitation is gone or expired (nothing must be sent). Like the two above, the raw token is never logged or put in a payload.
+ */
+export async function issueInvitationToken(
+  scope: Pick<JobScope, "invitations">,
+  invitationId: string,
+): Promise<string | null> {
+  const token = newEmailToken();
+  const stored = await scope.invitations.storeTokenHash(invitationId, emailTokenDigest(token));
+  return stored ? token : null;
 }

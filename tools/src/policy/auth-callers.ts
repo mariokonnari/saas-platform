@@ -26,7 +26,12 @@ export const SENSITIVE_FUNCTIONS: readonly (readonly [group: string, fn: string]
   ["authTokens", "issue"],
   ["authTokens", "consume"],
   ["users", "markEmailVerified"],
+  // The invitation token's hash (orgs-and-invites stop 4a, the owner's decision N355): not even the auth module; only the worker's token file.
+  ["invitations", "storeTokenHash"],
 ];
+
+/** Sensitive functions the API's auth module may NOT use either: their one caller is an exception file (N355). */
+export const NOT_IN_AUTH_MODULE: readonly string[] = ["invitations.storeTokenHash"];
 
 /** The folder whose files may use them. */
 export const AUTH_MODULE_DIR = "apps/api/src/auth/";
@@ -34,6 +39,7 @@ export const AUTH_MODULE_DIR = "apps/api/src/auth/";
 /** The one exception outside that folder (the owner's decisions, notes N221 and N226): an exact file and an exact function. */
 export const AUTH_CALLER_EXCEPTIONS: readonly { file: string; call: string }[] = [
   { file: "apps/worker/src/email-tokens.ts", call: "authTokens.issue" },
+  { file: "apps/worker/src/email-tokens.ts", call: "invitations.storeTokenHash" },
 ];
 
 /**
@@ -97,9 +103,13 @@ export function scanAuthCallers(repoRoot: string): {
   );
   return {
     outside: calls.filter(
-      (call) => !call.file.startsWith(AUTH_MODULE_DIR) && !isAuthCallerException(call),
+      (call) =>
+        !(call.file.startsWith(AUTH_MODULE_DIR) && !NOT_IN_AUTH_MODULE.includes(call.call)) &&
+        !isAuthCallerException(call),
     ),
-    inside: calls.filter((call) => call.file.startsWith(AUTH_MODULE_DIR)),
+    inside: calls.filter(
+      (call) => call.file.startsWith(AUTH_MODULE_DIR) && !NOT_IN_AUTH_MODULE.includes(call.call),
+    ),
     filesRead: files.length,
   };
 }

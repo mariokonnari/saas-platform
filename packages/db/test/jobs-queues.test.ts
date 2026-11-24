@@ -106,6 +106,8 @@ describe("ensureQueues: the real registry, under the migration role", () => {
         "auth.cleanup.dead",
         "email.send",
         "email.send.dead",
+        "invitation.send",
+        "invitation.send.dead",
       ]);
       const before = await allShapes(names);
       const again = await ensureQueues({ connectionString: clone.url.migration });

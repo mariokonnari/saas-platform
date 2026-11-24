@@ -2,6 +2,7 @@ import type { Role } from "@saas/shared";
 import pg from "pg";
 import { verifyMembership, type Database, type VerifiedContext } from "../../src/index.js";
 import { databaseFromPool } from "../../src/database.js";
+import { createSender } from "../../src/jobs/sender.js";
 import { createFaultyPool } from "./faulty-pool.js";
 import type { CloneDatabase, trackClones } from "./harness.js";
 import { seedLeakFixture, type LeakFixture } from "./leak-fixture.js";
@@ -47,7 +48,7 @@ export async function startLeakWorld(
   // passes a longer one. The tests themselves use only the public functions on the `Database` it gives.
   // The timeout also counts the time a call WAITS in the queue for a free connection, not only the time to connect.
   const max = options.max ?? 4;
-  const give = clones.reserve(max, `a database of ${max} connections`);
+  const give = clones.reserve(max + 1, `a database of ${max} connections and its job sender`);
   const database = databaseFromPool(
     new pg.Pool({
       connectionString: clone.url.runtime,
@@ -55,6 +56,9 @@ export async function startLeakWorld(
       connectionTimeoutMillis: options.connectionTimeoutMs ?? 2000,
     }),
     () => undefined, // a test clone: an idle-connection error is not what this test is about
+    // A job sender, as createDatabase gives one: creating an invitation enqueues its email (orgs-and-invites stop 4a). It opens
+    // its one connection only when something enqueues.
+    createSender({ connectionString: clone.url.runtime, onError: () => undefined }),
   );
   const app = { database };
 
