@@ -20,6 +20,8 @@ export const PERMISSIONS = [
   "project:update:own",
   "project:delete",
   "member:read",
+  // D13 (orgs-and-invites stop 5, the ADR 0004 amendment of 2026-11-24): members' email addresses, for the roles that manage members.
+  "member:read_email",
   "member:update_role",
   "member:remove",
   "member:leave",
@@ -28,6 +30,8 @@ export const PERMISSIONS = [
   "invitation:revoke",
   "settings:read",
   "settings:update",
+  // D10 (the same amendment): the caller's own membership and permissions (GET …/membership), for every role.
+  "organization:read",
   "organization:delete",
   "billing:manage",
   "audit:read",
@@ -50,6 +54,7 @@ export const PERMISSION_MATRIX: PermissionMatrix = deepFreeze({
     "project:update:any",
     "project:delete",
     "member:read",
+    "member:read_email",
     "member:update_role",
     "member:remove",
     "member:leave",
@@ -58,6 +63,7 @@ export const PERMISSION_MATRIX: PermissionMatrix = deepFreeze({
     "invitation:revoke",
     "settings:read",
     "settings:update",
+    "organization:read",
     "organization:delete",
     "billing:manage",
     "audit:read",
@@ -68,6 +74,7 @@ export const PERMISSION_MATRIX: PermissionMatrix = deepFreeze({
     "project:update:any",
     "project:delete",
     "member:read",
+    "member:read_email",
     "member:update_role",
     "member:remove",
     "member:leave",
@@ -76,10 +83,18 @@ export const PERMISSION_MATRIX: PermissionMatrix = deepFreeze({
     "invitation:revoke",
     "settings:read",
     "settings:update",
+    "organization:read",
     "audit:read",
   ],
-  member: ["project:read", "project:create", "project:update:own", "member:read", "member:leave"],
-  viewer: ["project:read", "member:read", "member:leave"],
+  member: [
+    "project:read",
+    "project:create",
+    "project:update:own",
+    "member:read",
+    "member:leave",
+    "organization:read",
+  ],
+  viewer: ["project:read", "member:read", "member:leave", "organization:read"],
 });
 
 /** Who is asking: the member's user id and the role read from their membership on this request (ADR 0002, 0003). */

@@ -127,7 +127,9 @@ describe.each(ROLES)("memberships writes: as the %s of organization A", (role) =
     async () => {
       const before = await world.db.membershipRows(b().organization.id);
       for (const target of ids(b().members)) {
-        const result = await asA((scope) => scope.memberships.changeRole(target, "viewer", AUDIT));
+        const result = await asA((scope) =>
+          scope.memberships.changeRole(target, { role: "viewer" }, AUDIT),
+        );
         expect(result.ok, target).toBe(false);
         expect(["not_found", "forbidden"]).toContain((result as { reason: string }).reason);
       }
@@ -160,7 +162,7 @@ describe("memberships writes: controls in A, and leave", () => {
       expect(await world.db.insertMembership(a().organization.id, temp, "viewer")).toBe("ok");
       const beforeB = await world.db.membershipRows(b().organization.id);
       const result = await withOrganization(world.database, world.ctx.a.owner, (scope) =>
-        scope.memberships.changeRole(temp, "member", AUDIT),
+        scope.memberships.changeRole(temp, { role: "member" }, AUDIT),
       );
       expect(result).toEqual({ ok: true });
       expect(await world.db.membershipRole(a().organization.id, temp)).toBe("member");

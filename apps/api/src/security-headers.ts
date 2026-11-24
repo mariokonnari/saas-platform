@@ -4,7 +4,7 @@ import type { FastifyInstance } from "fastify";
 //
 //   X-Content-Type-Options: nosniff   on EVERY response, errors and the generic 404 included: a JSON body is never sniffed into
 //                                     something a browser would run.
-//   Cache-Control: no-store           on every response under /auth and under /organizations: a session, a token, a "who is
+//   Cache-Control: no-store           on every response under /auth, /organizations and /invitations (stop 5): a session, a token, a "who is
 //                                     signed in" answer or a tenant's data must not be kept by a browser cache or a shared proxy.
 //                                     It is forced, not defaulted: a handler cannot loosen it by mistake. Under /organizations it
 //                                     is on the membership 404 and the generic 404 alike, so the two stay identical.
@@ -30,10 +30,20 @@ export function isOrganizationPath(url: string): boolean {
   return path === "/organizations" || path.startsWith("/organizations/");
 }
 
+/** True for `/invitations` and anything below it (orgs-and-invites stop 5): a token, an organization's name. */
+export function isInvitationPath(url: string): boolean {
+  const path = pathOf(url);
+  return path === "/invitations" || path.startsWith("/invitations/");
+}
+
 export function installSecurityHeaders(app: FastifyInstance): void {
   app.addHook("onSend", async (request, reply, payload) => {
     void reply.header("x-content-type-options", "nosniff");
-    if (isAuthPath(request.url) || isOrganizationPath(request.url)) {
+    if (
+      isAuthPath(request.url) ||
+      isOrganizationPath(request.url) ||
+      isInvitationPath(request.url)
+    ) {
       void reply.header("cache-control", "no-store");
     }
     return payload;

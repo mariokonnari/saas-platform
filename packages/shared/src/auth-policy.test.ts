@@ -144,6 +144,11 @@ describe("the rate limits (ADR 0013 D4)", () => {
       "resend-account": { key: "account", max: 3, windowSeconds: 3600 },
       "reset-address": { key: "address", max: 30, windowSeconds: 900 },
       "change-password-account": RATE_LIMIT_BUCKETS["change-password-account"],
+      // ADR 0014 "Rate limits" (orgs-and-invites stop 5), its numbers written out.
+      "invitation-create-organization": { key: "organization", max: 50, windowSeconds: 86_400 },
+      "invitation-create-actor": { key: "user", max: 20, windowSeconds: 3600 },
+      "organization-create-user": { key: "user", max: 10, windowSeconds: 86_400 },
+      "invitation-link-address": { key: "address", max: 30, windowSeconds: 900 },
     });
     // The per-user bucket of change password (note N226), held to its numbers here.
     expect(RATE_LIMIT_BUCKETS["change-password-account"]).toEqual({
@@ -160,7 +165,8 @@ describe("the rate limits (ADR 0013 D4)", () => {
   it("the retention covers the longest window", () => {
     const longest = Math.max(...Object.values(RATE_LIMIT_BUCKETS).map((b) => b.windowSeconds));
     expect(RATE_LIMIT_RETENTION_SECONDS).toBeGreaterThanOrEqual(longest);
-    expect(RATE_LIMIT_RETENTION_SECONDS).toBe(3600);
+    // A day since orgs-and-invites stop 5 (the invitation and organization buckets of ADR 0014); an hour before.
+    expect(RATE_LIMIT_RETENTION_SECONDS).toBe(86_400);
   });
 
   it("the cleanup deletes a window only after the retention plus the margin (stop 6): derived, never a second number", () => {

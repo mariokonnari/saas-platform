@@ -567,6 +567,101 @@ To clean up, delete organization B: `Sql "DELETE FROM organizations WHERE id = '
 | `403` as owner or admin | The role is not what you think: `Sql "SELECT role FROM memberships WHERE user_id = '$me'"`. |
 | `ERROR: permission denied` from `Sql` | The command did not run as `saas_dev`, the container's superuser. |
 
+## Try organizations and invitations
+
+This walks the whole step from **Windows PowerShell 5.1**, with no browser: create an organization, invite an address, find the email in Mailpit, register from the link, change the new member's role, and remove them. *Written on 2026-11-24 from what the automated tests show (`packages/db/test/api-organization-routes.test.ts`, `api-invitation-routes.test.ts`, `invitation-email.test.ts`); not yet run by hand from start to end. If a step does not answer as written, the step is wrong: say so.*
+
+**Before you start.** Do steps 1 to 4 of "Try the auth flow without the web app" above, in the same PowerShell window, so that `$api`, `$origin`, `$json`, `$session` and `$csrfToken` are set and you are logged in. The worker must run (`pnpm --filter "@saas/worker" dev`), because it sends the invitation email. If your local database was migrated before this step, run `pnpm --filter "@saas/ops" migrate` again; it is safe to repeat, and it adds migrations 0006 to 0009 and the `invitation.send` queue.
+
+**1. A helper** that sends JSON with the CSRF token and prints the status and the body, including the answers `Invoke-WebRequest` treats as errors (`4xx`):
+
+```powershell
+function Call($method, $path, $body = $null, $web = $session, $csrf = $csrfToken) {
+  $headers = $origin + @{ 'X-CSRF-Token' = $csrf }
+  $request = @{ UseBasicParsing = $true; Method = $method; Uri = "$api$path"; WebSession = $web; Headers = $headers }
+  if ($body -ne $null) { $request.ContentType = $json; $request.Body = ($body | ConvertTo-Json) }
+  try { $r = Invoke-WebRequest @request; "$($r.StatusCode) $($r.Content)" }
+  catch { "$($_.Exception.Response.StatusCode.value__) $($_.ErrorDetails.Message)" }
+}
+```
+
+**2. Create an organization, and see it in your list.** Should print `201 {"id":"...","name":"Try workspace",...}`, then your organizations with `"role":"owner"`, then your membership: `"role":"owner"` and the permissions your role holds.
+
+```powershell
+$created = Call Post '/organizations' @{ name = 'Try workspace' }; $created
+$org = ($created.Substring(4) | ConvertFrom-Json).id
+Call Get '/organizations'
+Call Get "/organizations/$org/membership"
+```
+
+**3. Invite an address.** Should print `201` with `"role":"member"` and `"sent":false`. A second invitation to the same address is `409 invitation_pending`; `"role":"owner"` is a `400` (an invitation never grants owner).
+
+```powershell
+$invitee = 'invitee-' + (Get-Random) + '@example.test'
+Call Post "/organizations/$org/invitations" @{ email = $invitee; role = 'member' }
+Call Post "/organizations/$org/invitations" @{ email = $invitee; role = 'member' }   # 409 invitation_pending
+```
+
+A few seconds later the worker has sent it: `Call Get "/organizations/$org/invitations"` shows `"sent":true`.
+
+**4. Find the email in Mailpit.** Open http://127.0.0.1:8025 and open "You have been invited to a workspace", sent to the invited address. The link looks like `http://127.0.0.1:5180/invitations/accept#token=...`: copy the text after `#token=`. The email names your organization and the expiry date, and neither the role nor you.
+
+```powershell
+$inviteToken = 'paste the token here'
+```
+
+**5. Preview it, with no session.** Should print `200 {"organizationName":"Try workspace","role":"member"}`: the name and the role, never the invited address. A wrong token is `400 invalid_or_expired_invitation`, the same body for an unknown, expired, revoked or used one.
+
+```powershell
+$nobody = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+Call Post '/invitations/preview' @{ token = $inviteToken } $nobody ''
+```
+
+**6. Register from the link, in a second session.** Should print `201 {"status":"registered"}` and **no** cookie: register creates the account and the membership, and the person logs in next. The same token again is the one `400`.
+
+```powershell
+$inviteePassword = 'invited horse battery ' + (Get-Random)
+Call Post '/invitations/register' @{ token = $inviteToken; name = 'Invited Person'; password = $inviteePassword } $nobody ''
+Call Post '/invitations/register' @{ token = $inviteToken; name = 'Again'; password = $inviteePassword } $nobody ''   # 400
+```
+
+Log in as the new member, as in step 4 of the auth section, into `$session2` and `$csrf2`:
+
+```powershell
+$login2 = Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$api/auth/login" -Headers $origin -ContentType $json -Body (@{ email = $invitee; password = $inviteePassword } | ConvertTo-Json)
+$csrf2 = ($login2.Content | ConvertFrom-Json).csrfToken
+$pair2 = ($login2.Headers['Set-Cookie'] -split ';')[0] -split '=', 2
+$session2 = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+$session2.Cookies.Add((New-Object System.Net.Cookie($pair2[0], $pair2[1], '/', '127.0.0.1')))
+Call Get '/organizations' $null $session2 $csrf2                       # your new organization, "role":"member"
+Call Get "/organizations/$org/members" $null $session2 $csrf2          # names, roles and joined dates; NO "email" key for a member
+```
+
+**7. As the owner, change the new member's role.** First find their user id in the member list (as the owner you see the addresses). Should print `204`, and the list then shows `"role":"admin"`. Demoting yourself while you are the only owner is `409 last_owner`.
+
+```powershell
+$members = (Call Get "/organizations/$org/members").Substring(4) | ConvertFrom-Json
+$newId = ($members.members | Where-Object { $_.email -eq $invitee }).userId
+Call Patch "/organizations/$org/members/$newId" @{ role = 'admin' }      # 204
+Call Get "/organizations/$org/members"                                   # the new member is "admin"
+$meId = ($members.members | Where-Object { $_.email -ne $invitee }).userId
+Call Patch "/organizations/$org/members/$meId" @{ role = 'member' }      # 409 last_owner
+```
+
+**8. Remove them.** Should print `204`. The removed person's very next request with the same session is the `404` every stranger gets.
+
+```powershell
+Call Delete "/organizations/$org/members/$newId"                         # 204
+Call Get "/organizations/$org/membership" $null $session2 $csrf2          # 404 {"error":{"code":"not_found",...}}
+```
+
+| What you see | What it means |
+|---|---|
+| `403 csrf_rejected` | The `X-CSRF-Token` is missing or not this session's (step 1 of this section passes `$csrfToken`), or the `Origin` is not `APP_BASE_URL`'s origin. |
+| No email in Mailpit | The worker is not running, or ran before `ops migrate` created the `invitation.send` queue (its log says so). |
+| `400 invalid_or_expired_invitation` on the first preview | The token was not copied whole, or the invitation was revoked or has expired (7 days). |
+| `429 rate_limited` | A limit of ADR 0014: 20 invitations an hour per person, 50 a day per organization, 10 organizations a day per person, 30 link requests per 15 minutes per address. |
+
 ## Checks
 
 Run from the repository root. `pnpm test` includes the `packages/db` tests, which use a real PostgreSQL: start it first with `docker compose up -d --wait`. They create and drop their own throwaway `spike_*` databases with the `ADMIN_DATABASE_URL` of your `.env` (the server's superuser), and some of them run the real `ops` command line against those databases with the three role URLs, so `apps/ops` has to be built: `pnpm test` builds first, and a test run by hand refuses to go on, with the command that fixes it, when TypeScript says the build is out of date. When the database is down they fail with a message that says so. They never skip.

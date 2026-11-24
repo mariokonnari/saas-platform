@@ -1,0 +1,14 @@
+%% ADR 0004 amendment of 2026-11-24 (orgs-and-invites stop 5; D10 and D13): who sees what of the member list and of the caller's membership.
+%% Source of the diagram embedded in docs/adr/0004-rbac-model.md (its amendment of 2026-11-24). Keep the copies in sync.
+flowchart TD
+    REQ(["GET …/members or GET …/membership"]) --> HOOK{"The group's hook: a member,<br/>and the route's ONE permission<br/>(member:read, organization:read: every role)"}
+    HOOK -->|"stranger"| N404["404, identical for every stranger"]
+    HOOK -->|"passes"| WHICH{"which route"}
+    WHICH -->|"…/membership (D10)"| MV["membershipView(context): the organization, the role,<br/>PERMISSIONS.filter(authorize): what this role holds"]
+    WHICH -->|"…/members"| D13{"authorize(viewer, member:read_email)<br/>(D13: owner and admin)"}
+    D13 -->|"yes"| WITH["each member: userId, name, role, joinedAt, email"]
+    D13 -->|"no"| WITHOUT["each member: userId, name, role, joinedAt<br/>(the email KEY is absent, not empty)"]
+    NOTE["Built in packages/shared (memberListView, membershipView): no file of apps/*/src reads a role,<br/>and the decision is the permission, never a role name (the owner's decision N365)"]
+    WITHOUT ~~~ NOTE
+    classDef deny fill:#fde2e2,stroke:#c9141e,color:#1d1d1f
+    class N404 deny

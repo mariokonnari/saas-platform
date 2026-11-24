@@ -167,7 +167,10 @@ describe("organization routes are declared with one permission of the matrix, in
       ],
     });
     await app.ready();
-    const entry = routeTable(app).find((e) => e.method === "PATCH");
+    // By its URL: the real app has PATCH routes of its own since orgs-and-invites stop 5.
+    const entry = routeTable(app).find(
+      (e) => e.method === "PATCH" && e.url === `${ORGANIZATION_PREFIX}/projects/:projectId`,
+    );
     expect(entry?.ownership).toBe("resource");
   });
 
@@ -342,7 +345,7 @@ describe("ADR 0011 rule 7: the routes with no organization are an explicit list,
     expect(actual).toEqual(Object.keys(NO_ORGANIZATION_ROUTES).sort());
   });
 
-  it("the real app's organization routes are exactly the audit log read (stop 3), GET and its HEAD, behind audit:read, inside the group", async () => {
+  it("the real app's organization routes are exactly the audit log read (stop 3) and the routes of orgs-and-invites stop 5, each behind its one permission, inside the group", async () => {
     const app = build();
     await app.ready();
     expect(
@@ -354,8 +357,22 @@ describe("ADR 0011 rule 7: the routes with no organization are an explicit list,
         )
         .sort(),
     ).toEqual([
+      `DELETE ${ORGANIZATION_PREFIX}/invitations/:invitationId invitation:revoke undefined true`,
+      `DELETE ${ORGANIZATION_PREFIX}/members/:userId member:remove undefined true`,
+      `DELETE ${ORGANIZATION_PREFIX}/membership member:leave undefined true`,
       `GET ${ORGANIZATION_PREFIX}/audit-events audit:read undefined true`,
+      `GET ${ORGANIZATION_PREFIX}/invitations invitation:read undefined true`,
+      `GET ${ORGANIZATION_PREFIX}/members member:read undefined true`,
+      `GET ${ORGANIZATION_PREFIX}/membership organization:read undefined true`,
+      `GET ${ORGANIZATION_PREFIX}/settings settings:read undefined true`,
       `HEAD ${ORGANIZATION_PREFIX}/audit-events audit:read undefined true`,
+      `HEAD ${ORGANIZATION_PREFIX}/invitations invitation:read undefined true`,
+      `HEAD ${ORGANIZATION_PREFIX}/members member:read undefined true`,
+      `HEAD ${ORGANIZATION_PREFIX}/membership organization:read undefined true`,
+      `HEAD ${ORGANIZATION_PREFIX}/settings settings:read undefined true`,
+      `PATCH ${ORGANIZATION_PREFIX}/members/:userId member:update_role undefined true`,
+      `PATCH ${ORGANIZATION_PREFIX}/settings settings:update undefined true`,
+      `POST ${ORGANIZATION_PREFIX}/invitations invitation:create undefined true`,
     ]);
     // With no session, the real route answers with the session guard's 401, and a path under the prefix that no route matches
     // with the generic 404.

@@ -124,7 +124,7 @@ describe(
         mayChangeRole(actor, target, to);
       const run = async () =>
         withOrganization(database, await t.as(actor), (scope) =>
-          scope.memberships.changeRole(targetId, to, AUDIT),
+          scope.memberships.changeRole(targetId, { role: to }, AUDIT),
         );
       if (!allowed) {
         await refusedWith(t, "forbidden", run);
@@ -143,33 +143,33 @@ describe(
       const member = await t.as("member");
       await refusedWith(t, "forbidden", () =>
         withOrganization(database, admin, (s) =>
-          s.memberships.changeRole(t.people.member, "admin", AUDIT),
+          s.memberships.changeRole(t.people.member, { role: "admin" }, AUDIT),
         ),
       );
       await refusedWith(t, "forbidden", () =>
         withOrganization(database, admin, (s) =>
-          s.memberships.changeRole(t.people.member, "owner", AUDIT),
+          s.memberships.changeRole(t.people.member, { role: "owner" }, AUDIT),
         ),
       );
       await refusedWith(t, "forbidden", () =>
         withOrganization(database, admin, (s) =>
-          s.memberships.changeRole(t.people.owner, "viewer", AUDIT),
+          s.memberships.changeRole(t.people.owner, { role: "viewer" }, AUDIT),
         ),
       );
       await refusedWith(t, "forbidden", () =>
         withOrganization(database, admin, (s) =>
-          s.memberships.changeRole(t.people.admin, "member", AUDIT),
+          s.memberships.changeRole(t.people.admin, { role: "member" }, AUDIT),
         ),
       );
       await refusedWith(t, "forbidden", () =>
         withOrganization(database, member, (s) =>
-          s.memberships.changeRole(t.people.viewer, "member", AUDIT),
+          s.memberships.changeRole(t.people.viewer, { role: "member" }, AUDIT),
         ),
       );
       // Control: the admin CAN make the member a viewer.
       expect(
         await withOrganization(database, admin, (s) =>
-          s.memberships.changeRole(t.people.member, "viewer", AUDIT),
+          s.memberships.changeRole(t.people.member, { role: "viewer" }, AUDIT),
         ),
       ).toEqual({ ok: true });
     });
@@ -219,7 +219,7 @@ describe("remove, as every role, on every role (16 cases), and the refusals", SL
       );
       await refusedWith(t, "not_found", () =>
         withOrganization(database, context, (s) =>
-          s.memberships.changeRole(target, "viewer", AUDIT),
+          s.memberships.changeRole(target, { role: "viewer" }, AUDIT),
         ),
       );
     }
@@ -239,7 +239,7 @@ describe("remove, as every role, on every role (16 cases), and the refusals", SL
         );
         await refusedWith(t, "forbidden", () =>
           withOrganization(database, context, (s) =>
-            s.memberships.changeRole(target, "viewer", AUDIT),
+            s.memberships.changeRole(target, { role: "viewer" }, AUDIT),
           ),
         );
       }
@@ -254,10 +254,12 @@ describe("remove, as every role, on every role (16 cases), and the refusals", SL
       () => withOrganization(database, context, (s) => s.memberships.remove("not-a-uuid", AUDIT)),
       () =>
         withOrganization(database, context, (s) =>
-          s.memberships.changeRole(t.people.member, "superuser" as Role, AUDIT),
+          s.memberships.changeRole(t.people.member, { role: "superuser" as Role }, AUDIT),
         ),
       () =>
-        withOrganization(database, context, (s) => s.memberships.changeRole("1", "viewer", AUDIT)),
+        withOrganization(database, context, (s) =>
+          s.memberships.changeRole("1", { role: "viewer" }, AUDIT),
+        ),
     ]) {
       expect((await refused(run)).code).toBe("INVALID_INPUT");
     }
@@ -292,7 +294,7 @@ describe("the last-owner rule (ADR 0002 rule 9)", SLOW, () => {
     for (const to of ["admin", "member", "viewer"] as const) {
       await refusedWith(t, "last_owner", () =>
         withOrganization(database, context, (s) =>
-          s.memberships.changeRole(t.people.owner, to, AUDIT),
+          s.memberships.changeRole(t.people.owner, { role: to }, AUDIT),
         ),
       );
     }
@@ -303,12 +305,12 @@ describe("the last-owner rule (ADR 0002 rule 9)", SLOW, () => {
     const first = await t.as("owner");
     expect(
       await withOrganization(database, first, (s) =>
-        s.memberships.changeRole(t.people.owner2, "admin", AUDIT),
+        s.memberships.changeRole(t.people.owner2, { role: "admin" }, AUDIT),
       ),
     ).toEqual({ ok: true });
     await refusedWith(t, "last_owner", () =>
       withOrganization(database, first, (s) =>
-        s.memberships.changeRole(t.people.owner, "admin", AUDIT),
+        s.memberships.changeRole(t.people.owner, { role: "admin" }, AUDIT),
       ),
     );
   });
@@ -328,12 +330,12 @@ describe("the last-owner rule (ADR 0002 rule 9)", SLOW, () => {
     const context = await t.as("owner");
     expect(
       await withOrganization(database, context, (s) =>
-        s.memberships.changeRole(t.people.admin, "owner", AUDIT),
+        s.memberships.changeRole(t.people.admin, { role: "owner" }, AUDIT),
       ),
     ).toEqual({ ok: true });
     expect(
       await withOrganization(database, context, (s) =>
-        s.memberships.changeRole(t.people.owner, "member", AUDIT),
+        s.memberships.changeRole(t.people.owner, { role: "member" }, AUDIT),
       ),
     ).toEqual({ ok: true });
     expect(await roleOf(t.organizationId, t.people.admin)).toBe("owner");
@@ -354,7 +356,7 @@ describe(
       ).toEqual({ ok: true });
       await refusedWith(t, "not_member", () =>
         withOrganization(database, stale, (s) =>
-          s.memberships.changeRole(t.people.viewer, "member", AUDIT),
+          s.memberships.changeRole(t.people.viewer, { role: "member" }, AUDIT),
         ),
       );
       await refusedWith(t, "not_member", () =>
@@ -377,12 +379,12 @@ describe(
       const stale = await t.as("admin");
       expect(
         await withOrganization(database, await t.as("owner"), (s) =>
-          s.memberships.changeRole(t.people.admin, "member", AUDIT),
+          s.memberships.changeRole(t.people.admin, { role: "member" }, AUDIT),
         ),
       ).toEqual({ ok: true });
       await refusedWith(t, "forbidden", () =>
         withOrganization(database, stale, (s) =>
-          s.memberships.changeRole(t.people.viewer, "member", AUDIT),
+          s.memberships.changeRole(t.people.viewer, { role: "member" }, AUDIT),
         ),
       );
       await refusedWith(t, "forbidden", () =>
@@ -400,7 +402,7 @@ describe(
       const admin = await t.as("admin");
       expect(
         await withOrganization(database, admin, (s) =>
-          s.memberships.changeRole(t.people.viewer, "member", AUDIT),
+          s.memberships.changeRole(t.people.viewer, { role: "member" }, AUDIT),
         ),
       ).toEqual({ ok: true });
       expect(

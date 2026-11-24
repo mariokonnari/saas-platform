@@ -110,11 +110,11 @@ describe("forced races of the membership writes (no retry on 40P01)", SLOW, () =
       o.organizationId,
       () =>
         withOrganization(database, o.contexts.first!, (s) =>
-          s.memberships.changeRole(o.people.second!, "admin", AUDIT),
+          s.memberships.changeRole(o.people.second!, { role: "admin" }, AUDIT),
         ),
       () =>
         withOrganization(database, o.contexts.second!, (s) =>
-          s.memberships.changeRole(o.people.first!, "admin", AUDIT),
+          s.memberships.changeRole(o.people.first!, { role: "admin" }, AUDIT),
         ),
     );
     expect(one).toEqual({ ok: true });
@@ -168,7 +168,7 @@ describe("forced races of the membership writes (no retry on 40P01)", SLOW, () =
       o.organizationId,
       () =>
         withOrganization(database, o.contexts.boss!, (s) =>
-          s.memberships.changeRole(o.people.target!, "viewer", AUDIT),
+          s.memberships.changeRole(o.people.target!, { role: "viewer" }, AUDIT),
         ),
       () =>
         withOrganization(database, o.contexts.admin!, (s) =>
@@ -194,7 +194,7 @@ describe("forced races of the membership writes (no retry on 40P01)", SLOW, () =
         ),
       () =>
         withOrganization(database, o.contexts.boss!, (s) =>
-          s.memberships.changeRole(o.people.target!, "viewer", AUDIT),
+          s.memberships.changeRole(o.people.target!, { role: "viewer" }, AUDIT),
         ),
     );
     expect(removed).toEqual({ ok: true });

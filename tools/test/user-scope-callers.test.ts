@@ -13,7 +13,7 @@ const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const files = shippedSourceFiles(repoRoot);
 const read = readFrom(repoRoot);
 // Since orgs-and-invites stop 4b, register row 12's second named function too: register from an invitation link, with no user yet.
-const NAME = /\b(?:withUser|registerByInvitation)\b/;
+const NAME = /\b(?:withUser|registerByInvitation|previewInvitation)\b/;
 const ALLOWED = /^(?:packages\/db\/src\/|apps\/api\/src\/)/;
 
 const naming = (reader: (file: string) => string) =>

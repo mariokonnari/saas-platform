@@ -330,7 +330,12 @@ describe("the route audit: no GET handler changes data", () => {
       expect((await realGets()).sort()).toEqual([
         "/auth/me",
         "/health",
+        "/organizations",
         "/organizations/:organizationId/audit-events",
+        "/organizations/:organizationId/invitations",
+        "/organizations/:organizationId/members",
+        "/organizations/:organizationId/membership",
+        "/organizations/:organizationId/settings",
       ]);
     },
     SLOW.timeout,

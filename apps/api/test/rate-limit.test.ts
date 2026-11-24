@@ -123,12 +123,27 @@ describe("a route's declaration", () => {
       .map((entry) => `${entry.method} ${entry.url} [${entry.rateLimit.join(",")}]`)
       .sort();
     expect(listed).toEqual([
+      "DELETE /organizations/:organizationId/invitations/:invitationId []",
+      "DELETE /organizations/:organizationId/members/:userId []",
+      "DELETE /organizations/:organizationId/membership []",
       "GET /auth/me []",
       "GET /health []",
+      "GET /organizations []",
       "GET /organizations/:organizationId/audit-events []",
+      "GET /organizations/:organizationId/invitations []",
+      "GET /organizations/:organizationId/members []",
+      "GET /organizations/:organizationId/membership []",
+      "GET /organizations/:organizationId/settings []",
       "HEAD /auth/me []",
       "HEAD /health []",
+      "HEAD /organizations []",
       "HEAD /organizations/:organizationId/audit-events []",
+      "HEAD /organizations/:organizationId/invitations []",
+      "HEAD /organizations/:organizationId/members []",
+      "HEAD /organizations/:organizationId/membership []",
+      "HEAD /organizations/:organizationId/settings []",
+      "PATCH /organizations/:organizationId/members/:userId []",
+      "PATCH /organizations/:organizationId/settings []",
       "POST /auth/change-password [change-password-account]",
       "POST /auth/forgot-password [forgot-address,forgot-account]",
       "POST /auth/login [login-address,login-account]",
@@ -138,7 +153,12 @@ describe("a route's declaration", () => {
       "POST /auth/reset-password [reset-address]",
       "POST /auth/sign-up [sign-up-address,sign-up-account]",
       "POST /auth/verify [verify-address]",
+      "POST /invitations/accept [invitation-link-address]",
+      "POST /invitations/preview [invitation-link-address]",
+      "POST /invitations/register [invitation-link-address]",
       "POST /limited [login-address,login-account]",
+      "POST /organizations [organization-create-user]",
+      "POST /organizations/:organizationId/invitations [invitation-create-organization,invitation-create-actor]",
     ]);
   });
 });
@@ -294,7 +314,8 @@ describe("the client's pseudonym in the log (note N220)", () => {
 });
 
 describe("keyMaterial: every key kind under its own label (the owner's decision (6), note N226)", () => {
-  const KINDS = ["address", "account", "user"] as const;
+  // `organization` joined in orgs-and-invites stop 5 (the invitation buckets of ADR 0014).
+  const KINDS = ["address", "account", "user", "organization"] as const;
   // One value that is plausible as each kind at once, and values built to look like another kind's material.
   const values = () => [
     "11111111-1111-4111-8111-111111111111",
@@ -303,7 +324,13 @@ describe("keyMaterial: every key kind under its own label (the owner's decision 
     "address|v4:198.51.100.7",
     "account|a@example.test",
     "user|11111111-1111-4111-8111-111111111111",
+    "organization|11111111-1111-4111-8111-111111111111",
   ];
+
+  it("the organization key is the organization id under the label `organization|`", () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    expect(keyMaterial("organization", id)).toBe(`organization|${id}`);
+  });
 
   it("the user key is the user id under the label `user|`", () => {
     const id = "11111111-1111-4111-8111-111111111111";
@@ -326,23 +353,28 @@ describe("keyMaterial: every key kind under its own label (the owner's decision 
 
   it("each label is a prefix ending at the first `|`, and no two labels are equal: the property that makes the materials disjoint", () => {
     const labels = KINDS.map((kind) => keyMaterial(kind, "198.51.100.7").split("|")[0]);
-    expect(labels).toEqual(["address", "account", "user"]);
-    expect(new Set([...labels, "log-client"]).size).toBe(4);
+    expect(labels).toEqual(["address", "account", "user", "organization"]);
+    expect(new Set([...labels, "log-client"]).size).toBe(5);
   });
 
   it("so the keyed hashes differ too, for one value under every kind (control)", () => {
     const key = randomBytes(32).toString("base64url");
     const value = "11111111-1111-4111-8111-111111111111";
     const hashes = KINDS.map((kind) => hmacSha256(key, keyMaterial(kind, value)).toString("hex"));
-    expect(new Set(hashes).size).toBe(3);
+    expect(new Set(hashes).size).toBe(4);
   });
 
-  it("the real buckets use the three kinds, and the one user bucket is change password", () => {
+  it("the real buckets use the four kinds; the user buckets are change password, invitation create per actor and organization create (stop 5), the organization bucket is invitation create", () => {
     const byKind = (kind: string) =>
       Object.entries(RATE_LIMIT_BUCKETS)
         .filter(([, bucket]) => bucket.key === kind)
         .map(([name]) => name);
-    expect(byKind("user")).toEqual(["change-password-account"]);
+    expect(byKind("user")).toEqual([
+      "change-password-account",
+      "invitation-create-actor",
+      "organization-create-user",
+    ]);
+    expect(byKind("organization")).toEqual(["invitation-create-organization"]);
     expect(new Set(Object.values(RATE_LIMIT_BUCKETS).map((bucket) => bucket.key))).toEqual(
       new Set(KINDS),
     );

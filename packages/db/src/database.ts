@@ -8,8 +8,10 @@ import { createJobLayer, type JobLayer } from "./jobs/layer.js";
 import { createSender, type JobSender } from "./jobs/sender.js";
 import type { AuditRequest } from "./repositories/audit.js";
 import {
+  previewInvitationIn,
   registerByInvitationIn,
   RegistrationRefusal,
+  type InvitationPreview,
   type InvitationRegister,
   type InvitationRegisterInput,
 } from "./repositories/invitations.js";
@@ -221,6 +223,18 @@ export async function registerByInvitation(
     if (error instanceof RegistrationRefusal) return error.result;
     throw error;
   }
+}
+
+/**
+ * The public preview of an invitation link (exceptions-register row 12, its third named function; orgs-and-invites stop 5; ADR 0014): the
+ * organization's name and the role, or null for every bad token. One read in its own short transaction, nothing written, no lock. For API
+ * routes only (the scan of register row 12 holds its callers).
+ */
+export function previewInvitation(
+  database: Database,
+  tokenHash: Uint8Array,
+): Promise<InvitationPreview | null> {
+  return runInTransaction(poolOf(database), (tx) => previewInvitationIn(tx, tokenHash));
 }
 
 const real = scopedLayerFor<JobQueues>(JOB_QUEUES);

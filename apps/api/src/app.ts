@@ -9,8 +9,13 @@ import { installRequestGuards } from "./auth/guards.js";
 import { installRateLimiter } from "./auth/rate-limit.js";
 import { authRoutes } from "./auth/routes.js";
 import { createLoggerOptions } from "./logger.js";
+import { invitationLinkRoutes } from "./invitations/routes.js";
 import { auditEventsRoutes } from "./organizations/audit-events.js";
 import { organizationGroup } from "./organizations/group.js";
+import { invitationRoutes } from "./organizations/invitations.js";
+import { memberRoutes } from "./organizations/members.js";
+import { myOrganizationRoutes } from "./organizations/my-organizations.js";
+import { settingsRoutes } from "./organizations/settings.js";
 import { installRoutePolicy, ORGANIZATION_PREFIX } from "./route-policy.js";
 import { installSecurityHeaders } from "./security-headers.js";
 
@@ -99,12 +104,22 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   });
 
   void app.register(authRoutes({ database: options.database, session: options.session }));
+  // The routes with no organization of the orgs-and-invites step (ADR 0011 rule 7 as amended on 2026-11-24): the person's own
+  // organizations, and the invitation link's preview, accept and register.
+  void app.register(myOrganizationRoutes(options.database));
+  void app.register(invitationLinkRoutes(options.database));
 
   // ADR 0011: every organization route lives in this one group, under its one prefix. The production routes come first.
   void app.register(
     organizationGroup(app, {
       database: options.database,
-      routes: [auditEventsRoutes(options.database), ...(options.organizationPlugins ?? [])],
+      routes: [
+        auditEventsRoutes(options.database),
+        memberRoutes(options.database),
+        invitationRoutes(options.database),
+        settingsRoutes(options.database),
+        ...(options.organizationPlugins ?? []),
+      ],
     }),
     { prefix: ORGANIZATION_PREFIX },
   );

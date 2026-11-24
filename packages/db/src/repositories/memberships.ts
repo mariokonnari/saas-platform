@@ -44,8 +44,11 @@ export interface MembershipsScope {
   /** One member of this organization by user id, or null when that user is not a member of it. */
   get(userId: string): Promise<Membership | null>;
   list(): Promise<Membership[]>;
-  /** Gives a member another role (`member:update_role`, mayChangeRole). Records `role.changed {from, to}` after the update. */
-  changeRole(userId: string, role: Role, audit: AuditRequest): Promise<MembershipWrite>;
+  /**
+   * Gives a member another role (`member:update_role`, mayChangeRole). Records `role.changed {from, to}` after the update. The input is the
+   * parsed request body handed whole (`{ role }`, orgs-and-invites stop 5), so no route reads a role: exactly that one key.
+   */
+  changeRole(userId: string, input: { role: Role }, audit: AuditRequest): Promise<MembershipWrite>;
   /** Removes another member (`member:remove`, mayRemoveMember). Records `membership.removed {role}` before the delete. */
   remove(userId: string, audit: AuditRequest): Promise<MembershipWrite>;
   /** The actor leaves the organization (`member:leave`). Records `membership.removed {role}` about themselves, before the delete. */
@@ -102,9 +105,15 @@ export function membershipsRepository(tx: Tx, context: VerifiedContext): Members
       });
     },
 
-    changeRole(userId, role, audit) {
+    changeRole(userId, input, audit) {
       return dataGuarded("memberships.changeRole", async () => {
-        const newRole = roleSchema.safeParse(role);
+        const given = input as unknown;
+        const exact =
+          typeof given === "object" &&
+          given !== null &&
+          !Array.isArray(given) &&
+          Object.keys(given).join() === "role";
+        const newRole = roleSchema.safeParse(exact ? (given as { role: unknown }).role : undefined);
         if (!isUuid(userId) || !newRole.success)
           throw new DataError("memberships.changeRole", "INVALID_INPUT");
         const actorRole = await lockAndReadActor();

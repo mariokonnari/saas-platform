@@ -137,3 +137,4 @@ export {
   type SessionSettings,
   type SettingProblem,
 } from "./auth-policy.js";
+export * from "./organizations-api.js";

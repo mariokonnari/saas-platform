@@ -37,9 +37,11 @@ import { seedProject } from "./support/audit-targets.js";
 //   1. no session: the 401, before any membership statement;
 //   2. a member of B on A's path: the one 404, the same body and headers as an unknown route, one membership statement and
 //      nothing else; a member of A on B's path: the same; a malformed id: the same 404 and no statement at all;
-//   3. A's members, every role, on A's path: whatever the answer is, it holds none of B's identifiers (B's organization id, its
-//      members' ids, addresses and names, its event ids). CONTROL: on B's path, B's owner's answers do hold B's identifiers,
-//      so the detector can see B's data where it belongs.
+//   3. A's members, every role, on A's path: whatever the answer is, it holds none of B's identifiers (B's organization id and
+//      name, its members' ids, addresses and names, its event ids, and since orgs-and-invites stop 5 its invitation's id and address).
+//      CONTROL: on B's path, B's owner's answers do hold B's identifiers, so the detector can see B's data where it belongs.
+//      Some routes WRITE (stop 5: a member leaving, a rename with a valid body would; the empty body of these calls refuses the rest),
+//      so A's memberships are restored before each call: every role attacks every route, and none is skipped because it left.
 
 const SLOW = { timeout: 180_000 };
 const template = inject("saasTemplate");
@@ -55,6 +57,8 @@ let orgA: string;
 let orgB: string;
 let inA: Record<Role, Person>;
 let inB: Record<"owner" | "admin", Person>;
+let invitationB: { id: string; email: string };
+let nameB: string;
 const ROLES: readonly Role[] = ["owner", "admin", "member", "viewer"];
 const PREFIX = "/organizations/:organizationId";
 
@@ -87,7 +91,9 @@ beforeAll(async () => {
   counter = await startStatementCounter(clone.url.runtime);
   api = await startApiServer(clones, clone, { runtimeUrl: counter.url });
   orgA = (await newOrganization(owner)).id;
-  orgB = (await newOrganization(owner)).id;
+  const b = await newOrganization(owner);
+  orgB = b.id;
+  nameB = b.name;
   inA = {
     owner: await newPerson(owner, database, orgA, "owner"),
     admin: await newPerson(owner, database, orgA, "admin"),
@@ -117,6 +123,13 @@ beforeAll(async () => {
       AUDIT,
     ),
   );
+  // An invitation of B (stop 5): its id and its address are identifiers of B that no answer to A may hold.
+  const emailB = `invitee-b-${randomUUID()}@example.test`;
+  const createdB = await withOrganization(database, await contextOf(inB.owner, orgB), (scope) =>
+    scope.invitations.create({ email: emailB, role: "member" }, AUDIT),
+  );
+  if (!createdB.ok) throw new Error("the seed invitation of B was refused");
+  invitationB = { id: createdB.invitation.id, email: emailB };
   registry = JSON.parse((await call(null, "GET", "/test/routes")).body) as Entry[];
   underPrefix = registry.filter((entry) => isUnderPrefix(entry.url));
 }, SLOW.timeout);
@@ -169,7 +182,22 @@ describe("which routes are attacked: every route under the organization prefix, 
       expect(keys).toContain(`GET ${PREFIX}/audit-events`);
       expect(keys).toContain(`HEAD ${PREFIX}/audit-events`);
       expect(keys).toContain(`POST ${PREFIX}/test/echo`);
-      expect(underPrefix.length).toBeGreaterThanOrEqual(12);
+      // Stop 5's routes, each attacked like every other.
+      for (const route of [
+        `GET ${PREFIX}/membership`,
+        `GET ${PREFIX}/members`,
+        `PATCH ${PREFIX}/members/:userId`,
+        `DELETE ${PREFIX}/members/:userId`,
+        `DELETE ${PREFIX}/membership`,
+        `GET ${PREFIX}/invitations`,
+        `POST ${PREFIX}/invitations`,
+        `DELETE ${PREFIX}/invitations/:invitationId`,
+        `GET ${PREFIX}/settings`,
+        `PATCH ${PREFIX}/settings`,
+      ]) {
+        expect(keys).toContain(route);
+      }
+      expect(underPrefix.length).toBeGreaterThanOrEqual(28);
     },
   );
 });
@@ -250,11 +278,20 @@ describe("the attacks, generated for every route under the prefix", () => {
       expect(bEvents.length).toBeGreaterThan(0);
       const identifiersOfB = [
         orgB,
+        nameB,
         ...Object.values(inB).flatMap((person) => [person.userId, person.email, person.name]),
         ...bEvents,
+        invitationB.id,
+        invitationB.email,
       ];
       for (const entry of underPrefix) {
         for (const role of ROLES) {
+          // Restore the membership a previous call may have removed (DELETE …/membership), with its role.
+          await owner.query(
+            `INSERT INTO memberships (organization_id, user_id, role) VALUES ($1, $2, $3)
+             ON CONFLICT (organization_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
+            [orgA, inA[role].userId, role],
+          );
           const response = await call(
             inA[role],
             entry.method,
@@ -277,6 +314,12 @@ describe("the attacks, generated for every route under the prefix", () => {
         expect(audit.body).toContain(identifier);
       }
       expect((await call(inB.owner, "GET", at(orgB, "/test/members"))).body).toContain(orgB);
+      // Stop 5's routes on B's own path show B's invitation, its members and its name.
+      const invitations = await call(inB.owner, "GET", at(orgB, "/invitations"));
+      expect(invitations.body).toContain(invitationB.id);
+      expect(invitations.body).toContain(invitationB.email);
+      expect((await call(inB.owner, "GET", at(orgB, "/members"))).body).toContain(inB.admin.email);
+      expect((await call(inB.owner, "GET", at(orgB, "/settings"))).body).toContain(nameB);
     },
   );
 });

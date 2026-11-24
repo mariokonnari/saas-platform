@@ -654,3 +654,36 @@ sequenceDiagram
 - **Περίληψη:** χτίστηκαν η αποδοχή και η εγγραφή μέσω πρόσκλησης, με υιοθεσία ανεπιβεβαίωτου λογαριασμού και μία άρνηση για κάθε κακό token. Η σειρά κλειδωμάτων είναι πρώτα ο χρήστης, μετά ο οργανισμός, και καμία διαδρομή δεν την αντιστρέφει. Χτίστηκε και η διαγραφή των snapshots ενός προσκεκλημένου, με τη διεύθυνση από το standard input. Όπως είχε αποφασιστεί, νικά το κλείδωμα του οργανισμού, όχι ένα DELETE ... RETURNING. Τα routes έρχονται στο stop 5.
 
 **The original text and diagrams above are unchanged.**
+
+### 2026-11-24: stop 5 as built: the routes, the one mapping, the rate limits
+
+- **What was built** (brief notes N364 to N370): every route of "Flows, routes and what a stranger learns", on the registry (organization routes under the prefix, each with its one permission) or on ADR 0011 rule 7's explicit list (its amendment of today), through the child-API tests with real sessions.
+- **The route table, as built** (`…` is `/organizations/:organizationId`):
+
+| Route | Policy and permission | Rate limit | Answers |
+|---|---|---|---|
+| `GET /organizations` | session | | `200 {organizations: [{id, name, role, joinedAt}]}`: the caller's own |
+| `POST /organizations {name}` | session | 10 a day per user | `201 {id, name, createdAt, updatedAt}`; the creator is the only owner |
+| `POST /invitations/preview {token}` | public | 30 per 15 min per address (shared) | `200 {organizationName, role}`; the one `400 invalid_or_expired_invitation` |
+| `POST /invitations/accept {token}` | session | the same bucket | `200 {organizationId}`; `403 invitation_for_another_account`; `409 already_member` (the invitation stays); the one `400` |
+| `POST /invitations/register {token, name, password}` | public | the same bucket | `201 {status: "registered"}`, no cookie; `409 log_in_to_accept`; the one `400`; the password codes of ADR 0013; `503` from a full gate |
+| `GET …/membership` | `organization:read` | | `200 {organizationId, role, permissions}` |
+| `GET …/members` | `member:read`; `email` with `member:read_email` | | `200 {members: [{userId, name, role, joinedAt, email?}]}` |
+| `PATCH …/members/:userId {role}` | `member:update_role` | | `204`; `403`; `404`; `409 last_owner` |
+| `DELETE …/members/:userId` | `member:remove` | | `204`; `403` (also removing oneself); `404`; `409 last_owner` |
+| `DELETE …/membership` | `member:leave` | | `204`; `409 last_owner` |
+| `GET …/invitations` | `invitation:read` | | `200 {invitations: [...]}`, `sent` and `expired`, never a hash |
+| `POST …/invitations {email, role}` | `invitation:create` | 50 a day per organization, 20 an hour per actor | `201` (the same with or without an account); `403`; `409 already_member`; `409 invitation_pending`; `400` (owner role) |
+| `DELETE …/invitations/:invitationId` | `invitation:revoke` | | `204`; `403`; `404` |
+| `GET …/settings` | `settings:read` | | `200 {name}` |
+| `PATCH …/settings {name}` | `settings:update` | | `204`; `403`; `400` |
+
+- **The one mapping** (`apps/api/src/organizations/answers.ts`): every refusal of the data layer becomes a status and a fixed body, in one table. A 404 or 403 uses the generic body; a 409 or a 400 uses a code that names the rule, never a value. **`self`**, removing oneself through `member:remove`, is the generic `403`: my choice, because leaving is the other route.
+- **Preview is register row 12's third named function** (`previewInvitation`): it reads an invitation and its organization's name by the token's hash, with no context. The route is in this ADR; the register row is widened to it and the scan holds it.
+- **Register applies verify's password rule that needs the address.** The rule is "the password is not the address or its local part". It runs inside the data layer's transaction once the invitation is found, before any write, through a check the route passes in. The address never leaves the data layer.
+- **Rate limits:** the four buckets of the ADR. Invitation create is counted per organization under a new key kind, `organization`: the organization the membership hook proved, never the raw path, so a stranger's 404 is not counted against it. Preview, accept and register share one bucket per client address. The longest window is now a day, so the counters are kept a day (`RATE_LIMIT_RETENTION_SECONDS`).
+- **`Cache-Control: no-store`** on every route: `/invitations/*` joined `/auth` and `/organizations`, and `/health` sets its own.
+- **Caused by:** the instruction for stop 5 (brief note N364).
+- **Περίληψη:** όλες οι διαδρομές του βήματος χτίστηκαν, με μία αντιστοίχιση των αρνήσεων σε HTTP και τα όρια του ADR. Η προεπισκόπηση είναι η τρίτη ονομασμένη συνάρτηση της γραμμής 12. Η εγγραφή ελέγχει ότι ο κωδικός δεν είναι η διεύθυνση, χωρίς να βγάζει τη διεύθυνση από το επίπεδο δεδομένων.
+
+**The original text and diagrams above are unchanged.**

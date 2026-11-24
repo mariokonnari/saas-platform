@@ -18,7 +18,7 @@ import type { Tx } from "../handle.js";
 import type { JobContext } from "../jobs/job-context.js";
 import type { OrganizationJobs } from "../jobs/layer.js";
 import type { Invitation } from "../models.js";
-import { authTokens, invitations, memberships, users } from "../schema/tables.js";
+import { authTokens, invitations, memberships, organizations, users } from "../schema/tables.js";
 import { recordEvent, recordForNewMembership, type AuditRequest } from "./audit.js";
 import { credentialsRepository, isArgon2idHash } from "./credentials.js";
 import { freshRole, lockOrganization } from "./organization-lock.js";
@@ -365,7 +365,12 @@ export type InvitationAccept =
 
 /** Register's answer: the same `ok` for a new person and an adopted unverified account (D2). A refusal changes nothing. */
 export type InvitationRegister =
-  { ok: true } | { ok: false; reason: "invalid_invitation" | "log_in_to_accept" };
+  | { ok: true }
+  | {
+      ok: false;
+      /** `password_rejected`: the caller's address check refused the password (verify's rule; orgs-and-invites stop 5). */
+      reason: "invalid_invitation" | "log_in_to_accept" | "password_rejected";
+    };
 
 export interface InvitationAcceptScope {
   /** Accepts an invitation for the signed-in person (the user `withUser` was bound to): the membership, invite.accepted, the row gone. */
@@ -379,6 +384,12 @@ export interface InvitationRegisterInput {
   name: string;
   /** The argon2id hash of the invitee's password, computed by the caller OUTSIDE the transaction (no hash runs inside one). */
   passwordHash: string;
+  /**
+   * The rule of the password policy that needs the address (the password must not be the address or its local part), as verify applies it
+   * after its consume (ADR 0013, N221): called with the invited address once the invitation is found, before any write. False refuses with
+   * `password_rejected` and nothing is written. The address never leaves this function in a result.
+   */
+  passwordAllowedFor?: (email: string) => boolean;
 }
 
 interface Pending {
@@ -524,6 +535,8 @@ async function registerSteps(
   // 1. The invitation with no lock: an unknown token stops before any lock.
   const seen = await peekByToken(tx, hash);
   if (seen === null) throw new RegistrationRefusal(INVALID);
+  if (given.passwordAllowedFor !== undefined && !given.passwordAllowedFor(seen.email))
+    throw new RegistrationRefusal({ ok: false, reason: "password_rejected" });
   // 2. The users row of the invited address, found or inserted, and locked: the users row first (ADR 0013's order).
   const user = await lockOrInsertByEmail(tx, { email: seen.email, name });
   // A second register of the same token, or a revoke, may have committed while this waited for the row: read again (no lock).
@@ -553,4 +566,33 @@ async function registerSteps(
     throw new DataError(operation, "UNKNOWN");
   await join(tx, claimed, user.id, audit, operation);
   return { ok: true };
+}
+
+/** What preview shows (ADR 0014): the organization's name and the role. Nothing about the invitee, the inviter or the expiry. */
+export interface InvitationPreview {
+  organizationName: string;
+  role: InvitationRole;
+}
+
+/**
+ * The third named function of register row 12 (orgs-and-invites stop 5): the public preview of a link. One read, no lock, nothing written:
+ * the LIVE invitation with this token hash joined to its organization's name. Every bad token (unknown, expired, revoked, used, never sent,
+ * malformed) is null, the one 400 of the route; the invited address is never read out.
+ */
+export async function previewInvitationIn(
+  tx: Tx,
+  tokenHash: Uint8Array,
+): Promise<InvitationPreview | null> {
+  const hash = asDigest(tokenHash);
+  if (hash === null) return null;
+  return dataGuarded("invitations.preview", async () => {
+    const [row] = await tx
+      .select({ organizationName: organizations.name, role: invitations.role })
+      .from(invitations)
+      .innerJoin(organizations, eq(organizations.id, invitations.organizationId))
+      .where(liveWithHash(hash));
+    return row === undefined
+      ? null
+      : { organizationName: row.organizationName, role: asInvitationRole(row.role) };
+  });
 }

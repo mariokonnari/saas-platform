@@ -6,6 +6,7 @@
 // tools/src/db-surface/allowed-exports.json is exact.
 export {
   createDatabase,
+  previewInvitation,
   registerByInvitation,
   withOrganization,
   withUnscoped,
@@ -29,6 +30,7 @@ export type {
   InvitationAcceptScope,
   InvitationCreate,
   InvitationJobScope,
+  InvitationPreview,
   InvitationRegister,
   InvitationRegisterInput,
   InvitationRefusal,
