@@ -145,6 +145,18 @@ export function AppShell({
                   Overview
                 </NavLink>
               </li>
+              {can(membership, "member:read") ? (
+                <li>
+                  <NavLink to={organizationPage(organizationId, "members")}>Members</NavLink>
+                </li>
+              ) : null}
+              {can(membership, "invitation:read") ? (
+                <li>
+                  <NavLink to={organizationPage(organizationId, "invitations")}>
+                    Invitations
+                  </NavLink>
+                </li>
+              ) : null}
               {can(membership, "settings:read") ? (
                 <li>
                   <NavLink to={organizationPage(organizationId, "settings")}>Settings</NavLink>

@@ -58,7 +58,7 @@ describe("the sidebar", () => {
       within(navigation)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Overview", "Settings"]);
+    ).toEqual(["Overview", "Members", "Invitations", "Settings"]);
     expect(
       within(navigation).getByRole("link", { name: "Settings" }).getAttribute("aria-current"),
     ).toBe("page");
@@ -105,6 +105,7 @@ describe("the sidebar", () => {
           organizationId: a.id,
           role: "owner",
           permissions: ["organization:read", "settings:read"],
+          invitableRoles: [],
         }),
       ),
     );
@@ -182,6 +183,7 @@ describe("signing out clears what belonged to the session", () => {
             organizationId: a.id,
             role: "owner",
             permissions: ["organization:read", "settings:read", "settings:update"],
+            invitableRoles: [],
           }),
         ),
       );

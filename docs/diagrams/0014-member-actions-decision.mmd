@@ -1,0 +1,37 @@
+%% ADR 0014 amendment of 2026-11-26 (orgs-and-invites stop 6b; the owner's decision N380, option A): the display data and the actions the
+%% server sends, computed in the shared view builders by the shared rules and nowhere else. Source of the diagram embedded in the ADR.
+flowchart TD
+    V["The caller (Actor: userId and the role read under the request's membership check)"]
+    L["GET …/members: memberListView(rows, caller)"]
+    I["GET …/invitations and POST's 201: invitationView(row, caller)"]
+    M["GET …/membership: membershipView(context)"]
+    P["POST /invitations/preview: invitationPreviewView(row)"]
+
+    V --> L
+    V --> I
+    V --> M
+
+    L --> R1["each row: roleLabel = ROLE_LABELS[role]; selectedRoleId = role"]
+    L --> R2["assignableRoles = ROLES where mayChangeRole(caller, target, r), as {id, label}"]
+    L --> R3["canRemove = not the caller's own row AND mayRemoveMember(caller, target)"]
+    L --> R4{"the caller's own row?"}
+    R4 -->|yes| R5{"removesLastOwner(own role, null, countOwners(list))"}
+    R5 -->|true| R6["leave: last_owner"]
+    R5 -->|false| R7["leave: allowed"]
+    R4 -->|no| R8["no leave key"]
+    I --> R9["roleLabel; canRevoke = mayRevokeInvitation(caller, invitation's role)"]
+    M --> R10["invitableRoles = INVITATION_ROLES where mayInvite(caller, r): never owner"]
+    P --> R11["organizationName, role, roleLabel: nothing about the invitee"]
+
+    W["The web: shows the labels, offers exactly these ids, hides what is false or empty,<br/>disables Leave with its reason for last_owner; never reads, compares or branches on a role"]
+    R1 --> W
+    R2 --> W
+    R3 --> W
+    R6 --> W
+    R7 --> W
+    R9 --> W
+    R10 --> W
+    R11 --> W
+
+    A["The authority stays the data layer: under the organization lock it decides again<br/>(403 for a refused role rule, 409 last_owner), whatever the list showed"]
+    W -->|"PATCH, DELETE, POST"| A

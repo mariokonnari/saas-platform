@@ -7,14 +7,8 @@ import { appRoutes, PATHS } from "../src/routes.js";
 // apps/worker/src/handlers.ts. Stop 7a served /verify and /login and held /forgot-password and /reset on a list that could only shrink;
 // stop 7b serves both, so the list is empty and deleted: every link path must be served now.
 //
-// THE LIST IS BACK FOR ONE PATH (orgs-and-invites stop 4a, note N353 (6)), with the precedent's rules: the invitation email (the first tenant
-// job) links to /invitations/accept, whose page is the web stop of the step (stop 6; its API is stops 4b and 5). No running app can create an
-// invitation before stop 5's route, so no real email carries the link before then. The list is frozen at birth: an entry not born on it is
-// growth and fails, a listed path that is served fails until it is removed, and it must be empty by stop 6. The owner split stop 6 into 6a
-// (the shell and the organization screens) and 6b (members, invitations and the accept pages), so the path is served, and the list
-// emptied, in stop 6b (note N373).
-const NOT_YET_SERVED: readonly string[] = ["/invitations/accept"];
-const NOT_YET_SERVED_AT_BIRTH: readonly string[] = Object.freeze(["/invitations/accept"]);
+// The list came back for one path in orgs-and-invites stop 4a (note N353 (6)): /invitations/accept, the invitation email's link. Stop 6b
+// serves its page, so the list is empty and deleted again (note N380): every link path must be served now.
 
 const handlers = readFileSync(new URL("../../worker/src/handlers.ts", import.meta.url), "utf8");
 
@@ -39,25 +33,15 @@ describe("the router serves the paths of the email links", () => {
     ]);
   });
 
-  it("every link path is served, but the frozen list's (which must be empty by orgs-and-invites stop 6)", () => {
+  it("every link path of the worker is served, /invitations/accept included (orgs-and-invites stop 6b)", () => {
     const missing = linkPaths(handlers).filter((path) => !served.includes(path));
-    expect(missing).toEqual([...NOT_YET_SERVED]);
-  });
-
-  it("the not-yet-served list may only shrink: nothing joins it, and a served path leaves it", () => {
-    expect(NOT_YET_SERVED.filter((path) => !NOT_YET_SERVED_AT_BIRTH.includes(path))).toEqual([]);
-    expect(Object.isFrozen(NOT_YET_SERVED_AT_BIRTH)).toBe(true);
-    expect(NOT_YET_SERVED.filter((path) => served.includes(path))).toEqual([]);
-    // Control: a path added to the list is growth.
-    const grown = [...NOT_YET_SERVED, "/invite"];
-    expect(grown.filter((path) => !NOT_YET_SERVED_AT_BIRTH.includes(path))).toEqual(["/invite"]);
+    expect(missing).toEqual([]);
+    expect(served).toContain("/invitations/accept");
   });
 
   it("control: a new link path in the worker that nobody serves is reported", () => {
     const withNew = `${handlers}\nlink("/invite", { token });`;
-    const missing = linkPaths(withNew).filter(
-      (path) => !served.includes(path) && !NOT_YET_SERVED.includes(path),
-    );
+    const missing = linkPaths(withNew).filter((path) => !served.includes(path));
     expect(missing).toEqual(["/invite"]);
   });
 

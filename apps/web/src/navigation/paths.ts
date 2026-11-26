@@ -12,10 +12,15 @@ export const PATHS = {
   account: "/account",
   organizations: "/organizations",
   createOrganization: "/organizations/new",
+  /** The invitation email's link, `/invitations/accept#token=...` (stop 6b; the worker writes it, ADR 0014). */
+  acceptInvitation: "/invitations/accept",
 } as const;
 
-/** The path of a page of one organization: the overview, or a page below it ("settings"). */
-export const organizationPage = (organizationId: string, page?: "settings"): string =>
+/** The pages of one organization below its overview. */
+export type OrganizationSubpage = "settings" | "members" | "invitations";
+
+/** The path of a page of one organization: the overview, or a page below it. */
+export const organizationPage = (organizationId: string, page?: OrganizationSubpage): string =>
   `${PATHS.organizations}/${encodeURIComponent(organizationId)}${page === undefined ? "" : `/${page}`}`;
 
 /** The router state the chooser reads when the query layer found a membership gone (src/start.tsx). */

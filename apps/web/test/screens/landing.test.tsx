@@ -137,7 +137,12 @@ describe("the remembered organization is never authority (ADR 0011 rule 8)", () 
     expect(localStorage.getItem(LAST_ORGANIZATION_KEY)).toBeNull();
     await act(async () =>
       answer.release(() =>
-        json(200, { organizationId: mine.id, role: "owner", permissions: ["organization:read"] }),
+        json(200, {
+          organizationId: mine.id,
+          role: "owner",
+          permissions: ["organization:read"],
+          invitableRoles: [],
+        }),
       ),
     );
     await findPage("Alpha Works");

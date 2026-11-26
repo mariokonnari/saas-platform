@@ -15,8 +15,11 @@ import { AuthPage } from "./page.js";
 // same-site path (navigation/return-to.ts), otherwise to the landing of ADR 0011 ("/", stop 6a).
 
 /** Set by the verify and reset pages in the router's state. "Logged out" comes from the session instead (session.tsx says why). */
-export type LoginNotice = "verified" | "password_reset";
+export type LoginNotice = "verified" | "password_reset" | "invitation_registered";
 const NOTICES: Readonly<Record<LoginNotice, string>> = {
+  // Stop 6b: after registering from an invitation link, the account and the membership exist; no session was created.
+  invitation_registered:
+    "Your account is ready and you have joined the organization. Log in to open it.",
   verified: "Your email address is confirmed. Log in with your new password.",
   password_reset:
     "Your password is changed, and every device that was logged in to your account is logged out. Log in with your new password.",

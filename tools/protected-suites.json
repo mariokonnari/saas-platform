@@ -317,6 +317,24 @@
       "minTests": 9
     },
     {
+      "name": "the members screen: only the actions the server computed, hidden where none, Leave disabled with its reason for the only owner, each change invalidating exactly its queries (orgs-and-invites stop 6b, N380 to N382; protected at the owner's approval, N386)",
+      "workspace": "apps/web",
+      "files": ["test/screens/members.test.tsx"],
+      "minTests": 10
+    },
+    {
+      "name": "the invitations screen: hidden without invitation:read, revoke only where allowed, the invite dialog offering only the invitable roles and never owner, the 409s in words (orgs-and-invites stop 6b, N380 to N382; protected at the owner's approval, N386)",
+      "workspace": "apps/web",
+      "files": ["test/screens/invitations.test.tsx"],
+      "minTests": 11
+    },
+    {
+      "name": "the invitation link's page: the token out of the address bar before anything renders, the preview only, accept, register, another account never shown the invited address, every bad link one message (orgs-and-invites stop 6b, N382; protected at the owner's approval, N386)",
+      "workspace": "apps/web",
+      "files": ["test/screens/accept-invitation.test.tsx"],
+      "minTests": 8
+    },
+    {
       "name": "the invitations table: every constraint and grant refused as the runtime and erasure roles, each with its SQLSTATE and no row changed, with the owner as the control; the memberships (user_id) index (ADR 0014; orgs-and-invites stop 2, the owner's decision at its approval)",
       "workspace": "packages/db",
       "files": ["test/invitations-schema.test.ts"],

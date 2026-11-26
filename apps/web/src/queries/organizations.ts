@@ -46,3 +46,87 @@ export function useRenameOrganization(client: ApiClient, userId: string, organiz
       ]),
   });
 }
+
+// ---- Stop 6b: members and invitations. Each change invalidates EXACTLY the queries it affects, by keys that hold the organization id:
+//   a role change      the member list; and, when it is the caller's own role, the caller's membership (its permissions changed)
+//   a removal          the member list
+//   leaving            the caller's list of organizations, and everything of that organization is REMOVED from the cache (not refetched:
+//                      the membership is gone, so a refetch would only be the 404)
+//   an invitation      the invitation list (create and revoke)
+//   accepting          the caller's list of organizations
+// A 404 from any of them follows the rule of query-client.ts (stop 6a), through `meta.organizationId`.
+
+export const membersQuery = (client: ApiClient, userId: string, organizationId: string) =>
+  queryOptions({
+    queryKey: queryKeys.members(userId, organizationId),
+    queryFn: () => client.members(organizationId),
+  });
+
+export const invitationsQuery = (client: ApiClient, userId: string, organizationId: string) =>
+  queryOptions({
+    queryKey: queryKeys.invitations(userId, organizationId),
+    queryFn: () => client.invitations(organizationId),
+  });
+
+export function useChangeRole(client: ApiClient, userId: string, organizationId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    meta: { organizationId },
+    mutationFn: (input: { memberId: string; body: { role: string } }) =>
+      client.changeRole(organizationId, input.memberId, input.body),
+    onSuccess: (_answer, input) =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.members(userId, organizationId) }),
+        ...(input.memberId === userId
+          ? [
+              queryClient.invalidateQueries({
+                queryKey: queryKeys.membership(userId, organizationId),
+              }),
+            ]
+          : []),
+      ]),
+  });
+}
+
+export function useRemoveMember(client: ApiClient, userId: string, organizationId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    meta: { organizationId },
+    mutationFn: (memberId: string) => client.removeMember(organizationId, memberId),
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: queryKeys.members(userId, organizationId) }),
+  });
+}
+
+export function useLeave(client: ApiClient, userId: string, organizationId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    meta: { organizationId },
+    mutationFn: () => client.leave(organizationId),
+    onSuccess: async () => {
+      queryClient.removeQueries({ queryKey: queryKeys.organization(userId, organizationId) });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.myOrganizations(userId) });
+    },
+  });
+}
+
+export function useCreateInvitation(client: ApiClient, userId: string, organizationId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    meta: { organizationId },
+    mutationFn: (body: { email: string; role: string }) =>
+      client.createInvitation(organizationId, body),
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: queryKeys.invitations(userId, organizationId) }),
+  });
+}
+
+export function useRevokeInvitation(client: ApiClient, userId: string, organizationId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    meta: { organizationId },
+    mutationFn: (invitationId: string) => client.revokeInvitation(organizationId, invitationId),
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: queryKeys.invitations(userId, organizationId) }),
+  });
+}

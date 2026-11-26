@@ -9,7 +9,10 @@ import { LandingPage } from "./screens/landing.js";
 import { LoginPage } from "./screens/login.js";
 import { NotFoundPage } from "./screens/not-found.js";
 import { OrganizationOverviewPage } from "./screens/organization-overview.js";
+import { OrganizationInvitationsPage } from "./screens/organization-invitations.js";
+import { OrganizationMembersPage } from "./screens/organization-members.js";
 import { OrganizationSettingsPage } from "./screens/organization-settings.js";
+import { AcceptInvitationPage } from "./screens/accept-invitation.js";
 import { ResetPage } from "./screens/reset.js";
 import { SignUpPage } from "./screens/sign-up.js";
 import { VerifyPage } from "./screens/verify.js";
@@ -56,6 +59,9 @@ export function appRoutes(): RouteObject[] {
     // Not gated, as /verify: an emailed link is followed whoever is signed in on this browser, and the POST decides.
     { path: PATHS.reset, element: <ResetPage /> },
     { path: PATHS.account, element: session(<AccountPage />) },
+    // Not gated, as /verify (stop 6b): the invitation link is followed whoever is signed in on this browser, and the page shows what fits
+    // the session it finds (accept, register, or the one message for another account); the POST decides.
+    { path: PATHS.acceptInvitation, element: <AcceptInvitationPage /> },
     { path: PATHS.organizations, element: session(<ChooserPage />) },
     // Before the :organizationId route, so "new" is never read as an organization id.
     { path: PATHS.createOrganization, element: session(<CreateOrganizationPage />) },
@@ -65,6 +71,8 @@ export function appRoutes(): RouteObject[] {
       children: [
         { index: true, element: <OrganizationOverviewPage /> },
         { path: "settings", element: <OrganizationSettingsPage /> },
+        { path: "members", element: <OrganizationMembersPage /> },
+        { path: "invitations", element: <OrganizationInvitationsPage /> },
         { path: "*", element: <NotFoundPage /> },
       ],
     },

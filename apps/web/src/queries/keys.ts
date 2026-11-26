@@ -20,6 +20,15 @@ export const queryKeys = {
   /** The caller's membership and permissions in one organization (`GET …/membership`). */
   membership: (userId: string, organizationId: string) =>
     ["user", userId, "organization", organizationId, "membership"] as const,
+  /** The organization's members, with the caller's actions on each (`GET …/members`, stop 6b). */
+  members: (userId: string, organizationId: string) =>
+    ["user", userId, "organization", organizationId, "members"] as const,
+  /** The organization's pending invitations (`GET …/invitations`, stop 6b). */
+  invitations: (userId: string, organizationId: string) =>
+    ["user", userId, "organization", organizationId, "invitations"] as const,
+  /** Everything of one organization: what a lost membership or a leave removes (a prefix, stop 6b). */
+  organization: (userId: string, organizationId: string) =>
+    ["user", userId, "organization", organizationId] as const,
   /** The organization's settings (`GET …/settings`). */
   settings: (userId: string, organizationId: string) =>
     ["user", userId, "organization", organizationId, "settings"] as const,

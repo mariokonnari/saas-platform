@@ -128,6 +128,7 @@ describe("the settings screen", () => {
         organizationId: a.id,
         role: "owner",
         permissions: ["organization:read", "settings:read"],
+        invitableRoles: [],
       }),
     );
     renderApp(organizationPage(a.id, "settings"), api);
@@ -141,7 +142,12 @@ describe("the settings screen", () => {
     const api = signedInApi();
     const a = api.addOrganization("Alpha Works", "owner");
     api.override(`GET /organizations/${a.id}/membership`, () =>
-      json(200, { organizationId: a.id, role: "owner", permissions: ["organization:read"] }),
+      json(200, {
+        organizationId: a.id,
+        role: "owner",
+        permissions: ["organization:read"],
+        invitableRoles: [],
+      }),
     );
     renderApp(organizationPage(a.id), api);
     await findPage("Alpha Works");

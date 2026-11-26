@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { FormEvent, ReactNode, Ref } from "react";
 import {
   Button,
   Dialog as AriaDialog,
@@ -70,6 +70,72 @@ export function AppDialog({
                     </ActionButton>
                   )}
                 </div>
+              </>
+            )}
+          </AriaDialog>
+        </Modal>
+      </ModalOverlay>
+    </DialogTrigger>
+  );
+}
+
+export interface FormDialogProps {
+  /** The text of the button that opens the dialog. */
+  triggerLabel: string;
+  /** The dialog's accessible name, shown as its heading. */
+  title: string;
+  /** The form's fields and its alerts. */
+  children: ReactNode;
+  /** The label of the submit Button, which says the action ("Send invitation"). */
+  submitLabel: string;
+  /** While the request runs: the submit Button is loading (R20) and the dialog stays open. */
+  pending: boolean;
+  /** Open state, controlled by the screen: it closes the dialog only after a submit that succeeded. */
+  isOpen: boolean;
+  onOpenChange: (open: boolean) => void;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  /** The form, for the submission hook (focus on the first invalid field after a failed submit). */
+  formRef?: Ref<HTMLFormElement>;
+}
+
+/**
+ * A modal dialog that holds a form (orgs-and-invites stop 6b: the invite dialog). Unlike AppDialog it does not close when its button is
+ * pressed: the submit runs, and the screen closes it (`onOpenChange(false)`) only when the request succeeded, so a refusal (a 409 in
+ * words) is shown inside it, next to what the person typed. Focus moves into the dialog and returns to the trigger, as AppDialog's does.
+ */
+export function FormDialog({
+  triggerLabel,
+  title,
+  children,
+  submitLabel,
+  pending,
+  isOpen,
+  onOpenChange,
+  onSubmit,
+  formRef,
+}: FormDialogProps) {
+  return (
+    <DialogTrigger isOpen={isOpen} onOpenChange={onOpenChange}>
+      <Button className={triggerClass}>{triggerLabel}</Button>
+      <ModalOverlay isDismissable className={overlayClass}>
+        <Modal className={modalClass}>
+          <AriaDialog className="flex flex-col gap-4">
+            {({ close }) => (
+              <>
+                <Heading slot="title" className="text-heading-sm">
+                  {title}
+                </Heading>
+                <form ref={formRef} noValidate onSubmit={onSubmit} className="flex flex-col gap-4">
+                  {children}
+                  <div className="flex flex-wrap justify-end gap-2">
+                    <Button className={triggerClass} onPress={close}>
+                      Cancel
+                    </Button>
+                    <ActionButton type="submit" variant="primary" loading={pending}>
+                      {submitLabel}
+                    </ActionButton>
+                  </div>
+                </form>
               </>
             )}
           </AriaDialog>

@@ -1,4 +1,10 @@
 import {
+  ALREADY_MEMBER_CODE,
+  INVALID_INVITATION_CODE,
+  INVITATION_FOR_ANOTHER_ACCOUNT_CODE,
+  INVITATION_PENDING_CODE,
+  LAST_OWNER_CODE,
+  LOG_IN_TO_ACCEPT_CODE,
   INVALID_CREDENTIALS_CODE,
   INVALID_CURRENT_PASSWORD_CODE,
   INVALID_TOKEN_CODE,
@@ -39,6 +45,19 @@ export type ApiErrorKind =
    * whether the membership is gone (src/queries/query-client.ts, the owner's decision N373).
    */
   | "not_found"
+  // Orgs-and-invites stop 6b: the fixed codes of the organization and invitation routes (packages/shared, organizations-api.ts).
+  /** 409 last_owner: the change would leave the organization with no owner (ADR 0002 rule 9). */
+  | "last_owner"
+  /** 409 already_member: the address is a member (invite), or the person already is one (accept). */
+  | "already_member"
+  /** 409 invitation_pending: a live invitation to this address exists. */
+  | "invitation_pending"
+  /** 409 log_in_to_accept: register from a link whose address has a verified account. */
+  | "log_in_to_accept"
+  /** 400 invalid_or_expired_invitation: every bad, expired, revoked, used or malformed invitation link, one answer. */
+  | "invalid_invitation"
+  /** 403 invitation_for_another_account: accept with a session whose address is not the invited one; it never names that address. */
+  | "invitation_for_another_account"
   /** 429 rate_limited, with Retry-After. */
   | "rate_limited"
   /** 503, with Retry-After: the limiter's database or a full password gate. */
@@ -107,14 +126,32 @@ export async function apiErrorFrom(response: Response): Promise<ApiError> {
       status,
     });
   }
+  if (status === 409) {
+    if (code === LAST_OWNER_CODE) return new ApiError({ kind: "last_owner", status });
+    if (code === ALREADY_MEMBER_CODE) return new ApiError({ kind: "already_member", status });
+    if (code === INVITATION_PENDING_CODE)
+      return new ApiError({ kind: "invitation_pending", status });
+    if (code === LOG_IN_TO_ACCEPT_CODE) return new ApiError({ kind: "log_in_to_accept", status });
+    return new ApiError({ kind: "unexpected", status });
+  }
   if (status === 400) {
+    if (code === INVALID_INVITATION_CODE)
+      return new ApiError({ kind: "invalid_invitation", status });
     if (code === INVALID_TOKEN_CODE) return new ApiError({ kind: "invalid_token", status });
     if (code === INVALID_CURRENT_PASSWORD_CODE)
       return new ApiError({ kind: "invalid_current_password", status });
     if (isPasswordCode(code)) return new ApiError({ kind: "password", status, passwordCode: code });
     return new ApiError({ kind: "bad_request", status });
   }
-  if (status === 403) return new ApiError({ kind: "forbidden", status });
+  if (status === 403) {
+    return new ApiError({
+      kind:
+        code === INVITATION_FOR_ANOTHER_ACCOUNT_CODE
+          ? "invitation_for_another_account"
+          : "forbidden",
+      status,
+    });
+  }
   if (status === 404) return new ApiError({ kind: "not_found", status });
   if (status === 429) return new ApiError({ kind: "rate_limited", status, ...withRetry });
   if (status === 503) return new ApiError({ kind: "unavailable", status, ...withRetry });
@@ -131,6 +168,9 @@ export const PASSWORD_MESSAGES: Readonly<Record<PasswordRejectedCode, string>> =
   password_rejected:
     "This password cannot be used for this account. Do not use your email address.",
 };
+
+/** Every bad, expired, revoked, used or malformed invitation link (ADR 0014: one 400 for all). Nothing else is said. */
+export const INVALID_INVITATION_MESSAGE = "This invitation link is not valid or has expired.";
 
 /** Every invalid, expired, reused or wrong-purpose link (ADR 0013: one 400 for all of them). A page adds where to get a new one. */
 export const INVALID_LINK_MESSAGE = "This link is not valid or has expired.";
@@ -164,6 +204,18 @@ export function messageFor(error: unknown): string {
       return "Check what you entered and try again.";
     case "forbidden":
       return "The request was refused. Reload the page and try again.";
+    case "last_owner":
+      return "The organization must keep at least one owner. Make another member an owner first.";
+    case "already_member":
+      return "This person is already a member of the organization.";
+    case "invitation_pending":
+      return "An invitation to this address is already waiting. Revoke it first to send a new one.";
+    case "log_in_to_accept":
+      return "An account already uses this address. Log in, then open the invitation link again.";
+    case "invalid_invitation":
+      return INVALID_INVITATION_MESSAGE;
+    case "invitation_for_another_account":
+      return "This invitation is for another account. Log out, then open the link again and log in with the invited account.";
     case "not_found":
       return "This is not available. It may have been removed, or you may no longer have access to it.";
     case "unauthorized":

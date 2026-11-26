@@ -23,3 +23,15 @@ export const INVITATION_ROLES = ["admin", "member", "viewer"] as const satisfies
 export type InvitationRole = (typeof INVITATION_ROLES)[number];
 
 export const roleSchema = z.enum(ROLES);
+
+/**
+ * The words a person reads for each role (orgs-and-invites stop 6b; the owner's decision N380, option A). THE ONE MAP: the view builders of
+ * organizations-api.ts put a label beside every role they send, so the web shows a role without reading one (the guard of
+ * tools/src/policy/authorization-reach.ts). A label is display only: nothing compares or branches on it.
+ */
+export const ROLE_LABELS: Readonly<Record<Role, string>> = Object.freeze({
+  owner: "Owner",
+  admin: "Admin",
+  member: "Member",
+  viewer: "Viewer",
+});

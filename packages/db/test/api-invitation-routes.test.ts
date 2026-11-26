@@ -144,13 +144,17 @@ describe("GET and POST /organizations (session, withUser): A sees and creates on
 
 describe("POST /invitations/preview (public): the organization's name and the role, or the one 400", () => {
   it(
-    "a live token: exactly { organizationName, role }; the address is not in the answer",
+    "a live token: exactly { organizationName, role, roleLabel } (the label since stop 6b, N380); the address is not in the answer",
     SLOW,
     async () => {
       const inv = await invited("viewer");
       const response = await call(null, "POST", "/invitations/preview", json({ token: inv.token }));
       expect(response.status).toBe(200);
-      expect(parsed(response)).toEqual({ organizationName: inv.organizationName, role: "viewer" });
+      expect(parsed(response)).toEqual({
+        organizationName: inv.organizationName,
+        role: "viewer",
+        roleLabel: "Viewer",
+      });
       expect(response.body).not.toContain(inv.email);
     },
   );

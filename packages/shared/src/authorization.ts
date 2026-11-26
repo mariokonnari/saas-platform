@@ -294,6 +294,14 @@ export function removesLastOwner(
   return targetRole === OWNER_ROLE && newRole !== OWNER_ROLE && ownerCount <= 1;
 }
 
+/**
+ * How many of these roles are the owner's (orgs-and-invites stop 6b): what the member list view gives `removesLastOwner`, so the
+ * comparison of a role name stays in this module (the role-name lint ban).
+ */
+export function countOwners(roles: readonly Role[]): number {
+  return roles.filter((role) => role === OWNER_ROLE).length;
+}
+
 function deepFreeze<T>(value: T): T {
   if (typeof value === "object" && value !== null && !Object.isFrozen(value)) {
     for (const inner of Object.values(value)) deepFreeze(inner);

@@ -88,6 +88,16 @@ describe("GET â€¦/membership (organization:read, every role: D10)", () => {
       expect((body["permissions"] as string[]).includes("member:read_email")).toBe(
         role === "owner" || role === "admin",
       );
+      // Stop 6b (N380): the roles this caller may invite, with their labels, by hand; never owner.
+      const invitable: Record<Role, string[]> = {
+        owner: ["admin", "member", "viewer"],
+        admin: ["member", "viewer"],
+        member: [],
+        viewer: [],
+      };
+      expect((body["invitableRoles"] as { id: string }[]).map((option) => option.id)).toEqual(
+        invitable[role],
+      );
     },
   );
 });
@@ -295,6 +305,7 @@ describe("invitations: GET (invitation:read), POST (invitation:create), DELETE â
       expect(created.status).toBe(201);
       const body = parsed(created);
       expect(Object.keys(body).sort()).toEqual([
+        "canRevoke",
         "createdAt",
         "email",
         "expired",
@@ -302,6 +313,7 @@ describe("invitations: GET (invitation:read), POST (invitation:create), DELETE â
         "id",
         "invitedByUserId",
         "role",
+        "roleLabel",
         "sent",
       ]);
       expect(body).toMatchObject({
@@ -448,6 +460,94 @@ describe("invitations: GET (invitation:read), POST (invitation:create), DELETE â
     expect(again.status).toBe(404);
     expect(again.comparable()).toEqual(NOT_FOUND);
   });
+});
+
+// Stop 6b (the owner's decision N380): the web HIDES what the list says the caller may not do. Hiding is display; each case the display
+// hides is refused by the server too, tested here beside the display tests of apps/web (test/screens/members.test.tsx and
+// test/screens/invitations.test.tsx), whatever the list showed.
+describe("the server refuses what the member and invitation lists hide (stop 6b)", () => {
+  const address = () => `invitee-${randomBytes(6).toString("hex")}@example.test`;
+
+  it(
+    "an admin acting on an admin: changing their role and removing them are each 403, nothing changed",
+    SLOW,
+    async () => {
+      const t = await team();
+      const other = await newPerson(owner, database, t.organizationId, "admin");
+      const change = await call(
+        t.people.admin,
+        "PATCH",
+        at(t.organizationId, `/members/${other.userId}`),
+        json({ role: "member" }),
+      );
+      expect(change.status).toBe(403);
+      const remove = await call(
+        t.people.admin,
+        "DELETE",
+        at(t.organizationId, `/members/${other.userId}`),
+      );
+      expect(remove.status).toBe(403);
+      expect(await roleOf(t.organizationId, other.userId)).toBe("admin");
+    },
+  );
+
+  it(
+    "an admin revoking an ADMIN invitation: 403, and it is still there; control: the owner may (204)",
+    SLOW,
+    async () => {
+      const t = await team();
+      const id = parsed(
+        await call(
+          t.people.owner,
+          "POST",
+          at(t.organizationId, "/invitations"),
+          json({ email: address(), role: "admin" }),
+        ),
+      )["id"] as string;
+      const listed = parsed(
+        await call(t.people.admin, "GET", at(t.organizationId, "/invitations")),
+      );
+      expect(
+        (listed["invitations"] as { id: string; canRevoke: boolean }[]).find((i) => i.id === id)
+          ?.canRevoke,
+      ).toBe(false);
+      expect(
+        (await call(t.people.admin, "DELETE", at(t.organizationId, `/invitations/${id}`))).status,
+      ).toBe(403);
+      expect(
+        (await call(t.people.owner, "DELETE", at(t.organizationId, `/invitations/${id}`))).status,
+      ).toBe(204);
+    },
+  );
+
+  it(
+    "the list's actions match the server for the admin: none on the owner, change and remove on a member",
+    SLOW,
+    async () => {
+      const t = await team();
+      const members = parsed(await call(t.people.admin, "GET", at(t.organizationId, "/members")))[
+        "members"
+      ] as {
+        userId: string;
+        assignableRoles: { id: string }[];
+        canRemove: boolean;
+        leave?: string;
+      }[];
+      const row = (userId: string) => members.find((m) => m.userId === userId)!;
+      expect(row(t.people.owner.userId)).toMatchObject({ assignableRoles: [], canRemove: false });
+      expect(row(t.people.member.userId).assignableRoles.map((o) => o.id)).toEqual([
+        "member",
+        "viewer",
+      ]);
+      expect(row(t.people.member.userId).canRemove).toBe(true);
+      expect(row(t.people.admin.userId).leave).toBe("allowed");
+      const ownerView = parsed(await call(t.people.owner, "GET", at(t.organizationId, "/members")))[
+        "members"
+      ] as { userId: string; leave?: string }[];
+      // The only owner: the list says last_owner, and leaving IS 409 last_owner (the test above, "the only owner leaving").
+      expect(ownerView.find((m) => m.userId === t.people.owner.userId)?.leave).toBe("last_owner");
+    },
+  );
 });
 
 describe("settings: GET (settings:read) and PATCH (settings:update)", () => {

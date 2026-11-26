@@ -687,3 +687,62 @@ sequenceDiagram
 - **Περίληψη:** όλες οι διαδρομές του βήματος χτίστηκαν, με μία αντιστοίχιση των αρνήσεων σε HTTP και τα όρια του ADR. Η προεπισκόπηση είναι η τρίτη ονομασμένη συνάρτηση της γραμμής 12. Η εγγραφή ελέγχει ότι ο κωδικός δεν είναι η διεύθυνση, χωρίς να βγάζει τη διεύθυνση από το επίπεδο δεδομένων.
 
 **The original text and diagrams above are unchanged.**
+
+### 2026-11-26: stop 6b, the display data and the actions the server sends (the owner's decision N380, option A)
+
+- **The problem (rule 16, before any code).** The web may not read a role (the guard of `tools/src/policy/authorization-reach.ts`, N365), so it can neither apply the role-assignment rules per row nor even show a role's name. The member list of stop 5 sent `userId`, `name`, `role`, `joinedAt` and, under D13, `email`, and nothing a screen could act on.
+- **What was decided (option A).** The server sends display data and computed actions; the web never reads, compares or branches on a role. The fields, added to the strict schemas of `packages/shared/src/organizations-api.ts`:
+  - **every member row:** `roleLabel`; `selectedRoleId` (the role, an id the web hands to a Select untouched); `assignableRoles`, `[{ id, label }]`, exactly the roles `mayChangeRole` lets the caller give that member; `canRemove`, `mayRemoveMember`, never on the caller's own row (removing oneself is leaving); and on the caller's own row only, `leave`: `"allowed"`, or `"last_owner"` when `removesLastOwner` refuses it (the owners counted from the list, which holds every member, by `countOwners` in `authorization.ts`, where a role may be compared);
+  - **every invitation row** (the list and create's 201): `roleLabel`, and `canRevoke`, `mayRevokeInvitation` on the invitation's role;
+  - **the membership answer:** `invitableRoles`, `[{ id, label }]`, the `INVITATION_ROLES` that `mayInvite` allows: never owner (D4);
+  - **the preview answer** (not in the owner's list; added because the accept page shows the role and may not read it): `roleLabel`. It says nothing more than the `role` it already sent.
+- **One source each.** The labels come from one map, `ROLE_LABELS` in `packages/shared/src/roles.ts`. Every action is computed in the shared view builders by the shared rules (`mayChangeRole`, `mayRemoveMember`, `mayInvite`, `mayRevokeInvitation`, `removesLastOwner`) and nowhere else; the API's routes pass the caller's context to the builders (`invitationView(row, context)`).
+- **Display, not authority.** The actions are computed when the list is read. The data layer decides again under the organization lock, and its 403 and 409 stay the answer whatever the list showed: an admin changing or removing an admin (403), an admin revoking an admin invitation (403), and the only owner leaving or demoting themselves (409 `last_owner`) are each tested on the real API beside the display tests (`packages/db/test/api-organization-routes.test.ts`, "the server refuses what the member and invitation lists hide").
+- **Tests.** The exhaustive view test of `packages/shared/src/organizations-api.test.ts` covers every viewer role by every target role, with every expected action **written by hand** (the lesson of stop 3: a test that computes its expectation with the rule it checks cannot catch the rule). Mutations: owner offered in `invitableRoles`, `canRemove` on a row the rules refuse, `leave` allowed for the last owner, `canRevoke` for an admin on an admin invitation; each red (brief note N383).
+- **Strongest argument against (the owner accepted it):** `selectedRoleId` and the labels are the role under another name, and the guard's stated limit says it cannot see that; the rule "the web never handles roles" holds there by convention, with the shared builders as the one place that decides.
+- **Caused by:** the instruction for stop 6b and the owner's decision N380.
+- **Diagram:** how a row's actions are computed and where the authority stays (source: [docs/diagrams/0014-member-actions-decision.mmd](../diagrams/0014-member-actions-decision.mmd)).
+
+```mermaid
+%% ADR 0014 amendment of 2026-11-26 (orgs-and-invites stop 6b; the owner's decision N380, option A): the display data and the actions the
+%% server sends, computed in the shared view builders by the shared rules and nowhere else. Source of the diagram embedded in the ADR.
+flowchart TD
+    V["The caller (Actor: userId and the role read under the request's membership check)"]
+    L["GET …/members: memberListView(rows, caller)"]
+    I["GET …/invitations and POST's 201: invitationView(row, caller)"]
+    M["GET …/membership: membershipView(context)"]
+    P["POST /invitations/preview: invitationPreviewView(row)"]
+
+    V --> L
+    V --> I
+    V --> M
+
+    L --> R1["each row: roleLabel = ROLE_LABELS[role]; selectedRoleId = role"]
+    L --> R2["assignableRoles = ROLES where mayChangeRole(caller, target, r), as {id, label}"]
+    L --> R3["canRemove = not the caller's own row AND mayRemoveMember(caller, target)"]
+    L --> R4{"the caller's own row?"}
+    R4 -->|yes| R5{"removesLastOwner(own role, null, countOwners(list))"}
+    R5 -->|true| R6["leave: last_owner"]
+    R5 -->|false| R7["leave: allowed"]
+    R4 -->|no| R8["no leave key"]
+    I --> R9["roleLabel; canRevoke = mayRevokeInvitation(caller, invitation's role)"]
+    M --> R10["invitableRoles = INVITATION_ROLES where mayInvite(caller, r): never owner"]
+    P --> R11["organizationName, role, roleLabel: nothing about the invitee"]
+
+    W["The web: shows the labels, offers exactly these ids, hides what is false or empty,<br/>disables Leave with its reason for last_owner; never reads, compares or branches on a role"]
+    R1 --> W
+    R2 --> W
+    R3 --> W
+    R6 --> W
+    R7 --> W
+    R9 --> W
+    R10 --> W
+    R11 --> W
+
+    A["The authority stays the data layer: under the organization lock it decides again<br/>(403 for a refused role rule, 409 last_owner), whatever the list showed"]
+    W -->|"PATCH, DELETE, POST"| A
+```
+
+- **Περίληψη:** ο server στέλνει πλέον, για κάθε γραμμή μέλους και πρόσκλησης, την ετικέτα του ρόλου και τις ενέργειες που επιτρέπονται στον καλούντα, υπολογισμένες στους κοινούς view builders με τους κοινούς κανόνες· η απάντηση του membership δίνει τους ρόλους που μπορεί να προσκαλέσει (ποτέ owner). Το web μόνο εμφανίζει. Ο server αποφασίζει ξανά σε κάθε αλλαγή (403, 409).
+
+**The original text and diagrams above are unchanged.**
