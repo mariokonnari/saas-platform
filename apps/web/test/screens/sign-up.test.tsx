@@ -78,7 +78,7 @@ describe("sign-up", () => {
     const api = createFakeApi();
     api.signedIn = true;
     const view = renderApp("/sign-up", api);
-    await findPage("Your account");
-    expect(pathOf(view.router)).toBe("/account");
+    await findPage("Create an organization");
+    expect(pathOf(view.router)).toBe("/organizations/new");
   });
 });

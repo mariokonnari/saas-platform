@@ -40,16 +40,15 @@ describe("the page is not in the production build", () => {
     expect(filesContaining(withDesign, "Design foundation")).toContain("design.html");
   });
 
-  it("the production build holds nothing of the identity preview: no preview class, and no use of the indigo primitive (orgs-and-invites stop 1)", () => {
+  it("the production build paints the app in the identity: the accent is the indigo primitive, and no preview or old blue is left (orgs-and-invites stop 6a)", () => {
+    expect(filesContaining(production, "--color-accent:var(--indigo-700)").length).toBe(1);
     expect(filesContaining(production, "identity-b")).toEqual([]);
-    expect(filesContaining(production, "var(--indigo-700)")).toEqual([]);
-    // Stated limit: the primitive itself is declared in tokens.css, so its unused declaration ships until approval.
-    expect(filesContaining(production, "--indigo-700:").length).toBe(1);
+    expect(filesContaining(production, "--blue-600")).toEqual([]);
+    expect(filesContaining(production, "#0066cc")).toEqual([]);
   });
 
-  it("control: the build with design.html in the input does hold the preview class and its use of the primitive", () => {
-    expect(filesContaining(withDesign, "identity-b").length).toBeGreaterThan(0);
-    expect(filesContaining(withDesign, "var(--indigo-700)").length).toBeGreaterThan(0);
+  it("control: the scan finds what it looks for: the stylesheet of the build holds the indigo's own value", () => {
+    expect(filesContaining(production, "#4338ca").length).toBe(1);
   });
 
   it("the production build still contains the app (the sign-up screen of stop 7a), so an empty scan is not an empty build", () => {

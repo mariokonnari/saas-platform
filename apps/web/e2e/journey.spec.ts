@@ -151,6 +151,9 @@ test("the auth journey: sign up, verify, log in, the cookie, change password, fo
     await page.getByRole("button", { name: "Log in" }).click();
     const answer = await loginAnswer;
     expect(answer.status()).toBe(200);
+    // The landing of ADR 0011 (orgs-and-invites stop 6a): a fresh account has no organization yet.
+    await expect(title(page, "Create an organization")).toBeVisible();
+    await page.goto("/account");
     await expect(title(page, "Your account")).toBeVisible();
 
     // What the server sent, through the dev proxy: one Set-Cookie with the ADR's attributes and no Domain.

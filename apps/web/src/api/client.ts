@@ -3,10 +3,15 @@ import {
   changePasswordResponseSchema,
   checkEmailResponseSchema,
   CSRF_HEADER,
+  membershipResponseSchema,
+  myOrganizationsResponseSchema,
+  organizationResponseSchema,
   resetPasswordResponseSchema,
+  settingsResponseSchema,
   signUpResponseSchema,
   verifyResponseSchema,
   type AuthMeResponse,
+  type MembershipResponse,
 } from "@saas/shared";
 import type { z } from "zod";
 import { ApiError, apiErrorFrom } from "./errors.js";
@@ -24,6 +29,10 @@ import { ApiError, apiErrorFrom } from "./errors.js";
 // password or a token.
 
 export type Me = AuthMeResponse["user"];
+export type MyOrganization = z.infer<typeof myOrganizationsResponseSchema>["organizations"][number];
+export type Organization = z.infer<typeof organizationResponseSchema>;
+export type Membership = MembershipResponse;
+export type Settings = z.infer<typeof settingsResponseSchema>;
 
 export interface ApiClient {
   /** `GET /auth/me`: the signed-in user, or `null` when the API answers 401 (logged out). Any other failure throws an `ApiError`. */
@@ -46,11 +55,31 @@ export interface ApiClient {
   changePassword(input: { currentPassword: string; newPassword: string }): Promise<void>;
   /** `POST /auth/logout-all`. A 401 is done, as for logout: the session is already gone (note N221, the stop 5b amendment). */
   logoutAll(): Promise<void>;
+  // ---- Organizations (orgs-and-invites stop 6a; the routes of stop 5, ADR 0014 "Flows, routes") -------------------------------------
+  // An organization id from the address bar is put into a path ENCODED (`organizationPath`), so whatever is typed there stays one path
+  // segment: "../auth" cannot reach another route. The server answers a value that is not a uuid with the one 404 (ADR 0011).
+  /** `GET /organizations`: the person's own organizations, with the role held in each (register row 10). */
+  myOrganizations(): Promise<MyOrganization[]>;
+  /** `POST /organizations`: a new organization, of which the person is the owner (register row 11). */
+  createOrganization(input: { name: string }): Promise<Organization>;
+  /**
+   * `GET /organizations/:id/membership`: the caller's permissions there, the ones the shared `authorize` grants (D10). The app decides
+   * what to SHOW from `permissions` only, and never reads the role (the guard of tools/src/policy/authorization-reach.ts).
+   */
+  membership(organizationId: string): Promise<Membership>;
+  /** `GET /organizations/:id/settings` (settings:read). */
+  settings(organizationId: string): Promise<Settings>;
+  /** `PATCH /organizations/:id/settings` (settings:update): the new name, a 204. */
+  renameOrganization(organizationId: string, input: { name: string }): Promise<void>;
   /** Called after any 401 on a request that needs a session, so the session context can sign the page out. */
   onUnauthorized(listener: () => void): () => void;
 }
 
-type Method = "GET" | "POST";
+type Method = "GET" | "POST" | "PATCH";
+
+/** `/organizations/<id><rest>`, the id encoded as one path segment. */
+export const organizationPath = (organizationId: string, rest = ""): string =>
+  `/organizations/${encodeURIComponent(organizationId)}${rest}`;
 
 interface Call<T> {
   method: Method;
@@ -199,6 +228,46 @@ export function createApiClient(fetchImpl: typeof fetch = (...args) => fetch(...
     },
     async logoutAll() {
       await endSession("/auth/logout-all");
+    },
+    async myOrganizations() {
+      const answer = await request({
+        method: "GET",
+        path: "/organizations",
+        schema: myOrganizationsResponseSchema,
+      });
+      return (answer as z.infer<typeof myOrganizationsResponseSchema>).organizations;
+    },
+    async createOrganization(input) {
+      const answer = await request({
+        method: "POST",
+        path: "/organizations",
+        body: input,
+        schema: organizationResponseSchema,
+      });
+      return answer as Organization;
+    },
+    async membership(organizationId) {
+      const answer = await request({
+        method: "GET",
+        path: organizationPath(organizationId, "/membership"),
+        schema: membershipResponseSchema,
+      });
+      return answer as Membership;
+    },
+    async settings(organizationId) {
+      const answer = await request({
+        method: "GET",
+        path: organizationPath(organizationId, "/settings"),
+        schema: settingsResponseSchema,
+      });
+      return answer as Settings;
+    },
+    async renameOrganization(organizationId, input) {
+      await request({
+        method: "PATCH",
+        path: organizationPath(organizationId, "/settings"),
+        body: input,
+      });
     },
     onUnauthorized(listener) {
       unauthorizedListeners.add(listener);

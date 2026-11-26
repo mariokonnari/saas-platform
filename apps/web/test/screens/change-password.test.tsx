@@ -124,7 +124,8 @@ describe("change password", () => {
     await findPage("Your account");
     await change(view, api.account.password ?? "", randomPassword());
     await findPage("Log in");
-    expect(pathOf(view.router)).toBe("/login");
+    // A 401 is not a Log out: the page the person was on is kept as returnTo (orgs-and-invites stop 6a, session/gate.tsx).
+    expect(pathOf(view.router)).toBe(`/login?returnTo=${encodeURIComponent("/account")}`);
   });
 
   it("the page checks only the empty current field and the bounds of the new one; nothing is sent", async () => {

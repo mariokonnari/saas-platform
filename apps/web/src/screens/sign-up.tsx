@@ -9,7 +9,7 @@ import { Link } from "../components/link.js";
 import { emailProblem } from "../forms/email.js";
 import { useSubmission } from "../forms/use-submission.js";
 import { useSession } from "../session/session.js";
-import { Page } from "./page.js";
+import { AuthPage } from "./page.js";
 
 // Sign-up (auth stop 7a; ADR 0013 D1 B). A name and an email and nothing else: the password is chosen at the link. The API answers the
 // same 202 for a new address, an unverified one and an existing account (ADR 0002, no enumeration), so this page goes to the same "check
@@ -55,7 +55,7 @@ export function SignUpPage() {
   });
 
   return (
-    <Page title="Create your account">
+    <AuthPage title="Create your account">
       <p className="text-body text-muted">
         Enter your name and email. We will send you a link to choose your password.
       </p>
@@ -93,6 +93,6 @@ export function SignUpPage() {
       <p className="text-body">
         Already have an account? <Link to="/login">Log in</Link>
       </p>
-    </Page>
+    </AuthPage>
   );
 }

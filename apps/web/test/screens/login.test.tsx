@@ -26,13 +26,15 @@ describe("login", () => {
     await expectAccessibleScreen();
   });
 
-  it("a right password logs in and goes to the account page, which shows the name and email from /auth/me", async () => {
+  it("a right password logs in and goes to the landing of ADR 0011 (no organization yet: Create an organization); the account page then shows the name and email from /auth/me", async () => {
     const api = withAccount();
     const view = renderApp("/login", api);
     await findPage("Log in");
     await logIn(view, api.account.email, api.account.password ?? "");
+    await findPage("Create an organization");
+    expect(pathOf(view.router)).toBe("/organizations/new");
+    await view.user.click(screen.getByRole("link", { name: "Your account" }));
     await findPage("Your account");
-    expect(pathOf(view.router)).toBe("/account");
     expect(screen.getByText(api.account.name)).toBeTruthy();
     expect(screen.getByText(api.account.email)).toBeTruthy();
   });
@@ -73,13 +75,13 @@ describe("login", () => {
     ["a backslash", "/\\evil.example"],
     ["an encoded //", "/%2F%2Fevil.example"],
     ["javascript:", "javascript:alert(1)"],
-  ])("returnTo with %s is NOT followed: the account page instead", async (_case, target) => {
+  ])("returnTo with %s is NOT followed: the landing instead", async (_case, target) => {
     const api = withAccount();
     const view = renderApp(`/login?returnTo=${encodeURIComponent(target)}`, api);
     await findPage("Log in");
     await logIn(view, api.account.email, api.account.password ?? "");
-    await findPage("Your account");
-    expect(pathOf(view.router)).toBe("/account");
+    await findPage("Create an organization");
+    expect(pathOf(view.router)).toBe("/organizations/new");
   });
 
   it("503 and 429 each show their retry sentence", async () => {

@@ -51,8 +51,8 @@ describe("the real stylesheets and HTML of apps/web", () => {
 
   it("control: the tokens file DOES hold colours, so the exemption by path is what lets it through", () => {
     const found = cssColourViolations(read(TOKENS_FILE));
-    // Eight: the seven primitives of the design foundation and the indigo of proposal B (orgs-and-invites stop 1).
-    expect(found.filter((violation) => violation.kind === "hex").length).toBe(8);
+    // Seven: the primitives of the design foundation with the indigo of the identity in place of the blue (orgs-and-invites stop 6a).
+    expect(found.filter((violation) => violation.kind === "hex").length).toBe(7);
     expect(found.some((violation) => violation.kind === "function")).toBe(true);
   });
 

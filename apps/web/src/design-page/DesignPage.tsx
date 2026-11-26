@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import {
   compositeOver,
   contrastRatio,
@@ -8,13 +8,7 @@ import {
   resolveColor,
   semanticTokens,
 } from "../design/contrast.js";
-import {
-  IDENTITY_B_CLASS,
-  IDENTITY_B_NEW_PAIRS,
-  pairKey,
-  readIdentityPreview,
-} from "../design/identity.js";
-import { checkPairs, DERIVED_STATES, PAIRS } from "../design/pairs.js";
+import { checkPairs, DERIVED_STATES, PAIRS, pairKey } from "../design/pairs.js";
 import { fontStack, radii, spacingScale, typeScale } from "../design/scales.js";
 import { Aria } from "./Aria.js";
 import { Components } from "./Components.js";
@@ -104,29 +98,10 @@ function Table({ caption, children }: { caption: string; children: ReactNode }) 
   );
 }
 
-/** The stylesheet's declarations with the identity's overrides applied, as the scoped rule does in the browser. */
-function declarationsFor(tokens: string, overrides: string): Map<string, string[]> {
+function Colours({ tokens }: { tokens: string }) {
   const declarations = parseDeclarations(tokens);
-  for (const [name, values] of parseDeclarations(overrides)) declarations.set(name, values);
-  return declarations;
-}
-
-function Colours({
-  tokens,
-  previewBody,
-  showPreview,
-}: {
-  tokens: string;
-  previewBody: string;
-  showPreview: boolean;
-}) {
-  const declarations = declarationsFor(tokens, showPreview ? previewBody : "");
   const names = semanticTokens(declarations);
-  const current = checkPairs(tokens);
-  const proposal = checkPairs(tokens, PAIRS, DERIVED_STATES, previewBody);
-  const results = current.results;
-  const problems = [...new Set([...current.problems, ...proposal.problems])];
-  const proposalByKey = new Map(proposal.results.map((pair) => [pairKey(pair), pair]));
+  const { results, problems } = checkPairs(tokens);
   const surface = resolveColor("--color-surface", declarations);
   return (
     <Section id="colours" title="Colours">
@@ -137,9 +112,7 @@ function Colours({
           ))}
         </ul>
       )}
-      <Table
-        caption={`The seven semantic tokens, ${showPreview ? "as proposal B sets them" : "as the app uses them today"}. Contrast is against the surface.`}
-      >
+      <Table caption="The seven semantic tokens, as the app uses them. Contrast is against the surface.">
         <thead>
           <tr>
             <th scope="col" className={head}>
@@ -227,7 +200,7 @@ function Colours({
         </tbody>
       </Table>
 
-      <Table caption="Every classified pair, measured for today's identity and for proposal B. Text needs 4.5:1, a control edge or focus ring 3:1, decoration nothing.">
+      <Table caption="Every classified pair, measured. Text needs 4.5:1, a control edge or focus ring 3:1, decoration nothing.">
         <thead>
           <tr>
             <th scope="col" className={head}>
@@ -243,30 +216,19 @@ function Colours({
               Class
             </th>
             <th scope="col" className={head}>
-              Ratio today
+              Ratio
             </th>
             <th scope="col" className={head}>
-              Result today
-            </th>
-            <th scope="col" className={head}>
-              Ratio, proposal B
-            </th>
-            <th scope="col" className={head}>
-              Result, proposal B
+              Result
             </th>
             <th scope="col" className={head}>
               Minimum
-            </th>
-            <th scope="col" className={head}>
-              Added
             </th>
           </tr>
         </thead>
         <tbody>
           {results.map((pair) => {
             const key = pairKey(pair);
-            const b = proposalByKey.get(key);
-            const bPasses = b !== undefined && b.passes;
             return (
               <tr key={key}>
                 <th scope="row" className={`${cell} font-medium`}>
@@ -279,12 +241,7 @@ function Colours({
                 <td className={`${cell} ${pair.passes ? "" : "text-danger font-medium"}`}>
                   {pair.passes ? "Pass" : "Fail"}
                 </td>
-                <td className={cell}>{b === undefined ? "not measured" : formatRatio(b.ratio)}</td>
-                <td className={`${cell} ${bPasses ? "" : "text-danger font-medium"}`}>
-                  {bPasses ? "Pass" : "Fail"}
-                </td>
                 <td className={cell}>{pair.minimum === 0 ? "none" : `${pair.minimum}:1`}</td>
-                <td className={cell}>{IDENTITY_B_NEW_PAIRS.includes(key) ? "New" : ""}</td>
               </tr>
             );
           })}
@@ -441,60 +398,12 @@ function FocusRing() {
   );
 }
 
-export type IdentityShown = "proposal-b" | "current";
-
-/** Which identity paints the page. Proposal B is the default while it is under review (orgs-and-invites stop 1). */
-function IdentitySwitch({
-  shown,
-  onChange,
-}: {
-  shown: IdentityShown;
-  onChange: (shown: IdentityShown) => void;
-}) {
-  const options: { value: IdentityShown; label: string }[] = [
-    { value: "proposal-b", label: "Proposal B: indigo, for review" },
-    { value: "current", label: "Today: blue, what the app uses" },
-  ];
-  return (
-    <fieldset className="flex flex-col gap-2">
-      <legend className="pb-2 text-small font-medium">Identity shown on this page</legend>
-      {options.map((option) => (
-        <label key={option.value} className="flex items-center gap-2 text-body">
-          <input
-            type="radio"
-            name="identity"
-            value={option.value}
-            checked={shown === option.value}
-            onChange={() => onChange(option.value)}
-          />
-          {option.label}
-        </label>
-      ))}
-    </fieldset>
-  );
-}
-
-/**
- * The page. `tokens`, `utilities` and `preview` are the text of tokens.css, utilities.css and
- * design-page/identity-preview.css.
- */
-export function DesignPage({
-  tokens,
-  utilities,
-  preview,
-}: {
-  tokens: string;
-  utilities: string;
-  preview: string;
-}) {
-  const [shown, setShown] = useState<IdentityShown>("proposal-b");
-  const identity = readIdentityPreview(preview);
-  const showPreview = shown === "proposal-b";
+/** The page. `tokens` and `utilities` are the text of tokens.css and utilities.css. */
+export function DesignPage({ tokens, utilities }: { tokens: string; utilities: string }) {
   return (
     <main
       data-design={DESIGN_PAGE_MARKER}
-      data-identity={shown}
-      className={`mx-auto flex max-w-page flex-col gap-12 px-4 py-12 ${showPreview ? IDENTITY_B_CLASS : ""}`}
+      className="mx-auto flex max-w-page flex-col gap-12 px-4 py-12"
     >
       <header className="flex flex-col gap-4">
         <h1 className="text-display">Design foundation</h1>
@@ -502,17 +411,9 @@ export function DesignPage({
           Dev only. Every value on this page is read from the stylesheets, and every colour ratio is
           computed by the same function as the contrast test.
         </p>
-        <IdentitySwitch shown={shown} onChange={setShown} />
-        {identity.problems.length > 0 && (
-          <ul className="flex flex-col gap-1 text-small text-danger">
-            {identity.problems.map((problem) => (
-              <li key={problem}>Problem with the identity preview: {problem}</li>
-            ))}
-          </ul>
-        )}
       </header>
       <Identity />
-      <Colours tokens={tokens} previewBody={identity.body} showPreview={showPreview} />
+      <Colours tokens={tokens} />
       <Typography tokens={tokens} utilities={utilities} />
       <Spacing tokens={tokens} />
       <FocusRing />

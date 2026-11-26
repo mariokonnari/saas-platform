@@ -370,3 +370,53 @@ flowchart TD
 - **Περίληψη:** η πρόταση B της οπτικής ταυτότητας υπάρχει μόνο στη σελίδα `/design`. Ένας κανόνας με scope βάφει indigo κάθε χρήση του accent, ενώ η εφαρμογή μένει μπλε. Τα tokens μένουν επτά. Το wash είναι νέο derived state (accent στο 4%), μόνο πίσω από τις σελίδες auth. Κάθε νέο ζεύγος μετριέται και για τις δύο ταυτότητες και έχει mutation proof. Η αλλαγή στην εφαρμογή είναι μία γραμμή, μετά την έγκριση του owner.
 
 **The original text above is unchanged.**
+
+### 2026-11-25: proposal B is the app's identity (orgs-and-invites stop 6a)
+
+- **What was decided.** The owner approved proposal B as shown on `/design` on 2026-11-23 (brief note N333), and the instruction for stop 6a made it the app's identity: the indigo is no longer a preview but the value of `accent` for every screen. This amendment records what the amendment of 2026-11-20 listed under "What follows the owner's approval", as done.
+- **What changed, item by item** (the four steps of the 2026-11-20 amendment):
+  1. **One line in `tokens.css`:** `--color-accent: var(--indigo-700)`. The blue primitive `--blue-600` is **deleted**, not kept beside it, so no second accent value is left to drift back. Rule 1 (seven tokens) and rule 11 (raw colours only in `tokens.css`) hold.
+  2. **The preview is deleted:** the rule `design-page/identity-preview.css`, the class `identity-b`, the module `src/design/identity.ts` (its `pairKey` moved to `pairs.ts`) and the switch on `/design`. `checkPairs` loses its `overrides` parameter, which existed only for the preview. `/design` shows the identity the app uses, with one ratio and one result per pair (no "today" column).
+  3. **The wash goes behind the auth pages:** a frame `AuthPage` in `screens/page.tsx`, used by login, sign-up, check your email, forgot password, verify and reset. The wash fills the viewport, the wordmark stands on it, and the page itself is a surface panel with a hairline edge, as the `/design` sample showed. **Why a panel and not the form straight on the wash:** an input's or a secondary button's `control-border` edge on the wash is not a classified pair, so every field, button and link stays on the surface; only the wordmark's text (`text on wash`) is on the wash. The rendered-pair check would report a field put on the wash (a control in `test/screens/auth-frame.test.tsx`).
+  4. **The design principles lose the word "proposal"** (version 3, the identity live).
+- **What it does not change.** No new token, no new derived state, no new pair: the six pairs of the 2026-11-20 amendment are kept and every pair is measured once, in the one identity. The measured values are the ones recorded for proposal B (accent on surface 7.90:1, surface on accent-hover 6.30:1, accent on selected-tint 6.71:1, text on wash 15.77:1, muted on wash 5.61:1, accent on wash 7.40:1), pinned by `test/design/identity.test.ts`.
+- **Guards** (each with a control or a mutation of the real file; brief notes N374 to N376):
+  - the accent token names the indigo, which is declared once and named by exactly one token; no `--blue-` and no `#0066cc` are left in `tokens.css`; the preview's files are gone and no source names the preview class or module;
+  - every pair passes, and each of the identity's text and UI pairs turns red under a mutation that crosses its minimum;
+  - every accent utility reads `var(--color-accent)` (the control with the tokens inlined holds a fixed value);
+  - the wash is painted by `AuthPage` and by the dev-only `/design` page only, and in `screens/page.tsx` by `AuthPage`, not by `Page`;
+  - the production build holds `--color-accent:var(--indigo-700)`, and no `identity-b`, `--blue-600` or `#0066cc`;
+  - **in a real browser** (the e2e suite, run locally on 2026-11-25): axe with colour contrast at 390 and 760 px on every auth screen, now on the wash, finds nothing.
+- **The protected suite** `test/design/identity.test.ts` changed its claims with the identity: 52 tests of the preview became 49 of the live identity (the four preview-rule tests and the three "no screen uses it" tests are gone; the "one value, no preview left" and "wash behind the auth pages only" tests are new). Its `minTests` is 49 (brief note N375).
+- **Strongest argument against (unchanged from the plan):** the colour is a matter of taste, and every accent pair had to be re-checked; both were done, and the hue can still change with one value of the primitive, every ratio recomputed by the tests and on `/design`.
+- **Caused by:** the owner's approval of stop 1 (N333) and the instruction for stop 6a (N373).
+- **Diagram:** the identity as built (source: [docs/diagrams/0009-identity-live.mmd](../diagrams/0009-identity-live.mmd)). The diagram of the 2026-11-20 amendment above is a dated snapshot of the preview and is not edited (`CLAUDE.md` rule 10).
+
+```mermaid
+%% ADR 0009 amendment of 2026-11-25: the visual identity, proposal B, is the app's identity (orgs-and-invites stop 6a).
+%% Source of the diagram embedded in docs/adr/0009-ui-styling-approach.md. Keep the copies in sync.
+flowchart TD
+    P["tokens.css: the primitive --indigo-700 #4338ca<br/>(the blue primitive is deleted)"]
+    T["tokens.css: --color-accent = var(--indigo-700)<br/>(one line; still seven tokens)"]
+    U["Every accent utility reads var(--color-accent):<br/>fills, links, tints, the focus ring, the wash,<br/>the monogram, avatars, empty states"]
+    A["src/main.tsx: every screen of the app"]
+    D["design-page/main.tsx: /design (dev only)<br/>shows the identity, one ratio column, no switch"]
+    W["screens/page.tsx AuthPage: the wash (accent 4%)<br/>behind the auth pages; the page a surface panel on it"]
+    C["checkPairs(tokens): every pair measured once,<br/>the identity's values pinned (identity.test.ts)"]
+    G1["Guard: the accent names the indigo; no blue, no preview<br/>rule, class or module left anywhere in src"]
+    G2["Guard: the wash is painted by AuthPage and /design only"]
+    G3["Guard: the production build holds --color-accent:var(--indigo-700)<br/>and no #0066cc"]
+
+    P --> T --> U
+    U --> A
+    U --> D
+    U --> W
+    T --> C
+    T -.-> G1
+    W -.-> G2
+    A -.-> G3
+```
+
+- **Περίληψη:** η πρόταση B είναι πλέον η ταυτότητα της εφαρμογής: το accent είναι το indigo σε μία γραμμή του `tokens.css`, το παλιό μπλε σβήστηκε, και η προεπισκόπηση (κανόνας, κλάση, διακόπτης) αφαιρέθηκε. Το `/design` δείχνει μία ταυτότητα. Το wash μπαίνει πίσω από τις σελίδες auth, με τη σελίδα ως πάνελ surface ώστε κανένα πεδίο να μην ακουμπά το wash. Τα tokens μένουν επτά και κάθε ζεύγος μετριέται μία φορά.
+
+**The original text above is unchanged.**

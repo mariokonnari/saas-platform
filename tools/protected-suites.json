@@ -275,16 +275,46 @@
       "minTests": 22
     },
     {
-      "name": "the visual identity, proposal B: the preview rule changes the accent only, every pair passes in both identities, the scoped rule reaches every accent use, and no screen of the app uses it (ADR 0009 amendment of 2026-11-20; orgs-and-invites stop 1, the owner's decision at its approval)",
+      "name": "the visual identity, live: the accent has one value (the indigo) and no preview or old blue is left, every pair passes, each of the identity's pairs can fail, every accent use reads the one value, and the wash is behind the auth pages only (ADR 0009 amendments of 2026-11-20 and 2026-11-25; orgs-and-invites stops 1 and 6a; 52 tests of the preview became 49 of the live identity, note N375)",
       "workspace": "apps/web",
       "files": ["test/design/identity.test.ts"],
-      "minTests": 52
+      "minTests": 49
     },
     {
       "name": "the components of the visual identity: initials by grapheme, the avatar, the monogram and wordmark, and the empty state, each with its refusals, hidden decoration and classified colours (orgs-and-invites stop 1, the owner's decision at its approval)",
       "workspace": "apps/web",
       "files": ["test/components/identity-components.test.tsx"],
       "minTests": 23
+    },
+    {
+      "name": "D12: switching organizations quickly never shows A's data on B's screen, recorded on every DOM change, with the planted-name control (orgs-and-invites stop 6a, note N375; protected at the owner's approval, N379)",
+      "workspace": "apps/web",
+      "files": ["test/queries/organization-switch.test.tsx"],
+      "minTests": 3
+    },
+    {
+      "name": "the 404 rule: GET …/membership asked once; a 404 there clears the whole cache and goes to the chooser, a 200 keeps it (orgs-and-invites stop 6a, the owner's decision N373; protected at the owner's approval, N379)",
+      "workspace": "apps/web",
+      "files": ["test/queries/not-found.test.tsx"],
+      "minTests": 6
+    },
+    {
+      "name": "the landing of ADR 0011 and the remembered organization that is never authority (orgs-and-invites stop 6a, N373 and N375; protected at the owner's approval, N379)",
+      "workspace": "apps/web",
+      "files": ["test/screens/landing.test.tsx"],
+      "minTests": 10
+    },
+    {
+      "name": "the app shell, and signing out clears the whole cache and removes the remembered organization at Log out and Log out everywhere (orgs-and-invites stop 6a, D12 and N373; protected at the owner's approval, N379)",
+      "workspace": "apps/web",
+      "files": ["test/shell/app-shell.test.tsx"],
+      "minTests": 11
+    },
+    {
+      "name": "the permission-gated settings screen: hidden without the permission, disabled with its reason, decided from the permission list and never a role (orgs-and-invites stop 6a, R18 and R23; protected at the owner's approval, N379)",
+      "workspace": "apps/web",
+      "files": ["test/screens/organization-settings.test.tsx"],
+      "minTests": 9
     },
     {
       "name": "the invitations table: every constraint and grant refused as the runtime and erasure roles, each with its SQLSTATE and no row changed, with the owner as the control; the memberships (user_id) index (ADR 0014; orgs-and-invites stop 2, the owner's decision at its approval)",

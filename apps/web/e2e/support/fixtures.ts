@@ -118,9 +118,12 @@ export async function confirmedAccount(stack: Stack, request: APIRequestContext)
   return account;
 }
 
-/** Logs in through the login screen and waits for the account page. */
+/**
+ * Logs in through the login screen and waits for the account page. Since orgs-and-invites stop 6a the page after login is the landing of
+ * ADR 0011 (a fresh account has no organization: "Create an organization"), so the login asks for the account page as its returnTo.
+ */
 export async function logInThroughScreen(page: Page, account: Account): Promise<void> {
-  await page.goto("/login");
+  await page.goto(`/login?returnTo=${encodeURIComponent("/account")}`);
   await page.getByLabel(/^Email/).fill(account.email);
   await page.getByLabel(/^Password/).fill(account.password);
   await page.getByRole("button", { name: "Log in" }).click();

@@ -10,7 +10,9 @@ import { appRoutes, PATHS } from "../src/routes.js";
 // THE LIST IS BACK FOR ONE PATH (orgs-and-invites stop 4a, note N353 (6)), with the precedent's rules: the invitation email (the first tenant
 // job) links to /invitations/accept, whose page is the web stop of the step (stop 6; its API is stops 4b and 5). No running app can create an
 // invitation before stop 5's route, so no real email carries the link before then. The list is frozen at birth: an entry not born on it is
-// growth and fails, a listed path that is served fails until it is removed, and it must be empty by stop 6.
+// growth and fails, a listed path that is served fails until it is removed, and it must be empty by stop 6. The owner split stop 6 into 6a
+// (the shell and the organization screens) and 6b (members, invitations and the accept pages), so the path is served, and the list
+// emptied, in stop 6b (note N373).
 const NOT_YET_SERVED: readonly string[] = ["/invitations/accept"];
 const NOT_YET_SERVED_AT_BIRTH: readonly string[] = Object.freeze(["/invitations/accept"]);
 
@@ -59,7 +61,9 @@ describe("the router serves the paths of the email links", () => {
     expect(missing).toEqual(["/invite"]);
   });
 
-  it("the route list is the PATHS table plus the catch-all, nothing else", () => {
-    expect([...served].sort()).toEqual(Object.values(PATHS).sort());
+  it("the route list is the PATHS table, the organization layout (orgs-and-invites stop 6a) and the catch-all, nothing else", () => {
+    expect([...served].sort()).toEqual(
+      [...Object.values(PATHS), `${PATHS.organizations}/:organizationId`].sort(),
+    );
   });
 });

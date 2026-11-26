@@ -1,0 +1,30 @@
+%% Orgs-and-invites stop 6a (2026-11-25): the app shell's flows as built: a switch from A to B, and a logout.
+%% Source of the diagram embedded in docs/project-brief.md. Keep the two in sync.
+sequenceDiagram
+    autonumber
+    actor P as Person
+    participant S as Shell (organization layout)
+    participant Q as Query cache (TanStack Query)
+    participant LS as localStorage (one key)
+    participant API as API
+
+    Note over S,Q: Keys: ["user", userId, "organization", orgId, ...]. A's entries can never answer B's screen.
+    P->>S: choose B in the switcher (or open /organizations/B/...)
+    S->>Q: membership(user, B)?
+    Q->>API: GET /organizations/B/membership
+    Note over S: Loading. No screen of B renders, and no entry of A stands in for B's.
+    API-->>Q: 200 {permissions}
+    Q-->>S: B's membership
+    S->>LS: remember {userId, organizationId: B} (only after the 200)
+    S->>Q: settings(user, B)? (only if can(settings:read))
+    Q->>API: GET /organizations/B/settings
+    API-->>Q: 200 {name}
+    Q-->>S: B's settings, on B's screen (keyed by B, so nothing of A's screen survives)
+
+    P->>S: Log out (the person menu, the account page, or Log out everywhere)
+    S->>API: POST /auth/logout (X-CSRF-Token)
+    API-->>S: 204 (or the 401 of a session already gone)
+    S->>Q: clear() the WHOLE cache, before the next render
+    S->>LS: remove the key (Log out and Log out everywhere only)
+    S-->>P: the login page, "You are logged out."
+    Note over S,LS: A 401 from any request (the session ended elsewhere) clears the cache too, and keeps the key: it is read only for the same userId.

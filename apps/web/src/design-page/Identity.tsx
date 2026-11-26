@@ -8,10 +8,9 @@ import { APP_NAME } from "../screens/page.js";
 import { Sample, Samples } from "./Sample.js";
 import { Section } from "./Section.js";
 
-// The visual identity, proposal B (orgs-and-invites stop 1; ADR 0009 amendment of 2026-11-20). Each new element on its
-// own: the monogram and the wordmark, initials avatars, the empty state with its icon in a soft circle, and the wash
-// behind a sample auth card. The colours follow the identity chosen at the top of the page, so the same elements can be
-// compared in indigo and in today's blue. Nothing here is used by a screen of the app until the owner approves it.
+// The visual identity (previewed in orgs-and-invites stop 1; the app's identity since stop 6a, the ADR 0009 amendment of
+// 2026-11-25). Each element on its own: the monogram and the wordmark, initials avatars, the empty state with its icon in
+// a soft circle, and the wash behind a sample auth card, in the accent the whole app uses.
 
 export const AVATAR_PEOPLE = [
   "Ada Lovelace",
@@ -24,10 +23,10 @@ const link = "font-medium text-accent underline";
 
 export function Identity() {
   return (
-    <Section id="visual-identity" title="Visual identity: proposal B">
+    <Section id="visual-identity" title="Visual identity">
       <p className="text-body text-muted">
-        For review only. No screen of the app uses any of this until the owner approves it here.
-        Switch the identity at the top of the page to compare it with today&apos;s look.
+        The identity the app uses: the indigo accent, the monogram and wordmark, initials avatars,
+        the empty state and the wash behind the auth pages.
       </p>
 
       <div className="flex flex-col gap-2">

@@ -7,13 +7,7 @@ import {
   parseDeclarations,
   resolveColor,
 } from "../../src/design/contrast.js";
-import {
-  IDENTITY_B_CLASS,
-  IDENTITY_B_NEW_PAIRS,
-  pairKey,
-  readIdentityPreview,
-} from "../../src/design/identity.js";
-import { checkPairs, DERIVED_STATES, PAIRS } from "../../src/design/pairs.js";
+import { checkPairs, DERIVED_STATES } from "../../src/design/pairs.js";
 import { AVATAR_PEOPLE } from "../../src/design-page/Identity.js";
 import { initials } from "../../src/components/avatar.js";
 import { APP_NAME } from "../../src/screens/page.js";
@@ -29,8 +23,6 @@ import {
 import { axeViolations } from "../support/axe.js";
 import { setup } from "../support/dom.js";
 import { renderedPairProblems } from "../support/rendered-pairs.js";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { compileCss, indexCss, readStyle, ruleOf } from "../support/tailwind.js";
 
 // The /design page (decision note N99). It must show every token, step and radius of the real stylesheets,
@@ -40,21 +32,7 @@ import { compileCss, indexCss, readStyle, ruleOf } from "../support/tailwind.js"
 const tokens = readStyle("tokens.css");
 const utilities = readStyle("utilities.css");
 
-const previewCss = readFileSync(
-  path.join(import.meta.dirname, "../../src/design-page/identity-preview.css"),
-  "utf8",
-);
-const previewBody = readIdentityPreview(previewCss).body;
-
-const page = (css = tokens, preview = previewCss) =>
-  setup(<DesignPage tokens={css} utilities={utilities} preview={preview} />);
-
-/** The stylesheet's declarations as proposal B sets them (the page's default view). */
-function proposalDeclarations(css = tokens) {
-  const declarations = parseDeclarations(css);
-  for (const [name, values] of parseDeclarations(previewBody)) declarations.set(name, values);
-  return declarations;
-}
+const page = (css = tokens) => setup(<DesignPage tokens={css} utilities={utilities} />);
 
 /** The rows of the table with this caption, each as the text of its cells. */
 function rowsOf(caption: RegExp): string[][] {
@@ -73,9 +51,9 @@ describe("what the page shows", () => {
     expect(DESIGN_PAGE_MARKER).toBe("design-page-marker-7b3f0a");
   });
 
-  it("lists every semantic token with its value, and the ratio on the surface, as proposal B sets them by default", () => {
+  it("lists every semantic token with its value, and the ratio on the surface, as the app uses them", () => {
     page();
-    const declarations = proposalDeclarations();
+    const declarations = parseDeclarations(tokens);
     const rows = rowsOf(/seven semantic tokens/);
     expect(rows.map((row) => row[0])).toEqual([
       "surface",
@@ -104,32 +82,36 @@ describe("what the page shows", () => {
     );
   });
 
-  it("shows every classified pair with the ratios checkPairs computes for today and for proposal B, and every one passes", () => {
+  it("shows every classified pair with the ratio checkPairs computes, and every one passes; one identity, no comparison column", () => {
     page();
     const { results } = checkPairs(tokens);
-    const proposal = checkPairs(tokens, PAIRS, DERIVED_STATES, previewBody).results;
     const rows = rowsOf(/Every classified pair/);
     expect(rows).toHaveLength(results.length);
     results.forEach((pair, index) => {
-      const [foreground, background, , cls, ratio, result, ratioB, resultB, minimum, added] =
-        rows[index]!;
-      const b = proposal[index]!;
-      expect(pairKey(b)).toBe(pairKey(pair));
-      expect([foreground, background, cls, ratio, result, ratioB, resultB]).toEqual([
+      const row = rows[index]!;
+      expect(row).toEqual([
         pair.foreground,
         pair.background,
+        pair.use,
         pair.class,
         formatRatio(pair.ratio),
         pair.passes ? "Pass" : "Fail",
-        formatRatio(b.ratio),
-        b.passes ? "Pass" : "Fail",
+        pair.minimum === 0 ? "none" : `${pair.minimum}:1`,
       ]);
-      expect(minimum).toBe(pair.minimum === 0 ? "none" : `${pair.minimum}:1`);
-      expect(added).toBe(IDENTITY_B_NEW_PAIRS.includes(pairKey(pair)) ? "New" : "");
     });
     expect(rows.map((row) => row[5])).not.toContain("Fail");
-    expect(rows.map((row) => row[7])).not.toContain("Fail");
-    expect(rows.filter((row) => row[9] === "New")).toHaveLength(6);
+    const headers = within(screen.getByRole("table", { name: /Every classified pair/ }))
+      .getAllByRole("columnheader")
+      .map((header) => header.textContent);
+    expect(headers).toEqual([
+      "Foreground",
+      "Background",
+      "Used for",
+      "Class",
+      "Ratio",
+      "Result",
+      "Minimum",
+    ]);
   });
 
   it("shows the type scale, the spacing steps and the radii of the stylesheets", () => {
@@ -186,8 +168,6 @@ describe("the page shows a failing token", () => {
       "muted on hover-tint",
       "muted on pressed-tint",
     ]);
-    // The same grey fails in proposal B too: the muted token is the same in both identities.
-    expect(rowsOf(/Every classified pair/).filter((row) => row[7] === "Fail")).toHaveLength(2);
     expect(rowsOf(/seven semantic tokens/).find((row) => row[0] === "muted")![2]).toBe("#6e6e73");
   });
 
@@ -243,12 +223,8 @@ describe("the page is accessible and its classes are real", () => {
     const { container } = page();
     const classes = classesOnPage(container);
     expect(classes.length).toBeGreaterThan(30);
-    // The preview class is a plain CSS rule of design-page/identity-preview.css, not a Tailwind utility.
-    expect(classes).toContain(IDENTITY_B_CLASS);
-    expect(previewCss).toContain(`.${IDENTITY_B_CLASS} {`);
-    const utilitiesOnly = classes.filter((name) => name !== IDENTITY_B_CLASS);
-    const output = await compileCss(indexCss, utilitiesOnly);
-    expect(utilitiesOnly.filter((name) => ruleOf(output, name) === null)).toEqual([]);
+    const output = await compileCss(indexCss, classes);
+    expect(classes.filter((name) => ruleOf(output, name) === null)).toEqual([]);
   });
 
   it("control: a class outside the closed scale makes no rule, so the check can fail", async () => {
@@ -291,37 +267,20 @@ describe("the focus ring demonstration", () => {
   });
 });
 
-describe("the visual identity, proposal B (orgs-and-invites stop 1)", () => {
-  it("is the page's default: the main element carries the preview class, and the switch says so", () => {
+describe("the visual identity (previewed in orgs-and-invites stop 1, the app's identity since stop 6a)", () => {
+  it("has no identity switch any more: one identity, the one the app uses, in indigo", () => {
     page();
     const main = screen.getByRole("main");
-    expect(main.classList.contains(IDENTITY_B_CLASS)).toBe(true);
-    expect(main.getAttribute("data-identity")).toBe("proposal-b");
-    expect(
-      (screen.getByRole("radio", { name: "Proposal B: indigo, for review" }) as HTMLInputElement)
-        .checked,
-    ).toBe(true);
-    expect(screen.getByRole("group", { name: "Identity shown on this page" })).toBeTruthy();
-  });
-
-  it("the switch shows today's identity: the class goes, and the accent row shows today's blue", async () => {
-    const { user } = page();
-    const accentValue = () =>
-      rowsOf(/seven semantic tokens/).find((row) => row[0] === "accent")![2];
-    expect(accentValue()).toBe("#4338ca");
-    await user.click(screen.getByRole("radio", { name: "Today: blue, what the app uses" }));
-    const main = screen.getByRole("main");
-    expect(main.classList.contains(IDENTITY_B_CLASS)).toBe(false);
-    expect(main.getAttribute("data-identity")).toBe("current");
-    expect(accentValue()).toBe("#0066cc");
-    expect(screen.getByRole("table", { name: /as the app uses them today/ })).toBeTruthy();
-    await user.click(screen.getByRole("radio", { name: "Proposal B: indigo, for review" }));
-    expect(accentValue()).toBe("#4338ca");
+    expect(main.getAttribute("data-identity")).toBeNull();
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Identity shown on this page" })).toBeNull();
+    expect(rowsOf(/seven semantic tokens/).find((row) => row[0] === "accent")![2]).toBe("#4338ca");
+    expect(screen.getByRole("table", { name: /as the app uses them\./ })).toBeTruthy();
   });
 
   it("shows each element: the monogram and wordmark, the avatars, the empty state, and the wash behind a sample auth card", () => {
     const { container } = page();
-    const section = screen.getByRole("region", { name: "Visual identity: proposal B" });
+    const section = screen.getByRole("region", { name: "Visual identity" });
     expect(within(section).getAllByText(APP_NAME)).toHaveLength(2);
     for (const person of AVATAR_PEOPLE) {
       expect(within(section).getByText(person)).toBeTruthy();
@@ -335,20 +294,20 @@ describe("the visual identity, proposal B (orgs-and-invites stop 1)", () => {
     expect(
       within(wash as HTMLElement).getByRole("link", { name: "Forgot your password?" }),
     ).toBeTruthy();
-    expect(within(section).getByText(/No screen of the app uses any of this/)).toBeTruthy();
+    expect(within(section).getByText(/The identity the app uses/)).toBeTruthy();
+    expect(within(section).queryByText(/for review|proposal B|today/i)).toBeNull();
   });
 
   it("every colour combination the section renders is a classified pair (text on the wash included)", () => {
     page();
-    const section = screen.getByRole("region", { name: "Visual identity: proposal B" });
+    const section = screen.getByRole("region", { name: "Visual identity" });
     expect(renderedPairProblems(section)).toEqual([]);
   });
 
   it("control: the rendered check reaches the wash: a text colour no pair classifies on it is named", () => {
     page();
-    const section = screen.getByRole("region", { name: "Visual identity: proposal B" });
-    const problems = renderedPairProblems(section);
-    expect(problems).toEqual([]);
+    const section = screen.getByRole("region", { name: "Visual identity" });
+    expect(renderedPairProblems(section)).toEqual([]);
     // The check reads the classes; prove it reaches the wash by asking about a pair the table does not hold.
     const probe = document.createElement("span");
     probe.className = "text-danger";
@@ -359,25 +318,12 @@ describe("the visual identity, proposal B (orgs-and-invites stop 1)", () => {
     ]);
   });
 
-  it("control: a preview rule that changes another token is reported on the page, and proposal B is then not measured", () => {
-    page(
-      tokens,
-      previewCss.replace(
-        "--color-accent: var(--indigo-700);",
-        "--color-accent: var(--indigo-700);\n  --color-text: var(--indigo-700);",
-      ),
-    );
-    expect(
-      screen.getByText(/Problem with the identity preview: the preview changes --color-text/),
-    ).toBeTruthy();
-  });
-
-  it("control: an indigo that is too light shows Fail in the proposal B column only", () => {
+  it("control: an indigo that is too light shows Fail on the page, for the accent on the surface and on the wash", () => {
     page(tokens.replace("--indigo-700: #4338ca;", "--indigo-700: #6366f1;"));
-    const rows = rowsOf(/Every classified pair/);
-    expect(rows.filter((row) => row[5] === "Fail")).toEqual([]);
-    const failingB = rows.filter((row) => row[7] === "Fail").map((row) => `${row[0]} on ${row[1]}`);
-    expect(failingB).toContain("accent on surface");
-    expect(failingB).toContain("accent on wash");
+    const failing = rowsOf(/Every classified pair/)
+      .filter((row) => row[5] === "Fail")
+      .map((row) => `${row[0]} on ${row[1]}`);
+    expect(failing).toContain("accent on surface");
+    expect(failing).toContain("accent on wash");
   });
 });

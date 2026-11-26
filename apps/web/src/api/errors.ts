@@ -31,8 +31,14 @@ export type ApiErrorKind =
   | "invalid_current_password"
   /** 400 with any other code: the body's shape. */
   | "bad_request"
-  /** 403 csrf_rejected, or another 403. */
+  /** 403 csrf_rejected, or another 403 (a role without the permission, ADR 0004). */
   | "forbidden"
+  /**
+   * 404 (orgs-and-invites stop 6a). Under /organizations/:organizationId it is the ONE answer for an unknown organization, a non-member and a
+   * missing item (ADR 0011), so the client cannot tell them apart and does not try: the query layer asks GET …/membership once to learn
+   * whether the membership is gone (src/queries/query-client.ts, the owner's decision N373).
+   */
+  | "not_found"
   /** 429 rate_limited, with Retry-After. */
   | "rate_limited"
   /** 503, with Retry-After: the limiter's database or a full password gate. */
@@ -109,6 +115,7 @@ export async function apiErrorFrom(response: Response): Promise<ApiError> {
     return new ApiError({ kind: "bad_request", status });
   }
   if (status === 403) return new ApiError({ kind: "forbidden", status });
+  if (status === 404) return new ApiError({ kind: "not_found", status });
   if (status === 429) return new ApiError({ kind: "rate_limited", status, ...withRetry });
   if (status === 503) return new ApiError({ kind: "unavailable", status, ...withRetry });
   return new ApiError({ kind: "unexpected", status });
@@ -157,6 +164,8 @@ export function messageFor(error: unknown): string {
       return "Check what you entered and try again.";
     case "forbidden":
       return "The request was refused. Reload the page and try again.";
+    case "not_found":
+      return "This is not available. It may have been removed, or you may no longer have access to it.";
     case "unauthorized":
       return "You are signed out. Log in again.";
     case "rate_limited":

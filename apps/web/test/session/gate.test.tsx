@@ -15,10 +15,10 @@ const signedIn = () => {
 };
 
 describe("signed out", () => {
-  it("the account page sends a signed-out person to /login, with no returnTo for the default page", async () => {
+  it("the account page sends a signed-out person to /login, with the page as returnTo (orgs-and-invites stop 6a: it is no longer the default)", async () => {
     const view = renderApp("/account");
     await findPage("Log in");
-    expect(pathOf(view.router)).toBe("/login");
+    expect(pathOf(view.router)).toBe(`/login?returnTo=${encodeURIComponent("/account")}`);
   });
 
   it("any other gated page goes to /login with the page as returnTo", async () => {
@@ -29,7 +29,7 @@ describe("signed out", () => {
     );
   });
 
-  it("/ goes to the account page, and so to login", async () => {
+  it("/ (the landing, the default page after login) sends a signed-out person to /login with no returnTo", async () => {
     const view = renderApp("/");
     await findPage("Log in");
     expect(pathOf(view.router)).toBe("/login");
@@ -42,20 +42,20 @@ describe("signed out", () => {
 });
 
 describe("signed in", () => {
-  it("/login sends a signed-in person away, to the account page", async () => {
+  it("/login sends a signed-in person away, to the landing (no organization: Create an organization)", async () => {
     const view = renderApp("/login", signedIn());
-    await findPage("Your account");
-    expect(pathOf(view.router)).toBe("/account");
+    await findPage("Create an organization");
+    expect(pathOf(view.router)).toBe("/organizations/new");
   });
 
-  it("/login with a safe returnTo sends a signed-in person there; with an unsafe one, to the account page", async () => {
+  it("/login with a safe returnTo sends a signed-in person there; with an unsafe one, to the landing", async () => {
     const safe = renderApp(`/login?returnTo=${encodeURIComponent("/account?tab=x")}`, signedIn());
     await findPage("Your account");
     expect(pathOf(safe.router)).toBe("/account?tab=x");
     safe.unmount();
     const unsafe = renderApp(`/login?returnTo=${encodeURIComponent("//evil.example")}`, signedIn());
-    await findPage("Your account");
-    expect(pathOf(unsafe.router)).toBe("/account");
+    await findPage("Create an organization");
+    expect(pathOf(unsafe.router)).toBe("/organizations/new");
   });
 
   it("control: the account page is shown to a signed-in person", async () => {
