@@ -426,6 +426,8 @@ and exit code 0. A failure prints the step and the assertion, and keeps a **trac
 
 Each process starts from an empty environment plus `PATH` and the Windows system variables, so nothing else in your shell reaches it. The ports are not the development ones, so the suite runs beside `pnpm dev`; other free ports are set with `E2E_API_PORT`, `E2E_WEB_PORT` and `E2E_DESIGN_PORT`. At the end, **also when a test fails**, the teardown stops the four processes (on Windows `kill()` ends them at once; on Linux they get SIGTERM first), drops the database and its template, and deletes from Mailpit the messages sent to this run's addresses (`e2e-<run>-...@e2e.example.test`) and no others. If the run is killed outright (the terminal closed), a process may be left holding its port (the next run then fails at once, naming the port: end it in Task Manager), and the database is swept by the next run once it is an hour old and unused.
 
+**At CI's speed on a fast machine.** `E2E_CPU_THROTTLE=4 pnpm e2e` (PowerShell: `$env:E2E_CPU_THROTTLE = "4"` first) runs every test's page with Chromium's CPU throttled fourfold. Unset, nothing changes. It exists because a failure of CI's slower runner did not show here until the timing was measured (brief, note N395); the checks now wait for the screen to be still before axe measures.
+
 **Mailpit's messages.** The suite never reads, waits for or deletes a message it did not cause, so your own messages in `http://127.0.0.1:8025` stay. During a run you can watch its emails arrive there.
 
 ## Try the auth flow without the web app

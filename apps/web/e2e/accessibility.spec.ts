@@ -354,3 +354,80 @@ test.describe("the controls, on an organization screen", () => {
     expect((await overflowFindings(page)).join("\n")).toContain("div#control-overflow-members");
   });
 });
+
+// The CI failure of the stop 7 commit (brief note N395): axe measured the invite dialog while its entrance fade was still running (the
+// overlay at about half opacity), so every text inside read as low contrast. The checks now wait for the screen to be still. Two tests
+// that need no timing luck: the control freezes the fade at the measured moment and must see the failure; the guarantee slows the fade
+// twentyfold and must see a clean screen, because the check waits for its end. They use a dialog of the dev-only /design page, which has
+// the same overlay and the same fade and needs no account: the suite signs up exactly ten accounts a run, the per-address limit (N395).
+test.describe("the stillness wait before axe", () => {
+  test.use({ viewport: { width: 390, height: HEIGHT } });
+
+  /**
+   * Opens the dialog with the fade lasting `duration` ms: `--duration-base`, which the fade reads, is set BEFORE the click, so the fade is
+   * certainly running afterwards whatever the machine's speed (a throttled CPU had finished a 150 ms fade before a test could catch it).
+   */
+  async function openDialog(page: Page, stack: Stack, duration: number) {
+    await page.goto(`${stack.design}/design`);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await page.evaluate(
+      (ms) => document.documentElement.style.setProperty("--duration-base", `${ms}ms`),
+      duration,
+    );
+    await page.getByRole("button", { name: "Rename project" }).click();
+    await expect(page.getByRole("dialog", { name: "Rename project?" })).toBeAttached();
+  }
+
+  /** The running `fade-in` animations, as their state. */
+  const fades = (page: Page) =>
+    page.evaluate(() =>
+      document
+        .getAnimations()
+        .filter((animation) => (animation as CSSAnimation).animationName === "fade-in")
+        .map((animation) => animation.playState),
+    );
+
+  test("control: the fade frozen at the measured point (22% in, as 33 ms of 150), axe WITHOUT the wait reports colour contrast on the dialog (the CI failure, reproduced)", async ({
+    page,
+    stack,
+  }) => {
+    const duration = 100_000;
+    await openDialog(page, stack, duration);
+    const opacity = await page.evaluate((total) => {
+      // The overlay's fade, the one whose element holds the dialog: /design has other fades (a card's), and freezing one of those
+      // leaves the overlay near 0 opacity, which axe skips as hidden.
+      const dialog = document.querySelector('[role="dialog"]');
+      const fade = document.getAnimations().find((animation) => {
+        const target = (animation.effect as KeyframeEffect).target;
+        return (
+          (animation as CSSAnimation).animationName === "fade-in" &&
+          target instanceof Element &&
+          dialog !== null &&
+          target.contains(dialog)
+        );
+      });
+      if (fade === undefined) return null;
+      fade.pause();
+      fade.currentTime = 0.22 * total;
+      const overlay = (fade.effect as KeyframeEffect).target as Element;
+      return Number(getComputedStyle(overlay).opacity);
+    }, duration);
+    // The dialog is half transparent, as on CI: the moment is real, not assumed.
+    expect(opacity).not.toBeNull();
+    expect(opacity!).toBeGreaterThan(0.3);
+    expect(opacity!).toBeLessThan(0.8);
+    const axe = await axeFindings(page, { still: false });
+    expect(axe.findings.join("\n")).toContain("color-contrast");
+  });
+
+  test("the guarantee: with a 3-second fade running when the check starts, the check waits for its end and the dialog is clean", async ({
+    page,
+    stack,
+  }) => {
+    await openDialog(page, stack, 3_000);
+    expect(await fades(page)).toContain("running");
+    const axe = await axeFindings(page);
+    expect(axe.findings).toEqual([]);
+    expect(await fades(page)).not.toContain("running");
+  });
+});

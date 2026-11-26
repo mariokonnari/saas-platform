@@ -23,7 +23,66 @@ export interface AxeOutcome {
   colorContrastRan: boolean;
 }
 
-export async function axeFindings(page: Page): Promise<AxeOutcome> {
+/** Requests of each page still in flight (`trackRequests`, attached by the fixture to every page and lazily to any other). */
+const inFlight = new WeakMap<Page, Set<unknown>>();
+
+/** Counts a page's requests in flight. Idempotent. The fixture calls it for the test's page; `waitForStillScreen` for any other. */
+export function trackRequests(page: Page): void {
+  if (inFlight.has(page)) return;
+  const pending = new Set<unknown>();
+  inFlight.set(page, pending);
+  page.on("request", (request) => pending.add(request));
+  page.on("requestfinished", (request) => pending.delete(request));
+  page.on("requestfailed", (request) => pending.delete(request));
+}
+
+/**
+ * Waits until the screen is STILL before it is measured (the CI failure of the stop 7 commit, brief note N395): no finite animation or
+ * transition running or about to run, twice across an animation frame (so one that starts on the next frame is seen), and no request of
+ * the page in flight. Axe reads computed colours: during a fade (the dialogs and popovers enter with `fade-in`, opacity 0 to 1 over
+ * `--duration-base`) every text inside is partly transparent, and axe rightly reports its blend with the page behind as low contrast.
+ * The contrast rule is never loosened; the measurement waits for the colours the person will read. An infinite animation (the loading
+ * spinner) never ends and is not waited for. Bounded: a screen that never settles fails with its own message.
+ */
+export async function waitForStillScreen(page: Page, timeout = 5_000): Promise<void> {
+  trackRequests(page);
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const animating = await page.evaluate(
+      () =>
+        new Promise<number>((resolve) => {
+          const running = () =>
+            document
+              .getAnimations()
+              .filter(
+                (animation) =>
+                  (animation.playState === "running" || animation.pending) &&
+                  animation.effect?.getTiming().iterations !== Infinity,
+              ).length;
+          const first = running();
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve(first + running())));
+        }),
+    );
+    const requests = inFlight.get(page)?.size ?? 0;
+    if (animating === 0 && requests === 0) return;
+    if (Date.now() > deadline) {
+      throw new Error(
+        `the screen did not settle within ${timeout} ms: ${animating} animation frame(s) running, ${requests} request(s) in flight`,
+      );
+    }
+    // No sleep between passes: each pass already waits two animation frames inside the page.
+  }
+}
+
+/**
+ * Axe on the page, AFTER the screen is still (`waitForStillScreen`). `still: false` skips the wait, for the one control that must measure
+ * the moment of a running animation on purpose.
+ */
+export async function axeFindings(
+  page: Page,
+  options: { still?: boolean } = {},
+): Promise<AxeOutcome> {
+  if (options.still !== false) await waitForStillScreen(page);
   const results = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
   const findings = results.violations.map(
     (violation) =>
