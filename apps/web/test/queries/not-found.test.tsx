@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { organizationPage } from "../../src/navigation/paths.js";
 import { LAST_ORGANIZATION_KEY } from "../../src/organizations/last-used.js";
 import { queryKeys } from "../../src/queries/keys.js";
+import { markJoined, markLeft } from "../../src/queries/query-client.js";
 import { findPage, pathOf, renderApp } from "../support/app.js";
 import { json } from "../support/fake-api.js";
 import { clearStorageAfterEach, held, notFound, signedInApi } from "../support/organizations.js";
@@ -130,6 +131,47 @@ describe("a 404 from an organization route", () => {
     await findPage("Choose an organization");
     expect(membershipRequests(api, a.id)).toBe(before + 1);
   });
+
+  it("an organization the person just LEFT is not asked again: its queries removed and its layout rendered once more, no request is sent (note N393)", async () => {
+    // The race of note N393, forced with no timing: leaving removes the organization's queries while its layout may still be mounted.
+    const { api, a, view, user } = await onSettingsOfA();
+    a.role = null;
+    const before = api.requests.length;
+    markLeft(view.queryClient, user, a.id);
+    view.queryClient.removeQueries({ queryKey: queryKeys.organization(user, a.id) });
+    await act(() => view.router.navigate(organizationPage(a.id)));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(
+      api.requests.slice(before).filter((r) => r.path.includes(`/organizations/${a.id}/`)),
+    ).toEqual([]);
+    expect(screen.queryByRole("heading", { level: 1, name: "Choose an organization" })).toBeNull();
+  });
+
+  it(
+    "an organization the person just LEFT: a 404 from it (here a rename) is the expected answer and is ignored (no probe, no clear, no chooser); control: after joining again it follows the rule",
+    { timeout: FORM_FLOW_TIMEOUT_MS },
+    async () => {
+      const { api, a, b, view, user } = await onSettingsOfA();
+      a.role = null;
+      markLeft(view.queryClient, user, a.id);
+      const probes = membershipRequests(api, a.id);
+      await view.user.clear(screen.getByLabelText(/^Organization name/));
+      await view.user.type(screen.getByLabelText(/^Organization name/), "Renamed");
+      await view.user.click(screen.getByRole("button", { name: "Save name" }));
+      await waitFor(() =>
+        expect(api.to(`PATCH /api/organizations/${a.id}/settings`)).toHaveLength(1),
+      );
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(membershipRequests(api, a.id)).toBe(probes);
+      expect(pathOf(view.router)).toBe(organizationPage(a.id, "settings"));
+      expect(view.queryClient.getQueryData(queryKeys.settings(user, b.id))).toBeDefined();
+
+      markJoined(view.queryClient, user, a.id);
+      await view.user.click(screen.getByRole("button", { name: "Save name" }));
+      await findPage("Choose an organization");
+      expect(view.queryClient.getQueryData(queryKeys.settings(user, b.id))).toBeUndefined();
+    },
+  );
 
   it("control: a 404 outside any organization (no organization in the key) asks nothing and clears nothing", async () => {
     const { api, a, b, view, user } = await onSettingsOfA();

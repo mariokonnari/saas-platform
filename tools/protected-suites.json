@@ -335,6 +335,48 @@
       "minTests": 8
     },
     {
+      "name": "the organization and invitation routes over HTTP: every route as every role, the one 404 and the one 400, the server refusing what the lists hide, the rate limits, nothing personal in a log line (ADR 0014; orgs-and-invites stops 5 and 6b; protected at the orgs-and-invites close-out, stop 7, N387)",
+      "workspace": "packages/db",
+      "files": ["test/api-organization-routes.test.ts", "test/api-invitation-routes.test.ts"],
+      "minTests": 47
+    },
+    {
+      "name": "the view builders: every role by every view, the address only with member:read_email (D13), every row's actions and the invitable roles by hand-written tables (orgs-and-invites stops 5 and 6b, N365 and N380; protected at the orgs-and-invites close-out, stop 7, N387)",
+      "workspace": "packages/shared",
+      "files": ["src/organizations-api.test.ts"],
+      "minTests": 15
+    },
+    {
+      "name": "the web's tenant cache keys and the remembered organization that is never authority (D12, ADR 0011 rule 8; orgs-and-invites stop 6a; protected at the orgs-and-invites close-out, stop 7, N387)",
+      "workspace": "apps/web",
+      "files": ["test/queries/keys.test.ts", "test/organizations/last-used.test.ts"],
+      "minTests": 14
+    },
+    {
+      "name": "the database roles' grants, column by column, against the manifest (least privilege, ADR 0008; changed by migrations 0006 to 0008; protected at the orgs-and-invites close-out, stop 7, N387)",
+      "workspace": "packages/db",
+      "files": ["test/grants-manifest.test.ts"],
+      "minTests": 30
+    },
+    {
+      "name": "the scoped data layer: every scope reaches only its own organization's rows (ADR 0001 rule 5; protected at the orgs-and-invites close-out, stop 7, N387)",
+      "workspace": "packages/db",
+      "files": ["test/scoped-layer.test.ts"],
+      "minTests": 20
+    },
+    {
+      "name": "the route table's rate limits: every route's buckets pinned, and the limiter failing closed (ADR 0013, ADR 0014 Rate limits; protected at the orgs-and-invites close-out, stop 7, N387)",
+      "workspace": "apps/api",
+      "files": ["test/rate-limit.test.ts"],
+      "minTests": 36
+    },
+    {
+      "name": "the exceptions register against the code: one scoped lint block per registered file, each lifting only what its row names (protected at the orgs-and-invites close-out, stop 7, N387)",
+      "workspace": "tools",
+      "files": ["test/lint-db-exceptions.test.ts"],
+      "minTests": 46
+    },
+    {
       "name": "the invitations table: every constraint and grant refused as the runtime and erasure roles, each with its SQLSTATE and no row changed, with the owner as the control; the memberships (user_id) index (ADR 0014; orgs-and-invites stop 2, the owner's decision at its approval)",
       "workspace": "packages/db",
       "files": ["test/invitations-schema.test.ts"],

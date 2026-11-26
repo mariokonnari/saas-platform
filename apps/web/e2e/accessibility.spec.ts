@@ -8,11 +8,19 @@ import {
 } from "./support/checks.js";
 import {
   confirmedAccount,
+  emailedLink,
   expect,
   logInThroughScreen,
   test,
   type Stack,
 } from "./support/fixtures.js";
+import { newAddress } from "./support/mail.js";
+import {
+  createOrganization,
+  expectCleanScreen,
+  inviteThroughScreen,
+  title,
+} from "./support/organizations.js";
 
 // The real-browser accessibility pass (auth stop 8a; ADR 0013 D6; ADR 0009 rule 8; the landing row "The real-browser accessibility
 // pass"): every auth screen, in the states a person sees, at 390 px (a phone) and 760 px (a small tablet), checked with axe INCLUDING
@@ -221,5 +229,128 @@ test.describe("the controls: a broken page must be reported", () => {
     expect(focus.stops).toBeGreaterThan(0);
     expect(focus.findings.length).toBeGreaterThanOrEqual(focus.stops);
     expect(focus.findings.join("\n")).toContain("outline none");
+  });
+});
+
+// Orgs-and-invites stop 7: every new screen of the step, in the indigo identity, at 390 and 760 px, with axe INCLUDING colour contrast, the
+// horizontal scroll and the focus ring (not inside an open modal, where Tab is trapped in the dialog). One walk per width, as a person
+// moves through them, because each screen needs the one before it (an organization, an invitation, its email). The undecided reasons each
+// check accepts are the existing specs' stated limits, named at the call (support/organizations.ts).
+for (const width of WIDTHS) {
+  test.describe(`at ${width} px, the organization screens`, () => {
+    test.use({ viewport: { width, height: HEIGHT } });
+
+    test("landing, create, overview, settings, members, invitations, the invite and revoke dialogs, the chooser and the accept page", async ({
+      page,
+      browser,
+      stack,
+    }) => {
+      test.setTimeout(180_000);
+      const SELECT = ["nonBmp"];
+      const MODAL = ["nonBmp", "bgOverlap", "elmPartiallyObscuring"];
+      await signIn(page, stack);
+
+      await page.goto("/");
+      await expect(title(page, "Create an organization")).toBeVisible();
+      await expectCleanScreen(page);
+
+      const name = `A11y ${stack.runTag} ${width}`;
+      await createOrganization(page, name);
+      await expectCleanScreen(page, SELECT);
+
+      const nav = page.getByRole("navigation", { name: "Organization" });
+      await nav.getByRole("link", { name: "Settings" }).click();
+      await expect(page.getByLabel(/^Organization name/)).toHaveValue(name);
+      await expectCleanScreen(page, SELECT);
+
+      await nav.getByRole("link", { name: "Members" }).click();
+      await expect(page.getByRole("button", { name: "Leave the organization" })).toBeDisabled();
+      await expectCleanScreen(page, SELECT);
+
+      await nav.getByRole("link", { name: "Invitations" }).click();
+      await expect(page.getByRole("heading", { name: "No invitations waiting" })).toBeVisible();
+      await expectCleanScreen(page, SELECT);
+
+      await page.getByRole("button", { name: "Invite someone" }).click();
+      await expect(page.getByRole("dialog", { name: "Invite someone" })).toBeVisible();
+      await expectCleanScreen(page, MODAL, { focusRing: false });
+      await page.getByRole("button", { name: "Cancel" }).click();
+
+      const invitee = newAddress(stack.runTag);
+      await inviteThroughScreen(page, invitee, "Viewer");
+      await expectCleanScreen(page, SELECT);
+      const { link } = await emailedLink(
+        stack,
+        invitee,
+        "You have been invited to a workspace",
+        "/invitations/accept",
+      );
+
+      await page.getByRole("button", { name: `Revoke the invitation to ${invitee}` }).click();
+      await expect(
+        page.getByRole("alertdialog", { name: "Revoke this invitation?" }),
+      ).toBeVisible();
+      await expectCleanScreen(page, MODAL, { focusRing: false });
+      await page.getByRole("button", { name: "Cancel" }).click();
+
+      await createOrganization(page, `${name} second`);
+      await page.goto("/organizations");
+      await expect(title(page, "Choose an organization")).toBeVisible();
+      await expectCleanScreen(page);
+
+      // The accept page for a signed-in account that is not the invited one.
+      await page.goto(link);
+      await expect(title(page, `Join ${name}`)).toBeVisible();
+      await expectCleanScreen(page);
+
+      // The accept page signed out (register), and a bad link, in a browser of their own.
+      const other = await browser.newContext({ viewport: { width, height: HEIGHT } });
+      const guest = await other.newPage();
+      await guest.goto(link);
+      await expect(title(guest, `Join ${name}`)).toBeVisible();
+      await expectCleanScreen(guest);
+      await guest.goto(`/invitations/accept#token=${unknownToken()}`);
+      await expect(title(guest, "This invitation cannot be used")).toBeVisible();
+      // This page has NO Tab stop by design (stop 6b: every bad link is the one message and nothing else; its alert is not a Tab stop),
+      // so the focus-ring walk has nothing to visit and would report "Tab reached no element". Axe and the scroll still run. That it is a
+      // dead end with no way onward is a landing row for the polish step (note N388).
+      await expectCleanScreen(guest, [], { focusRing: false });
+      await expect(guest.locator("a, button, input, select, textarea, [tabindex='0']")).toHaveCount(
+        0,
+      );
+      await other.close();
+    });
+  });
+}
+
+test.describe("the controls, on an organization screen", () => {
+  test.use({ viewport: { width: 390, height: HEIGHT } });
+
+  test("low-contrast text on the members screen is a color-contrast violation, and a wide element there is a horizontal scroll", async ({
+    page,
+    stack,
+  }) => {
+    await signIn(page, stack);
+    await createOrganization(page, `Control ${stack.runTag}`);
+    await page
+      .getByRole("navigation", { name: "Organization" })
+      .getByRole("link", { name: "Members" })
+      .click();
+    await expect(title(page, "Members")).toBeVisible();
+    await page.evaluate(() => {
+      const text = document.createElement("p");
+      text.id = "control-low-contrast-members";
+      text.textContent = "This sentence is too pale to read.";
+      text.style.color = "rgb(200, 200, 200)";
+      document.body.append(text);
+      const wide = document.createElement("div");
+      wide.id = "control-overflow-members";
+      wide.style.width = "600px";
+      wide.style.height = "1px";
+      document.body.append(wide);
+    });
+    const axe = await axeFindings(page);
+    expect(axe.findings.join("\n")).toContain("#control-low-contrast-members");
+    expect((await overflowFindings(page)).join("\n")).toContain("div#control-overflow-members");
   });
 });

@@ -11,6 +11,7 @@ import { PASSWORD_HINT, passwordProblem } from "../forms/password.js";
 import { useSubmission } from "../forms/use-submission.js";
 import { organizationPage, PATHS } from "../navigation/paths.js";
 import { queryKeys } from "../queries/keys.js";
+import { markJoined } from "../queries/query-client.js";
 import { useSession } from "../session/session.js";
 import {
   forgetFragmentToken,
@@ -80,6 +81,7 @@ function AcceptAsSignedIn({
     try {
       const { organizationId } = await client.joinFromInvitation({ token });
       forgetFragmentToken();
+      if (session.status === "signed-in") markJoined(queryClient, session.user.id, organizationId);
       // The caller's list of organizations is the one query this changes (stop 6b's cache rule).
       if (session.status === "signed-in")
         await queryClient.invalidateQueries({

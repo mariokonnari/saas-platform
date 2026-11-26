@@ -746,3 +746,39 @@ flowchart TD
 - **Περίληψη:** ο server στέλνει πλέον, για κάθε γραμμή μέλους και πρόσκλησης, την ετικέτα του ρόλου και τις ενέργειες που επιτρέπονται στον καλούντα, υπολογισμένες στους κοινούς view builders με τους κοινούς κανόνες· η απάντηση του membership δίνει τους ρόλους που μπορεί να προσκαλέσει (ποτέ owner). Το web μόνο εμφανίζει. Ο server αποφασίζει ξανά σε κάθε αλλαγή (403, 409).
 
 **The original text and diagrams above are unchanged.**
+
+### 2026-11-26: stop 7, what "not sent" can mean on the invitations list
+
+- **What was found.** D15 says the invitations list shows "Not sent" when the row has no token hash, meaning the inviter was removed or lost `invitation:create` before the job ran. Stop 7's browser journey found that every NEW invitation is in that state too, for the moment between the `201` and the job (the job sets the hash when it sends), and the screen of stop 6b said "Not sent: the person who invited can no longer invite" for every fresh invitation. The jsdom tests had not seen it: their fake API made invitations `sent` by default.
+- **What changed.** The API is unchanged: it sends one boolean, `sent`, and cannot tell the two cases apart without a new field. The screen's words are now true in both cases: the state is "Not sent yet", with "The email is on its way. If it never arrives, the person who invited may no longer be allowed to invite: revoke it and invite again." D15's behaviour (nothing is sent for a removed inviter) is unchanged and still tested (`packages/db/test/invitation-email.test.ts`, the removed-actor case).
+- **Not done (stated):** telling the two cases apart (for example a `notSentReason`, or the job's outcome on the row) would be a new column and a decision; nothing in this step needs it, and the words no longer claim either case.
+- **Caused by:** the browser journey of stop 7 (brief note N388).
+- **Diagram:** the states of a row and what the list says (source: [docs/diagrams/0014-invitation-states.mmd](../diagrams/0014-invitation-states.mmd)).
+
+```mermaid
+%% ADR 0014 amendment of 2026-11-26 (orgs-and-invites stop 7): what the invitations list says for each state of a row, and why "Not sent
+%% yet" covers two cases the API does not tell apart. Source of the diagram embedded in the ADR.
+flowchart TD
+    C["POST …/invitations: the row is written, token_hash NULL; the job is enqueued in the same transaction"]
+    W["between the 201 and the job: sent = false, for a moment"]
+    J{"The job runs (the worker):<br/>verifyActor(invited_by), may the inviter still invite? (D15)"}
+    S["token_hash set, the email sent: sent = true"]
+    N["nothing sent: token_hash stays NULL, sent = false, for good"]
+    E{"Any row: expires_at passed?"}
+    T{"sent?"}
+
+    C --> W --> J
+    J -->|yes| S
+    J -->|no| N
+    W --> E
+    S --> E
+    N --> E
+    E -->|yes| L3["The list: Expired"]
+    E -->|no| T
+    T -->|true| L1["The list: Pending"]
+    T -->|false| L2["The list: Not sent yet, and 'The email is on its way. If it never arrives, the person who invited may no longer be<br/>allowed to invite: revoke it and invite again.' (the API sends one boolean, so the words are true in both cases)"]
+```
+
+- **Περίληψη:** μια καινούργια πρόσκληση δεν έχει ακόμη σταλεί για λίγα δευτερόλεπτα, όπως και μια πρόσκληση που δεν θα σταλεί ποτέ επειδή ο προσκαλών αφαιρέθηκε· το API δεν τις ξεχωρίζει, οπότε η λίστα λέει πλέον «Not sent yet» με λόγια αληθινά και για τις δύο περιπτώσεις.
+
+**The original text and diagrams above are unchanged.**

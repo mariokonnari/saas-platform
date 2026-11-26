@@ -1,6 +1,7 @@
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ApiClient } from "../api/client.js";
 import { queryKeys } from "./keys.js";
+import { markLeft } from "./query-client.js";
 
 // The organization queries and mutations (orgs-and-invites stop 6a). Each query's key comes from keys.ts and carries the user and, for an
 // organization's data, the organization; each mutation names its organization in `meta`, so a 404 it gets follows the rule of
@@ -104,6 +105,9 @@ export function useLeave(client: ApiClient, userId: string, organizationId: stri
     meta: { organizationId },
     mutationFn: () => client.leave(organizationId),
     onSuccess: async () => {
+      // Marked BEFORE the removal: a query of this organization re-created while its layout is still mounted gets the 404, which is
+      // then the expected answer and not a lost membership (note N393).
+      markLeft(queryClient, userId, organizationId);
       queryClient.removeQueries({ queryKey: queryKeys.organization(userId, organizationId) });
       await queryClient.invalidateQueries({ queryKey: queryKeys.myOrganizations(userId) });
     },

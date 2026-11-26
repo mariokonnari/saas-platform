@@ -1,7 +1,7 @@
 import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
 import type { ApiClient } from "../api/client.js";
 import { ApiError } from "../api/errors.js";
-import { isMembershipKey, organizationOfKey } from "./keys.js";
+import { isMembershipKey, organizationOfKey, queryKeys } from "./keys.js";
 
 // The app's query client (orgs-and-invites stop 6a; D12, note N323), and the one rule for a 404 (the owner's decision, note N373).
 //
@@ -25,6 +25,30 @@ export interface AppQueryClientOptions {
   client: ApiClient;
   /** The membership of this organization is gone: the cache is already cleared when this is called. */
   onMembershipLost: (organizationId: string) => void;
+}
+
+/**
+ * The organizations each query client's person has LEFT on purpose in this page (orgs-and-invites stop 7, note N393). Leaving removes the
+ * organization's queries while its layout may still be mounted for a moment; a query re-created there would get the 404 (the membership
+ * is gone, by the person's own choice), and the rule below would clear the cache and send them to the chooser saying the organization
+ * "is not available", racing the landing the leave navigates to. Two defences: the organization's queries get the default
+ * `enabled: false`, so a query re-created there does not fetch at all (no request, no 404); and a 404 for an organization in this set is
+ * the expected answer, ignored. The first was added when the stricter test still saw the two requests under load (note N393).
+ */
+const left = new WeakMap<QueryClient, Set<string>>();
+
+/** Records that the person left this organization (the leave mutation calls it before it removes the organization's queries). */
+export function markLeft(queryClient: QueryClient, userId: string, organizationId: string): void {
+  const set = left.get(queryClient) ?? new Set<string>();
+  set.add(organizationId);
+  left.set(queryClient, set);
+  queryClient.setQueryDefaults(queryKeys.organization(userId, organizationId), { enabled: false });
+}
+
+/** The person joined this organization again (accepting an invitation): its queries fetch, and its 404s follow the rule, again. */
+export function markJoined(queryClient: QueryClient, userId: string, organizationId: string): void {
+  left.get(queryClient)?.delete(organizationId);
+  queryClient.setQueryDefaults(queryKeys.organization(userId, organizationId), { enabled: true });
 }
 
 export function createAppQueryClient({
@@ -56,6 +80,7 @@ export function createAppQueryClient({
   const onNotFound = (error: unknown, organizationId: string | undefined, membership: boolean) => {
     if (!(error instanceof ApiError && error.kind === "not_found")) return;
     if (organizationId === undefined) return;
+    if (left.get(queryClient)?.has(organizationId) === true) return;
     if (membership) lost(organizationId);
     else void askMembership(organizationId);
   };

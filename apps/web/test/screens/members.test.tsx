@@ -194,6 +194,23 @@ describe("changes, their answers, and the cache", () => {
     await findPage("Create an organization");
     expect(api.to(`DELETE /api/organizations/${a.id}/membership`)).toHaveLength(1);
     expect(pathOf(view.router)).toBe("/organizations/new");
+    // The race found in stop 7's final run (note N393): nothing of the organization just left is asked again after the DELETE (a
+    // refetch would get the 404 and the 404 rule would send the person to the chooser saying the organization "is not available"),
+    // and nothing of it is left in the cache.
+    const afterDelete = api.requests.slice(
+      api.requests.findIndex((r) => r.method === "DELETE" && r.path.endsWith("/membership")) + 1,
+    );
+    expect(
+      afterDelete.filter((r) => r.path.includes(`/organizations/${a.id}/`)).map((r) => r.path),
+    ).toEqual([]);
+    expect(screen.queryByText(/That organization is not available/)).toBeNull();
+    // Nothing of it holds data (a disabled query object re-created by the layout may stay until garbage collection, empty and asking nothing).
+    expect(
+      view.queryClient
+        .getQueryCache()
+        .getAll()
+        .filter((query) => query.queryKey.includes(a.id) && query.state.data !== undefined),
+    ).toEqual([]);
   });
 
   it("control: a refused change (403: the role changed meanwhile) is said in words, and nothing is claimed done", async () => {

@@ -57,8 +57,11 @@ describe("the invitations screen", () => {
     expect(
       within(rowOf(expired.email)).getByText("Expired", { selector: "span.rounded-pill, span" }),
     ).toBeTruthy();
-    expect(within(rowOf(unsent.email)).getByText("Not sent")).toBeTruthy();
-    expect(rowOf(unsent.email).textContent).toContain("Revoke it and invite again.");
+    // Not sent yet: true both a moment after any invitation and when the inviter can no longer invite (D15), which the API does not tell
+    // apart; the words claim neither case alone (note N388).
+    expect(within(rowOf(unsent.email)).getByText("Not sent yet")).toBeTruthy();
+    expect(rowOf(unsent.email).textContent).toContain("If it never arrives");
+    expect(rowOf(unsent.email).textContent).not.toContain("can no longer invite.");
     for (const email of [pending.email, expired.email, unsent.email]) {
       expect(
         within(rowOf(email)).getByRole("button", { name: `Revoke the invitation to ${email}` }),

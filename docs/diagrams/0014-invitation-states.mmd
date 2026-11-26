@@ -1,0 +1,21 @@
+%% ADR 0014 amendment of 2026-11-26 (orgs-and-invites stop 7): what the invitations list says for each state of a row, and why "Not sent
+%% yet" covers two cases the API does not tell apart. Source of the diagram embedded in the ADR.
+flowchart TD
+    C["POST …/invitations: the row is written, token_hash NULL; the job is enqueued in the same transaction"]
+    W["between the 201 and the job: sent = false, for a moment"]
+    J{"The job runs (the worker):<br/>verifyActor(invited_by), may the inviter still invite? (D15)"}
+    S["token_hash set, the email sent: sent = true"]
+    N["nothing sent: token_hash stays NULL, sent = false, for good"]
+    E{"Any row: expires_at passed?"}
+    T{"sent?"}
+
+    C --> W --> J
+    J -->|yes| S
+    J -->|no| N
+    W --> E
+    S --> E
+    N --> E
+    E -->|yes| L3["The list: Expired"]
+    E -->|no| T
+    T -->|true| L1["The list: Pending"]
+    T -->|false| L2["The list: Not sent yet, and 'The email is on its way. If it never arrives, the person who invited may no longer be<br/>allowed to invite: revoke it and invite again.' (the API sends one boolean, so the words are true in both cases)"]

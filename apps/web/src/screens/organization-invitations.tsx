@@ -25,7 +25,7 @@ import { ErrorPage } from "./states.js";
 // server sent and decides nothing by a role (the owner's decision N380):
 //
 //   no invitation:read     not in the navigation, and opened by its address a sentence and no request (R23)
-//   the list               each pending invitation: the address, the role's label, its state in words (Pending, Expired, Not sent: D15),
+//   the list               each pending invitation: the address, the role's label, its state in words (Pending, Expired, Not sent yet),
 //                          the expiry; revoke (an alert dialog that starts on Cancel, R25) only where `canRevoke`
 //   invite                 only with invitation:create and at least one of `invitableRoles` (never owner, D4): a dialog with the address
 //                          and a Select of exactly those roles; the 409s (already a member, already invited) in words INSIDE the dialog
@@ -37,7 +37,10 @@ const dateFormat = new Intl.DateTimeFormat("en", { dateStyle: "medium" });
 
 function stateOf(invitation: InvitationView): string {
   if (invitation.expired) return "Expired";
-  if (!invitation.sent) return "Not sent";
+  // `sent` is false until the job has set the link's token: for a moment after every invitation, and for good when the inviter could no
+  // longer invite by the time the job ran (D15). The API does not tell the two apart, so the words are true for both (found in stop 7's
+  // browser journey: the first words claimed the second case for every fresh invitation, note N388).
+  if (!invitation.sent) return "Not sent yet";
   return "Pending";
 }
 
@@ -218,7 +221,8 @@ export function OrganizationInvitationsPage() {
               </div>
               {!invitation.sent && !invitation.expired ? (
                 <p className="text-small text-muted">
-                  Not sent: the person who invited can no longer invite. Revoke it and invite again.
+                  The email is on its way. If it never arrives, the person who invited may no longer
+                  be allowed to invite: revoke it and invite again.
                 </p>
               ) : null}
               {invitation.canRevoke ? (
