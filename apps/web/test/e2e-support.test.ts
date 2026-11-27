@@ -150,12 +150,15 @@ describe("the database URLs leave Playwright's environment before its test worke
     expect(firstStatement?.trim()).toBe(
       "const databaseEnv = databaseStepEnv({ ...osEnv(), ...takeDatabaseUrls() });",
     );
-    const calls = [...setup.matchAll(/databaseStep\(\[[^\]]*\](, [a-zA-Z]+)?\)/g)].map(
+    const calls = [...setup.matchAll(/databaseStep\(\[[^\]]*\](, [a-zA-Z()]+)*\)/g)].map(
       (match) => match[0],
     );
+    // The seed (the account pool) and the rate-limit read (the budget) use the same copy, and the seed's passwords go on its standard input.
     expect(calls).toEqual([
+      'databaseStep(["rate-limits", runId], databaseEnv)',
       'databaseStep(["drop", runId], databaseEnv)',
       'databaseStep(["create"], databaseEnv)',
+      'databaseStep(["seed", runId], databaseEnv, seedInput(pool))',
     ]);
     expect(setup).not.toMatch(/databaseStepEnv\(\)/);
   });
@@ -191,7 +194,9 @@ describe("every run keeps its evidence in a folder of its own (note N247)", () =
     const setup = readFileSync(path.join(e2eRoot, "support/global-setup.ts"), "utf8");
     expect(config).toContain('outputDir: path.join(evidence, "artifacts")');
     expect(config).toContain('outputFile: path.join(evidence, "results.json")');
-    expect(setup).toContain('path.join(runDir(path.join(repoRoot, "reports", "e2e")), "logs")');
+    // The run's folder, once; the logs (and the budget and the pool's claims, the housekeeping pull request) inside it.
+    expect(setup).toContain('const runFolder = runDir(path.join(repoRoot, "reports", "e2e"));');
+    expect(setup).toContain('const logDir = path.join(runFolder, "logs");');
     for (const text of [config, setup]) {
       expect(text).not.toMatch(/reports\/e2e\/(artifacts|logs|results)|"e2e", "logs"\)/);
     }

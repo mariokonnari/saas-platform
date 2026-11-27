@@ -1,10 +1,11 @@
 import type { Page } from "@playwright/test";
 import {
-  confirmedAccount,
   emailedLink,
   expect,
   logInThroughScreen,
   newPassword,
+  submitInvitationRegister,
+  submitLogin,
   test,
 } from "./support/fixtures.js";
 import { historyUrls, openLinkAndCheckScrub } from "./support/history.js";
@@ -14,7 +15,7 @@ import { createOrganization, inviteThroughScreen, title } from "./support/organi
 // The organizations journey in a real browser (orgs-and-invites stop 7), against the real API, worker, database and Mailpit and the
 // production build, as every spec of this suite: its own database, its own Mailpit messages, the evidence of a failed run kept.
 //
-// An owner signs up, creates an organization and invites an address; in a SECOND browser context the invitee opens the Mailpit link, sees
+// An owner (an account of the seeded pool) creates an organization and invites an address; in a SECOND browser context the invitee opens the Mailpit link, sees
 // only the organization's name and the role, registers, logs in and lands inside the organization; the owner changes the new member's role
 // and removes them; the removed member's next request lands on the chooser. Checked on the way: the accept token leaves the address bar
 // and every history entry before the page is used, and is in no request URL; the invited address appears on no page of the invitee's and
@@ -30,9 +31,9 @@ test("the organizations journey: create, invite, the link in a second browser, r
   page,
   browser,
   stack,
+  account: owner,
 }) => {
   test.setTimeout(180_000);
-  const owner = await confirmedAccount(stack, page.context().request);
   const organizationName = `Journey ${stack.runTag}`;
   const invitee = { name: "Ivy Invitee", email: newAddress(stack.runTag), password: newPassword() };
 
@@ -99,7 +100,7 @@ test("the organizations journey: create, invite, the link in a second browser, r
   await test.step("the invitee registers, logs in, and lands inside the organization", async () => {
     await guest.getByLabel(/^Name/).fill(invitee.name);
     await guest.getByLabel(/^Password/).fill(invitee.password);
-    await guest.getByRole("button", { name: "Create account and join" }).click();
+    await submitInvitationRegister(guest);
     await expect(title(guest, "Log in")).toBeVisible();
     await expect(
       guest.getByText("Your account is ready and you have joined the organization."),
@@ -107,7 +108,7 @@ test("the organizations journey: create, invite, the link in a second browser, r
     seen.push(await textOf(guest));
     await guest.getByLabel(/^Email/).fill(invitee.email);
     await guest.getByLabel(/^Password/).fill(invitee.password);
-    await guest.getByRole("button", { name: "Log in" }).click();
+    await submitLogin(guest);
     await expect(title(guest, organizationName)).toBeVisible();
     expect(new URL(guest.url()).pathname).toMatch(/^\/organizations\/[0-9a-f-]{36}$/);
     seen.push(await textOf(guest));

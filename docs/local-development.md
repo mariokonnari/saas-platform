@@ -87,9 +87,12 @@ docker compose exec postgres psql -U saas_dev -d saas_dev -c "SELECT version();"
 Stop the services:
 
 ```powershell
+docker compose stop        # stops both and KEEPS them stopped (see "They restart on their own" below)
 docker compose down        # stops and removes the containers; the database volume (your data) stays
 docker compose down -v     # also deletes the database volume: a fresh, empty database next time
 ```
+
+**They restart on their own.** Both services have `restart: unless-stopped` in `compose.yaml` (since the projects step's housekeeping pull request; brief, note N401). Everyday analogy: a machine on the bench that switches itself back on after a power cut, but stays off when you switched it off yourself. Docker starts a container again when it crashes and when Docker Desktop starts (after the computer slept or rebooted), so a test run no longer fails with `ECONNREFUSED 127.0.0.1:54320` because the database stopped overnight. It does **not** start one you stopped: after `docker compose stop` (or `docker compose stop postgres`), the container stays stopped until your next `docker compose up -d --wait` or `docker compose start`, also across a restart of Docker Desktop. To stop them for good, run `docker compose stop` or `docker compose down`. To see the policy: `docker inspect --format "{{.Name}} {{.HostConfig.RestartPolicy.Name}}" saas-platform-postgres-1 saas-platform-mailpit-1` prints `unless-stopped` for both. Two limits: nothing starts them if Docker Desktop itself is not running (set it to start at login if you want them back after a reboot), and the policy is for this machine only: CI's service containers do not read `compose.yaml`.
 
 ## Running the apps
 
@@ -405,12 +408,15 @@ The suite reads `ADMIN_DATABASE_URL` and the three role URLs from your environme
 **What you see.** No window opens (headless). After about 20 seconds of setup, one line per test, for example:
 
 ```text
-Running 40 tests using 1 worker
-  ok  1 [chromium] › e2e\accessibility.spec.ts:112:7 › at 390 px › sign-up: axe with colour contrast, no horizontal scroll, a focus ring on every Tab stop (3.0s)
+Running 43 tests using 1 worker
+  ok  1 [chromium] › e2e\accessibility.spec.ts:141:9 › at 390 px › sign-up: axe with colour contrast, no horizontal scroll, a focus ring on every Tab stop (2.6s)
   ...
-  ok 40 [chromium] › e2e\organizations.spec.ts:29:1 › the organizations journey: create, invite, the link in a second browser, register, join, change the role, remove, and the chooser (9.2s)
+  ok 43 [chromium] › e2e\organizations.spec.ts:30:1 › the organizations journey: create, invite, the link in a second browser, register, join, change the role, remove, and the chooser (8.0s)
 
-  40 passed (2.8m)
+rate-limit budget of this run (from 127.0.0.1; D1 = A, N398):
+  ... (the table of "The rate-limit budget" below)
+
+  43 passed (2.6m)
 ```
 
 and exit code 0. A failure prints the step and the assertion, and keeps a **trace and a screenshot of that test only**. **Every run has an evidence folder of its own**, `reports/e2e/runs/<UTC time>-<random>/` (git-ignored, like all of `reports/`): `artifacts/` (the trace, the screenshot and `error-context.md` of each failed test), `logs/` (`api.log`, `worker.log` and `web.log` of that run) and `results.json`. A run that does not pass ends with "This run did not pass ... Its evidence is kept in <the folder>"; `reports/e2e/last-run.txt` names the latest folder whatever the result. No later run writes to or deletes an earlier run's folder, so delete old ones yourself when you no longer need them. Open a trace with `pnpm --filter "@saas/web" exec playwright show-trace <the trace.zip path it prints>`. (Before this, every run emptied one shared folder, and one failure of this stop lost its trace that way: brief, note N247.)
@@ -418,13 +424,28 @@ and exit code 0. A failure prints the step and the assertion, and keeps a **trac
 **What it starts, and how it is stopped.** `apps/web/e2e/support/global-setup.ts`, in this order, each step waiting on a condition with a time limit:
 
 0. **First, the database URLs leave its own environment:** the setup keeps a copy of the four for step 1 and its teardown, and deletes them from Playwright's environment, so the test workers Playwright starts afterwards hold none of them (`e2e/environment.spec.ts` checks it in a real worker; auth stop 8b, note N252).
-1. **A database of its own:** `node packages/db/dist/test/support/e2e-database.js create` makes an empty database, sets the roles as `ops bootstrap` does, runs the real `ops migrate`, and clones it (`saas_test_<run>_<random>`). It is never your `saas_dev`, and the suite refuses to start on any other name. Only this step sees the admin and migration URLs.
+1. **A database of its own:** `node packages/db/dist/test/support/e2e-database.js create` makes an empty database, sets the roles as `ops bootstrap` does, runs the real `ops migrate`, and clones it (`saas_test_<run>_<random>`). It is never your `saas_dev`, and the suite refuses to start on any other name. Only this step sees the admin and migration URLs. Then `e2e-database.js seed <run id>` seeds the account pool into it (see "The accounts" below), with the same copy of the URLs.
 2. **The compiled API** on `127.0.0.1:3190`, with that database's runtime URL, `APP_BASE_URL=http://127.0.0.1:5190` and a rate-limit key made for this run.
 3. **The compiled worker**, with the same runtime URL and Mailpit's SMTP port (it sends the suite's emails).
 4. **`vite preview`** on `127.0.0.1:5190`: the production build in `apps/web/dist`, made by `pnpm build` (the command CI's Build step runs: `tsc -b`, then each workspace's `build` script, which for the web app is `vite build`), with the same `/api` proxy and `Referrer-Policy` header as the dev server. The setup refuses a build that is missing or older than the web sources.
 5. **A Vite dev server** on `127.0.0.1:5191`, for the `/design` checks only.
 
-Each process starts from an empty environment plus `PATH` and the Windows system variables, so nothing else in your shell reaches it. The ports are not the development ones, so the suite runs beside `pnpm dev`; other free ports are set with `E2E_API_PORT`, `E2E_WEB_PORT` and `E2E_DESIGN_PORT`. At the end, **also when a test fails**, the teardown stops the four processes (on Windows `kill()` ends them at once; on Linux they get SIGTERM first), drops the database and its template, and deletes from Mailpit the messages sent to this run's addresses (`e2e-<run>-...@e2e.example.test`) and no others. If the run is killed outright (the terminal closed), a process may be left holding its port (the next run then fails at once, naming the port: end it in Task Manager), and the database is swept by the next run once it is an hour old and unused.
+Each process starts from an empty environment plus `PATH` and the Windows system variables, so nothing else in your shell reaches it. The ports are not the development ones, so the suite runs beside `pnpm dev`; other free ports are set with `E2E_API_PORT`, `E2E_WEB_PORT` and `E2E_DESIGN_PORT`. At the end, **also when a test fails**, the teardown stops the four processes (on Windows `kill()` ends them at once; on Linux they get SIGTERM first), prints the rate-limit budget (below), drops the database and its template, and deletes from Mailpit the messages sent to this run's addresses (`e2e-<run>-...@e2e.example.test`) and no others. If the run is killed outright (the terminal closed), a process may be left holding its port (the next run then fails at once, naming the port: end it in Task Manager), and the database is swept by the next run once it is an hour old and unused.
+
+**The accounts: a seeded pool, one per test** (the projects step's housekeeping pull request; brief, notes N396 to N401). Every request of the suite comes from `127.0.0.1`, and the API allows 10 sign-ups an hour from one address, so the suite does not sign up an account for each test any more. Right after step 1 below, the setup seeds 16 verified accounts into the run's database with `e2e-database.js seed <run id>`: the addresses (with the run's tag) and run-time passwords go to its **standard input**, never on the command line; it hashes them with the API's own hasher (`apps/api/dist/test/support/hash-passwords.js`, run as its child, with no database URL) and stores each through the data layer's sign-up and verify functions. The test workers get only the addresses and passwords (`E2E_ACCOUNT_POOL`). A test that needs an account asks for the `account` fixture and gets one nobody else has (a claim file created exclusively in the run's folder); if all 16 are claimed, the test fails with "the account pool is empty ... Raise ACCOUNT_POOL_SIZE", never with a 429. Only the auth journey signs up through the form, and the production limits are unchanged.
+
+**The rate-limit budget.** Every call of the suite that uses up a per-address limit (log in, sign up, verify, forgot password, resend, reset, and the invitation link's preview and register) is made by a helper in `e2e/support/fixtures.ts` that first records it in the run's ledger. The call that would go past a limit is refused before it is sent, with a message that names the limit. At the end, the teardown reads what the API itself counted (the run's `rate_limits` rows), prints this table, and fails the run if any line's `ledger` and `measured` differ:
+
+```text
+rate-limit budget of this run (from 127.0.0.1; D1 = A, N398):
+bucket                   limit  window  ledger  measured  headroom
+login-address            30     15 min  17      17        13
+sign-up-address          10     60 min  1       1         9
+...
+account pool: 10 of 16 claimed
+```
+
+`headroom` is how many more calls of that kind one run may make. The table is also saved as `rate-budget.txt` in the run's folder. **When you add a test**, take the `account` fixture instead of signing up, and log in with `logInThroughScreen` or `submitLogin` (never a click on "Log in" yourself: `apps/web/test/e2e-pool-and-ledger.test.ts` finds that). If the teardown says a bucket's rows differ from the ledger, the message names the bucket: a call is being made that no helper declares.
 
 **At CI's speed on a fast machine.** `E2E_CPU_THROTTLE=4 pnpm e2e` (PowerShell: `$env:E2E_CPU_THROTTLE = "4"` first) runs every test's page with Chromium's CPU throttled fourfold. Unset, nothing changes. It exists because a failure of CI's slower runner did not show here until the timing was measured (brief, note N395); the checks now wait for the screen to be still before axe measures.
 

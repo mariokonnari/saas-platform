@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, type Stack } from "./fixtures.js";
+import { expect, gotoSpending, type Stack } from "./fixtures.js";
 
 // The history checks of an emailed link (auth stop 8a; moved here from journey.spec.ts in orgs-and-invites stop 7, so the organizations
 // journey runs the same checks on the invitation link: one copy, not two).
@@ -25,7 +25,8 @@ export async function openLinkAndCheckScrub(
   token: string,
   path: string,
 ) {
-  await page.goto(link);
+  // The accept page asks the preview route as it opens: declared in the ledger by gotoSpending (D1 = A).
+  await gotoSpending(page, link);
   await expect(page).toHaveURL(`${stack.origin}${path}`);
   expect(await page.evaluate(() => window.location.href)).toBe(`${stack.origin}${path}`);
   const history = await historyUrls(page);

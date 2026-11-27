@@ -459,6 +459,26 @@ describe("ADR 0008: the CI workflow, PostgreSQL service and Playwright", () => {
     expect(stackEnv).toContain('port(source, "MAILPIT_UI_PORT", 8025)');
   });
 
+  // The housekeeping pull request of the projects step (D0, N398; the landing row "The local compose services stop overnight", N363): both
+  // local services come back after a crash or a restart of Docker Desktop, and stay stopped after `docker compose stop`. Read per service
+  // block, as code (a commented-out line does not count), so a policy moved to the wrong service, deleted or weakened fails here.
+  it("restarts both local services unless they were stopped by hand (compose.yaml)", () => {
+    const compose = read("compose.yaml").split("\n");
+    const blockOf = (service: string): string[] => {
+      const start = compose.indexOf(`  ${service}:`);
+      expect(start, `the ${service} service`).toBeGreaterThan(-1);
+      const rest = compose.slice(start + 1);
+      const end = rest.findIndex((line) => /^ {0,2}\S/.test(line));
+      return (end === -1 ? rest : rest.slice(0, end)).filter(
+        (line) => line.trim() !== "" && !line.trim().startsWith("#"),
+      );
+    };
+    for (const service of ["postgres", "mailpit"]) {
+      const policies = blockOf(service).filter((line) => /^\s+restart:/.test(line));
+      expect(policies, service).toEqual(["    restart: unless-stopped"]);
+    }
+  });
+
   it("gives the service a health check and fake credentials, and shows the server version", () => {
     const check = jobs().get("check")!.join("\n");
     expect(check).toContain("--health-cmd");
