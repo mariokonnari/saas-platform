@@ -182,6 +182,9 @@ export const RATE_LIMIT_BUCKETS = {
   // ONE bucket for preview, accept and register (the ADR's one row): each answers whether a token is live, so together they are bounded
   // per client address; register also costs a password hash.
   "invitation-link-address": { key: "address", max: 30, windowSeconds: MINUTES_15 },
+  // Projects (ADR 0015 D3 = A, projects step stop 3): ONE bucket for create, rename and delete, per user. Every write records an audit
+  // event, and nothing else bounds how fast one member can fill the log; the number is a guess with no traffic data (the ADR's stated con).
+  "project-write-user": { key: "user", max: 120, windowSeconds: HOUR },
 } as const;
 
 export type RateLimitBucket = keyof typeof RATE_LIMIT_BUCKETS;

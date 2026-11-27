@@ -126,6 +126,7 @@ describe("a route's declaration", () => {
       "DELETE /organizations/:organizationId/invitations/:invitationId []",
       "DELETE /organizations/:organizationId/members/:userId []",
       "DELETE /organizations/:organizationId/membership []",
+      "DELETE /organizations/:organizationId/projects/:projectId [project-write-user]",
       "GET /auth/me []",
       "GET /health []",
       "GET /organizations []",
@@ -133,6 +134,8 @@ describe("a route's declaration", () => {
       "GET /organizations/:organizationId/invitations []",
       "GET /organizations/:organizationId/members []",
       "GET /organizations/:organizationId/membership []",
+      "GET /organizations/:organizationId/projects []",
+      "GET /organizations/:organizationId/projects/:projectId []",
       "GET /organizations/:organizationId/settings []",
       "HEAD /auth/me []",
       "HEAD /health []",
@@ -141,8 +144,11 @@ describe("a route's declaration", () => {
       "HEAD /organizations/:organizationId/invitations []",
       "HEAD /organizations/:organizationId/members []",
       "HEAD /organizations/:organizationId/membership []",
+      "HEAD /organizations/:organizationId/projects []",
+      "HEAD /organizations/:organizationId/projects/:projectId []",
       "HEAD /organizations/:organizationId/settings []",
       "PATCH /organizations/:organizationId/members/:userId []",
+      "PATCH /organizations/:organizationId/projects/:projectId [project-write-user]",
       "PATCH /organizations/:organizationId/settings []",
       "POST /auth/change-password [change-password-account]",
       "POST /auth/forgot-password [forgot-address,forgot-account]",
@@ -159,6 +165,7 @@ describe("a route's declaration", () => {
       "POST /limited [login-address,login-account]",
       "POST /organizations [organization-create-user]",
       "POST /organizations/:organizationId/invitations [invitation-create-organization,invitation-create-actor]",
+      "POST /organizations/:organizationId/projects [project-write-user]",
     ]);
   });
 });
@@ -364,7 +371,7 @@ describe("keyMaterial: every key kind under its own label (the owner's decision 
     expect(new Set(hashes).size).toBe(4);
   });
 
-  it("the real buckets use the four kinds; the user buckets are change password, invitation create per actor and organization create (stop 5), the organization bucket is invitation create", () => {
+  it("the real buckets use the four kinds; the user buckets are change password, invitation create per actor, organization create (stop 5) and project writes (projects stop 3), the organization bucket is invitation create", () => {
     const byKind = (kind: string) =>
       Object.entries(RATE_LIMIT_BUCKETS)
         .filter(([, bucket]) => bucket.key === kind)
@@ -373,6 +380,7 @@ describe("keyMaterial: every key kind under its own label (the owner's decision 
       "change-password-account",
       "invitation-create-actor",
       "organization-create-user",
+      "project-write-user",
     ]);
     expect(byKind("organization")).toEqual(["invitation-create-organization"]);
     expect(new Set(Object.values(RATE_LIMIT_BUCKETS).map((bucket) => bucket.key))).toEqual(

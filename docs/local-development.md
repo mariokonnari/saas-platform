@@ -728,6 +728,78 @@ Call Get "/organizations/$org/membership" $null $session2 $csrf2          # 404 
 | `400 invalid_or_expired_invitation` on the first preview | The token was not copied whole, or the invitation was revoked or has expired (7 days). |
 | `429 rate_limited` | A limit of ADR 0014: 20 invitations an hour per person, 50 a day per organization, 10 organizations a day per person, 30 link requests per 15 minutes per address. |
 
+## Try projects
+
+This walks the project routes ([ADR 0015](adr/0015-projects-and-audit-screen.md)) from **Windows PowerShell 5.1**: create, list, rename as the creator and as another member, and delete as an admin. *Written on 2026-11-27 from what the automated tests show (`packages/db/test/api-projects.test.ts`); not yet run by hand from start to end. If a step does not answer as written, the step is wrong: say so.*
+
+**Before you start.** Do "Try organizations and invitations" above up to and including step 7, and **stop before its step 8**, in the same PowerShell window: you need `Call`, `$org`, `$session` (you, the owner), and `$session2`, `$csrf2` and `$newId` (the invited person). The worker is not needed here.
+
+**1. Make the invited person a member again** (step 7 made them an admin). Should print `204`.
+
+```powershell
+Call Patch "/organizations/$org/members/$newId" @{ role = 'member' }
+```
+
+**2. As the owner, create a project, and see the list.** Should print `201` with `"createdByYou":true,"canRename":true,"canDelete":true`, then `200 {"projects":[...]}`. The same name again is `409 project_name_taken`; names are case-sensitive, so `'try project'` would be a different name.
+
+```powershell
+$created = Call Post "/organizations/$org/projects" @{ name = 'Try project' }; $created
+$projectId = ($created.Substring(4) | ConvertFrom-Json).id
+Call Get "/organizations/$org/projects"
+Call Post "/organizations/$org/projects" @{ name = 'Try project' }        # 409 project_name_taken
+```
+
+**3. As the member, list it.** Should print your project with `"createdByYou":false,"canRename":false,"canDelete":false`: a member sees every project, and the server says what they may do with each one.
+
+```powershell
+Call Get "/organizations/$org/projects" $null $session2 $csrf2
+```
+
+**4. As the member, rename the owner's project: refused.** Should print `403 {"error":{"code":"forbidden",...}}`, and the list still shows `Try project`. The member may rename only the projects they created.
+
+```powershell
+Call Patch "/organizations/$org/projects/$projectId" @{ name = 'Taken over' } $session2 $csrf2   # 403
+Call Get "/organizations/$org/projects/$projectId"                                           # still "Try project"
+```
+
+**5. As the member, create and rename their own project.** Should print `201`, then `200` with the new name and `"createdByYou":true`. The member cannot delete it (`403`): deleting is for admins and owners.
+
+```powershell
+$mine = Call Post "/organizations/$org/projects" @{ name = 'Member project' } $session2 $csrf2; $mine
+$mineId = ($mine.Substring(4) | ConvertFrom-Json).id
+Call Patch "/organizations/$org/projects/$mineId" @{ name = 'Member project, renamed' } $session2 $csrf2   # 200
+Call Delete "/organizations/$org/projects/$mineId" $null $session2 $csrf2                                 # 403
+```
+
+**6. As the owner, rename the member's project** (an owner or an admin renames any). Should print `200` with `"createdByYou":false`.
+
+```powershell
+Call Patch "/organizations/$org/projects/$mineId" @{ name = 'Renamed by the owner' }
+```
+
+**7. Make the member an admin, and delete as the admin.** Should print `204`, `204`, then `404` for the deleted project: the same `404` as an id that never existed or a project of another organization.
+
+```powershell
+Call Patch "/organizations/$org/members/$newId" @{ role = 'admin' }                          # 204
+Call Delete "/organizations/$org/projects/$projectId" $null $session2 $csrf2                 # 204
+Call Get "/organizations/$org/projects/$projectId"                                           # 404
+```
+
+**8. See the events.** As the owner, the audit log shows `project.created`, `project.renamed` and `project.deleted`, each with the project's id and never its name (ADR 0010 rule 14). The refused rename of step 4 and the 409 of step 2 recorded nothing.
+
+```powershell
+Call Get "/organizations/$org/audit-events"
+```
+
+You can now go back to step 8 of the section above (removing the invited person).
+
+| What you see | What it means |
+|---|---|
+| `403 forbidden` on a rename | A member renaming a project someone else created; a viewer gets it on every write. |
+| `404 not_found` | The id is not a project of this organization: it never existed, it was deleted, or it belongs to another organization. All three look the same. |
+| `409 project_name_taken` | Another project of this organization has exactly that name. |
+| `429 rate_limited` | ADR 0015 D3: 120 project writes (create, rename and delete together) an hour per person. |
+
 ## Checks
 
 Run from the repository root. `pnpm test` includes the `packages/db` tests, which use a real PostgreSQL: start it first with `docker compose up -d --wait`. They create and drop their own throwaway `spike_*` databases with the `ADMIN_DATABASE_URL` of your `.env` (the server's superuser), and some of them run the real `ops` command line against those databases with the three role URLs, so `apps/ops` has to be built: `pnpm test` builds first, and a test run by hand refuses to go on, with the command that fixes it, when TypeScript says the build is out of date. When the database is down they fail with a message that says so. They never skip.

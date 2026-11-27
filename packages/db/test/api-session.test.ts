@@ -16,7 +16,7 @@ import {
 } from "./support/api-server.js";
 import { spellings } from "./support/auth.js";
 import { trackClones, type CloneDatabase } from "./support/harness.js";
-import { addMember, newOrganization, newUser, openDatabase } from "./support/seed.js";
+import { addMember, newOrganization, newProject, newUser, openDatabase } from "./support/seed.js";
 
 // The session cookie and lookup, through the real API on a real database (auth stop 3b; ADR 0003, ADR 0013). The API runs as a child
 // process over real HTTP; sessions are made through the data layer as the runtime role; rows are backdated as the migration role, with no
@@ -335,6 +335,8 @@ describe("the route audit: no GET handler changes data", () => {
         "/organizations/:organizationId/invitations",
         "/organizations/:organizationId/members",
         "/organizations/:organizationId/membership",
+        "/organizations/:organizationId/projects",
+        "/organizations/:organizationId/projects/:projectId",
         "/organizations/:organizationId/settings",
       ]);
     },
@@ -347,9 +349,13 @@ describe("the route audit: no GET handler changes data", () => {
       const { user, cookie } = await newSession();
       const organization = await newOrganization(owner);
       await addMember(owner, organization.id, user.id, "owner");
+      // A project of that organization, so `GET …/projects/:projectId` (projects stop 3) reads a real row and answers 200.
+      const project = await newProject(owner, organization.id, user.id);
       const before = await fingerprint(owner);
       for (const url of await realGets()) {
-        const path = url.replace(":organizationId", organization.id);
+        const path = url
+          .replace(":organizationId", organization.id)
+          .replace(":projectId", project.id);
         expect((await api.request("GET", path, { headers: { cookie } })).status, url).toBe(200);
       }
       expect(await fingerprint(owner)).toEqual(before);

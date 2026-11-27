@@ -15,6 +15,7 @@ import { organizationGroup } from "./organizations/group.js";
 import { invitationRoutes } from "./organizations/invitations.js";
 import { memberRoutes } from "./organizations/members.js";
 import { myOrganizationRoutes } from "./organizations/my-organizations.js";
+import { projectRoutes } from "./organizations/projects.js";
 import { settingsRoutes } from "./organizations/settings.js";
 import { installRoutePolicy, ORGANIZATION_PREFIX } from "./route-policy.js";
 import { installSecurityHeaders } from "./security-headers.js";
@@ -118,6 +119,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         memberRoutes(options.database),
         invitationRoutes(options.database),
         settingsRoutes(options.database),
+        projectRoutes(options.database),
         ...(options.organizationPlugins ?? []),
       ],
     }),

@@ -149,6 +149,8 @@ describe("the rate limits (ADR 0013 D4)", () => {
       "invitation-create-actor": { key: "user", max: 20, windowSeconds: 3600 },
       "organization-create-user": { key: "user", max: 10, windowSeconds: 86_400 },
       "invitation-link-address": { key: "address", max: 30, windowSeconds: 900 },
+      // ADR 0015 D3 = A (projects step stop 3), its numbers written out.
+      "project-write-user": { key: "user", max: 120, windowSeconds: 3600 },
     });
     // The per-user bucket of change password (note N226), held to its numbers here.
     expect(RATE_LIMIT_BUCKETS["change-password-account"]).toEqual({
