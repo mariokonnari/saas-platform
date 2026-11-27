@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import path from "node:path";
 import {
   test as base,
   expect,
@@ -6,11 +6,23 @@ import {
   type BrowserContext,
   type Page,
 } from "@playwright/test";
+import {
+  CLAIMS_FOLDER,
+  claimAccount,
+  decodePool,
+  newPassword,
+  POOL_ACCOUNT_NAME,
+  POOL_VARIABLE,
+} from "./account-pool.js";
 import { trackRequests } from "./checks.js";
-import { fragmentToken, linkIn, messagesTo, messageText, newAddress } from "./mail.js";
+import { fragmentToken, linkIn, messagesTo, messageText } from "./mail.js";
+import { spend, type AddressBucket } from "./rate-ledger.js";
+import { RUN_DIR_VARIABLE } from "./stack-env.js";
 
 // What every spec of the browser suite shares (auth stop 8a): where the stack is (set by global-setup.ts), a run-time password (rule 15:
-// no file holds one), the emails, and an account made through the real API for the specs that need one but do not test sign-up.
+// no file holds one), the emails, an account of the seeded pool for each test that needs one but does not test sign-up (the housekeeping
+// pull request of the projects step, N396 to N398), and the helpers that make every call that consumes a per-address rate-limit bucket,
+// each declaring its call in the run's ledger first (rate-ledger.ts, D1 = A).
 
 export interface Stack {
   origin: string;
@@ -36,9 +48,33 @@ function stackFromEnv(baseURL: string | undefined): Stack {
   return { origin, mailpitApi, runTag, design };
 }
 
-export const test = base.extend<{ stack: Stack }>({
+export interface Account {
+  name: string;
+  email: string;
+  password: string;
+}
+
+export const test = base.extend<{ stack: Stack; account: Account }>({
   stack: async ({ baseURL }, use) => {
     await use(stackFromEnv(baseURL));
+  },
+  // One account of the seeded pool, verified, with its own password, claimed for this test alone (an exclusive file create in the run's
+  // folder, account-pool.ts). Set up only for a test that asks for it; an empty pool fails the test with a message that says so.
+  account: async ({ stack }, use, testInfo) => {
+    const runFolder = process.env[RUN_DIR_VARIABLE];
+    if (runFolder === undefined || runFolder === "") {
+      throw new Error(`${RUN_DIR_VARIABLE} is not set: run the suite with \`pnpm e2e\``);
+    }
+    const claimed = claimAccount(
+      decodePool(process.env[POOL_VARIABLE]),
+      path.join(runFolder, CLAIMS_FOLDER),
+      testInfo.titlePath.join(" > "),
+    );
+    // The pool's addresses carry the run's tag, so the teardown deletes their emails: one without it is not this run's pool.
+    if (!claimed.email.startsWith(`e2e-${stack.runTag}-`)) {
+      throw new Error("a pooled account's address does not carry this run's tag");
+    }
+    await use({ name: POOL_ACCOUNT_NAME, ...claimed });
   },
   // Every test's page counts its requests in flight from its first one, for the stillness wait of support/checks.ts (note N395).
   // E2E_CPU_THROTTLE (opt-in, unset in CI and by default): Chromium's CPU throttling rate for the test's page, to run a spec at roughly the
@@ -55,8 +91,7 @@ export const test = base.extend<{ stack: Stack }>({
 });
 export { expect };
 
-/** 24 base64url characters from 18 random bytes: within the policy (12 to 128), and in no list of common passwords. */
-export const newPassword = (): string => randomBytes(18).toString("base64url");
+export { newPassword };
 
 /** Waits (bounded, by asking again) for the one email to `address` with `subject`, and returns its text. */
 export async function emailTo(
@@ -97,38 +132,61 @@ export async function emailedLink(
   return { link: link ?? "", token: token ?? "" };
 }
 
-export interface Account {
-  name: string;
-  email: string;
-  password: string;
-}
-
 const writeHeaders = (stack: Stack) => ({ Origin: stack.origin });
 
-/**
- * An account made and confirmed through the real API, as a browser would (Origin set, JSON body): sign-up, the emailed verification
- * link, verify with a run-time password. For a spec that needs a signed-in page but is not about sign-up; journey.spec.ts does it all
- * through the screens.
- */
-export async function confirmedAccount(stack: Stack, request: APIRequestContext): Promise<Account> {
-  const account = { name: "E2E Person", email: newAddress(stack.runTag), password: newPassword() };
-  const signUp = await request.post(`${stack.origin}/api/auth/sign-up`, {
-    data: { name: account.name, email: account.email },
+// Every call of the suite that consumes a per-address bucket goes through one of the helpers below (or organizations.ts), which declares it
+// in the run's ledger right before making it. A spec does not click these buttons itself (test/e2e-support.test.ts scans for it), and the
+// teardown's comparison with the run's rate_limits rows catches a call that is declared nowhere.
+
+/** Clicks a submit button whose request consumes `bucket`, after declaring it. */
+async function submitSpending(page: Page, button: string, bucket: AddressBucket): Promise<void> {
+  spend(bucket, `the "${button}" button`);
+  await page.getByRole("button", { name: button, exact: true }).click();
+}
+
+/** The login form's submit: POST /auth/login (login-address). */
+export const submitLogin = (page: Page) => submitSpending(page, "Log in", "login-address");
+/** The sign-up form's submit: POST /auth/sign-up (sign-up-address). */
+export const submitSignUp = (page: Page) =>
+  submitSpending(page, "Create account", "sign-up-address");
+/** The verify page's submit: POST /auth/verify (verify-address). */
+export const submitVerify = (page: Page) => submitSpending(page, "Set password", "verify-address");
+/** The forgot-password form's submit: POST /auth/forgot-password (forgot-address). */
+export const submitForgot = (page: Page) =>
+  submitSpending(page, "Send reset link", "forgot-address");
+/** The reset page's submit: POST /auth/reset-password (reset-address). */
+export const submitReset = (page: Page) =>
+  submitSpending(page, "Set new password", "reset-address");
+/** The invitation page's register submit: POST /invitations/register (invitation-link-address). */
+export const submitInvitationRegister = (page: Page) =>
+  submitSpending(page, "Create account and join", "invitation-link-address");
+
+/** The pages that call a limited route as soon as they open: the accept page asks POST /invitations/preview with its token. */
+const CALLS_ON_LOAD: Readonly<Record<string, AddressBucket>> = {
+  "/invitations/accept": "invitation-link-address",
+};
+
+/** `page.goto`, declaring the call a page makes on load (CALLS_ON_LOAD) when it opens with a token in its fragment. */
+export async function gotoSpending(page: Page, url: string): Promise<void> {
+  const target = new URL(url, "http://origin.invalid");
+  const bucket = CALLS_ON_LOAD[target.pathname];
+  if (bucket !== undefined && target.hash.startsWith("#token=")) {
+    spend(bucket, `opening ${target.pathname}`);
+  }
+  await page.goto(url);
+}
+
+/** POST /api/auth/login through the API, as the browser's form sends it (Origin set, JSON body), after declaring it. */
+export async function logInThroughApi(
+  stack: Stack,
+  request: APIRequestContext,
+  credentials: { email: string; password: string },
+) {
+  spend("login-address", "POST /api/auth/login");
+  return request.post(`${stack.origin}/api/auth/login`, {
+    data: credentials,
     headers: writeHeaders(stack),
   });
-  expect(signUp.status()).toBe(202);
-  const { token } = await emailedLink(
-    stack,
-    account.email,
-    "Confirm your email address",
-    "/verify",
-  );
-  const verify = await request.post(`${stack.origin}/api/auth/verify`, {
-    data: { token, password: account.password },
-    headers: writeHeaders(stack),
-  });
-  expect(verify.status()).toBe(200);
-  return account;
 }
 
 /**
@@ -139,7 +197,7 @@ export async function logInThroughScreen(page: Page, account: Account): Promise<
   await page.goto(`/login?returnTo=${encodeURIComponent("/account")}`);
   await page.getByLabel(/^Email/).fill(account.email);
   await page.getByLabel(/^Password/).fill(account.password);
-  await page.getByRole("button", { name: "Log in" }).click();
+  await submitLogin(page);
   await expect(page.getByRole("heading", { level: 1, name: "Your account" })).toBeVisible();
 }
 

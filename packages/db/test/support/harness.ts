@@ -273,6 +273,21 @@ export async function sweepStaleDatabases(
   });
 }
 
+/** The clones of one run, by its id (never by a name): the browser suite's seed and rate-limit reads find its one clone this way. */
+export async function runClones(runId: string): Promise<string[]> {
+  if (!RUN_ID.test(runId)) throw new Error(`not a run id: ${runId}`);
+  return withAdmin(async (admin) => {
+    const listed = await admin.query<{ datname: string }>(
+      "SELECT datname FROM pg_database WHERE datname ~ $1 ORDER BY datname",
+      [`^saas_test_${runId}_[0-9a-f]{8}$`],
+    );
+    return listed.rows.map(({ datname }) => {
+      assertHarnessDatabase(datname);
+      return datname;
+    });
+  });
+}
+
 /** Drops the template and every clone of one run, at the end of the run. Returns the names it dropped. */
 export async function dropRunDatabases(runId: string): Promise<string[]> {
   if (!RUN_ID.test(runId)) throw new Error(`not a run id: ${runId}`);

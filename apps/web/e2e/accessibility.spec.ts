@@ -7,11 +7,12 @@ import {
   undecidedReasons,
 } from "./support/checks.js";
 import {
-  confirmedAccount,
   emailedLink,
   expect,
+  gotoSpending,
   logInThroughScreen,
   test,
+  type Account,
   type Stack,
 } from "./support/fixtures.js";
 import { newAddress } from "./support/mail.js";
@@ -107,21 +108,15 @@ const SCREENS: Screen[] = [
   },
 ];
 
-async function signIn(page: Page, stack: Stack) {
-  const account = await confirmedAccount(stack, page.context().request);
-  await logInThroughScreen(page, account);
-}
+/** Signs in with the test's own account of the seeded pool (the `account` fixture). */
+const signIn = (page: Page, account: Account) => logInThroughScreen(page, account);
 
 for (const width of WIDTHS) {
   test.describe(`at ${width} px`, () => {
     test.use({ viewport: { width, height: HEIGHT } });
 
     for (const screen of SCREENS) {
-      test(`${screen.name}: axe with colour contrast, no horizontal scroll, a focus ring on every Tab stop`, async ({
-        page,
-        stack,
-      }) => {
-        if (screen.signedIn === true) await signIn(page, stack);
+      const check = async (page: Page, stack: Stack) => {
         await screen.open(page, stack);
         await expect(page.getByRole("heading", { level: 1, name: screen.heading })).toBeVisible();
 
@@ -134,14 +129,24 @@ for (const width of WIDTHS) {
         const focus = await focusRingFindings(page);
         expect(focus.findings).toEqual([]);
         expect(focus.stops).toBeGreaterThan(0);
-      });
+      };
+      const name = `${screen.name}: axe with colour contrast, no horizontal scroll, a focus ring on every Tab stop`;
+      // Only a signed-in screen asks for an account, so a signed-out one claims none of the pool.
+      if (screen.signedIn === true) {
+        test(name, async ({ page, stack, account }) => {
+          await signIn(page, account);
+          await check(page, stack);
+        });
+      } else {
+        test(name, async ({ page, stack }) => check(page, stack));
+      }
     }
 
     test("account with the log-out-everywhere dialog open: axe, no horizontal scroll, focus starts on Cancel", async ({
       page,
-      stack,
+      account,
     }) => {
-      await signIn(page, stack);
+      await signIn(page, account);
       await page.getByRole("button", { name: "Log out everywhere" }).click();
       const dialog = page.getByRole("alertdialog", { name: "Log out on every device?" });
       await expect(dialog).toBeVisible();
@@ -244,11 +249,12 @@ for (const width of WIDTHS) {
       page,
       browser,
       stack,
+      account,
     }) => {
       test.setTimeout(180_000);
       const SELECT = ["nonBmp"];
       const MODAL = ["nonBmp", "bgOverlap", "elmPartiallyObscuring"];
-      await signIn(page, stack);
+      await signIn(page, account);
 
       await page.goto("/");
       await expect(title(page, "Create an organization")).toBeVisible();
@@ -299,17 +305,17 @@ for (const width of WIDTHS) {
       await expectCleanScreen(page);
 
       // The accept page for a signed-in account that is not the invited one.
-      await page.goto(link);
+      await gotoSpending(page, link);
       await expect(title(page, `Join ${name}`)).toBeVisible();
       await expectCleanScreen(page);
 
       // The accept page signed out (register), and a bad link, in a browser of their own.
       const other = await browser.newContext({ viewport: { width, height: HEIGHT } });
       const guest = await other.newPage();
-      await guest.goto(link);
+      await gotoSpending(guest, link);
       await expect(title(guest, `Join ${name}`)).toBeVisible();
       await expectCleanScreen(guest);
-      await guest.goto(`/invitations/accept#token=${unknownToken()}`);
+      await gotoSpending(guest, `/invitations/accept#token=${unknownToken()}`);
       await expect(title(guest, "This invitation cannot be used")).toBeVisible();
       // This page has NO Tab stop by design (stop 6b: every bad link is the one message and nothing else; its alert is not a Tab stop),
       // so the focus-ring walk has nothing to visit and would report "Tab reached no element". Axe and the scroll still run. That it is a
@@ -329,8 +335,9 @@ test.describe("the controls, on an organization screen", () => {
   test("low-contrast text on the members screen is a color-contrast violation, and a wide element there is a horizontal scroll", async ({
     page,
     stack,
+    account,
   }) => {
-    await signIn(page, stack);
+    await signIn(page, account);
     await createOrganization(page, `Control ${stack.runTag}`);
     await page
       .getByRole("navigation", { name: "Organization" })

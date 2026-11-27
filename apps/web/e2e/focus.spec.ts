@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { confirmedAccount, expect, test } from "./support/fixtures.js";
+import { expect, submitLogin, test } from "./support/fixtures.js";
 
 // Focus after a client-side page change, in a real browser (auth stop 8a; navigation/page-focus.tsx; the landing row "Focus is not moved
 // on a client-side page change"). The pattern: the new page's <h1> takes focus after a page change, and not on the first page of a load.
@@ -51,13 +51,12 @@ test("the browser's Back button is a page change too", async ({ page }) => {
 
 test("a submit that changes the page (login, then the landing: Create an organization) moves focus to the new heading", async ({
   page,
-  stack,
+  account,
 }) => {
-  const account = await confirmedAccount(stack, page.context().request);
   await page.goto("/login");
   await page.getByLabel(/^Email/).fill(account.email);
   await page.getByLabel(/^Password/).fill(account.password);
-  await page.getByRole("button", { name: "Log in" }).click();
+  await submitLogin(page);
   await expect(heading(page, "Create an organization")).toBeFocused();
 });
 

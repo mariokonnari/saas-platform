@@ -7,6 +7,11 @@ import {
   logInThroughScreen,
   newPassword,
   sessionCookie,
+  submitForgot,
+  submitLogin,
+  submitReset,
+  submitSignUp,
+  submitVerify,
   test,
   type Account,
   type Stack,
@@ -88,7 +93,7 @@ test("the auth journey: sign up, verify, log in, the cookie, change password, fo
     await page.goto("/sign-up");
     await page.getByLabel(/^Name/).fill(account.name);
     await page.getByLabel(/^Email/).fill(account.email);
-    await page.getByRole("button", { name: "Create account" }).click();
+    await submitSignUp(page);
     await expect(title(page, "Check your email")).toBeVisible();
     expect(new URL(page.url()).origin).toBe(stack.origin);
   });
@@ -104,7 +109,7 @@ test("the auth journey: sign up, verify, log in, the cookie, change password, fo
     await openLinkAndCheckScrub(page, stack, link, token, "/verify");
     await expect(title(page, "Choose your password")).toBeVisible();
     await page.getByLabel(/^New password/).fill(account.password);
-    await page.getByRole("button", { name: "Set password" }).click();
+    await submitVerify(page);
     await expect(title(page, "Log in")).toBeVisible();
     await expect(page.getByText("Your email address is confirmed.")).toBeVisible();
   });
@@ -117,7 +122,7 @@ test("the auth journey: sign up, verify, log in, the cookie, change password, fo
     );
     await page.getByLabel(/^Email/).fill(account.email);
     await page.getByLabel(/^Password/).fill(account.password);
-    await page.getByRole("button", { name: "Log in" }).click();
+    await submitLogin(page);
     const answer = await loginAnswer;
     expect(answer.status()).toBe(200);
     // The landing of ADR 0011 (orgs-and-invites stop 6a): a fresh account has no organization yet.
@@ -183,7 +188,7 @@ test("the auth journey: sign up, verify, log in, the cookie, change password, fo
   await test.step("forgot password and reset: the reset token leaves the URL, every session ends, the new password works", async () => {
     await page.goto("/forgot-password");
     await page.getByLabel(/^Email/).fill(account.email);
-    await page.getByRole("button", { name: "Send reset link" }).click();
+    await submitForgot(page);
     await expect(
       page.getByRole("status").filter({ hasText: "If an account uses this address" }),
     ).toBeVisible();
@@ -198,7 +203,7 @@ test("the auth journey: sign up, verify, log in, the cookie, change password, fo
     const reset = newPassword();
     observer.add("third password", reset);
     await page.getByLabel(/^New password/).fill(reset);
-    await page.getByRole("button", { name: "Set new password" }).click();
+    await submitReset(page);
     await expect(title(page, "Log in")).toBeVisible();
     await expect(page.getByText("Your password is changed")).toBeVisible();
     account.password = reset;

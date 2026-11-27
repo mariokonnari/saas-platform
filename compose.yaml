@@ -32,6 +32,10 @@ services:
       timeout: 3s
       retries: 10
       start_period: 10s
+    # Started again by Docker after a crash or a restart of Docker Desktop (the computer slept or rebooted), but NOT after you stop
+    # it yourself: `docker compose stop` keeps it stopped until the next `up` or `start` (brief, landing row "The local compose
+    # services stop overnight", N363). Development only: CI's service containers do not read this file.
+    restart: unless-stopped
 
   mailpit:
     image: axllent/mailpit:v1.31.6
@@ -43,6 +47,8 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    # The same policy as postgres, and for the same reason (see there).
+    restart: unless-stopped
 
 volumes:
   postgres-data:

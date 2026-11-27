@@ -1,11 +1,12 @@
 sequenceDiagram
-    %% ADR 0013, stops 8a and 8b: one run of the real-browser suite, AS BUILT (2026-11-12, updated 2026-11-13; notes N244 to N247 and N252). What starts, what each process is
+    %% ADR 0013, stops 8a and 8b: one run of the real-browser suite, AS BUILT (2026-11-12, updated 2026-11-13; notes N244 to N247 and N252; updated 2026-11-27 by the housekeeping pull request of the projects step: the seeded account pool and the rate-limit ledger, notes N396 to N401). What starts, what each process is
     %% given, what the tests read, and how everything is stopped, on success and on failure.
-    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md (the newest amendment, of stop 8b; the stop 8a amendment holds a dated snapshot) and in docs/project-brief.md. Keep the living copies in sync.
+    %% Source of the diagram embedded in docs/project-brief.md (the living copy). ADR 0013's amendments of stops 8a and 8b hold dated snapshots, which are never edited (CLAUDE.md rule 10). Keep the living copy in sync.
     autonumber
     participant R as pnpm e2e (tsc -b, then Playwright)
     participant G as global-setup.ts
     participant D as e2e-database CLI (packages/db)
+    participant H as hash-passwords (apps/api test program)
     participant PG as PostgreSQL
     participant S as API, worker, Vite (node children)
     participant B as Chromium (one worker)
@@ -18,6 +19,12 @@ sequenceDiagram
     D->>PG: sweep stale suite databases, empty database, roles as ops bootstrap, the REAL ops migrate, clone saas_test_run_random
     D-->>G: one JSON line: run id and the clone's RUNTIME URL
     G->>G: refuse any name that is not a suite clone (never saas_dev)
+    G->>D: seed run id, with the same copy; the pool (16 addresses with the run's tag, run-time passwords) on STANDARD INPUT, never argv
+    D->>H: the addresses and passwords on its standard input; its env has no database URL
+    H-->>D: one argon2id PHC string per account (the API's own hasher and policy), nothing else
+    D->>PG: per account, as the runtime role: users.ensureByEmail and authTokens.issue, then consume, markEmailVerified, credentials.set
+    D-->>G: {"seeded": 16}, no address and no password
+    G->>G: E2E_ACCOUNT_POOL = the addresses and passwords only; make the run's claims and ledger folders
     G->>S: API on 127.0.0.1:3190 (runtime URL, APP_BASE_URL 127.0.0.1:5190, a key made for this run), wait for /health
     G->>S: worker (runtime URL, Mailpit SMTP), wait for "worker started"
     G->>G: refuse a missing or stale production build (apps/web/dist, made by pnpm build: tsc -b, then vite build)
@@ -30,13 +37,19 @@ sequenceDiagram
         G-->>R: the error with the end of each log, and no test runs
     end
     Note over R,B: Playwright starts its test worker after the global setup, from the runner's environment of that moment: no database URL (environment.spec.ts)
-    loop journey, accessibility at 390 and 760 px, focus, controls, the worker's environment (no retries)
+    loop journey, accessibility at 390 and 760 px, focus, the pool's login, controls, the worker's environment (no retries)
+        B->>B: a test that needs an account claims one of the pool: an exclusive create of a claim file (an empty pool fails, saying so)
+        B->>B: before each call that consumes a per-address bucket, its helper takes the next ledger slot (past the limit: refused, by name)
         B->>S: the screens of the build, through the preview proxy, at 127.0.0.1:5190 (and /design at 5191)
         B->>M: search by the run's own address, bounded expect.poll
         Note over B: cookie fields from the browser context, history entries from the DevTools protocol, axe, layout, focus ring
     end
     R->>G: the returned teardown, also after a failed test
     G->>S: stop the API and the worker first, then both Vite servers (SIGTERM on Linux, kill on Windows, bounded)
+    G->>D: rate-limits run id, with the same copy
+    D->>PG: the run's rate_limits rows, summed per bucket over every window
+    D-->>G: the count per bucket
+    G->>G: print the budget of the seven per-address buckets (limit, ledger, measured, headroom); any bucket whose rows differ from the ledger fails the run, by name
     G->>D: drop the run (the clone and its template), with the same copy
     G->>M: delete the messages to this run's addresses, and no others
-    Note over R: every run writes to its own folder reports/e2e/runs/time-random (artifacts, logs, results.json), never deleted by a later run, and a run that does not pass prints it
+    Note over R: every run writes to its own folder reports/e2e/runs/time-random (artifacts, logs, results.json, rate-budget.txt, the claims and the ledger), never deleted by a later run, and a run that does not pass prints it

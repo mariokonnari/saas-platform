@@ -1,10 +1,26 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  ACCOUNT_POOL_SIZE,
+  claimedCount,
+  encodePool,
+  newPool,
+  POOL_VARIABLE,
+  prepareClaims,
+  seedInput,
+} from "./account-pool.js";
 import { deleteRunMessages } from "./mail.js";
 import { answers, startChild, stopChild, waitFor, type Child } from "./processes.js";
+import {
+  budgetProblems,
+  budgetRows,
+  formatBudget,
+  prepareLedger,
+  readLedger,
+} from "./rate-ledger.js";
 import {
   apiEnv,
   assertSuiteDatabase,
@@ -24,7 +40,9 @@ import {
 // The stack of the browser suite (auth stop 8a), started once before the first test and stopped after the last one, ALSO when a test
 // fails: Playwright runs the function this returns as the global teardown whatever the result. In order:
 //
-//   1. a database of its own (packages/db's e2e-database CLI: template, real `ops migrate`, clone; never the developer's database);
+//   1. a database of its own (packages/db's e2e-database CLI: template, real `ops migrate`, clone; never the developer's database), and
+//      the run's POOL of verified accounts, seeded by the same CLI's `seed` command with the passwords on its standard input (the
+//      housekeeping pull request of the projects step, N396 to N398, N400); the workers get only the addresses and the passwords;
 //   2. the compiled API on E2E_API_PORT (default 3190), with the runtime URL of that database and nothing more;
 //   3. the compiled worker, with the same runtime URL and Mailpit's SMTP address (it sends the suite's emails);
 //   4. `vite preview` on E2E_WEB_PORT (default 5190): the PRODUCTION build of apps/web (dist/, made by `pnpm build`, the command CI's
@@ -35,14 +53,16 @@ import {
 // Each start waits on a condition with a bound (the API's /health, the worker's "worker started" line, the page and the proxied /health).
 // If any step fails, what was already started is stopped and the database dropped before the error is thrown. The teardown stops the
 // four processes (the API and the worker first, so nothing writes while the database goes), drops the database, and deletes this run's
-// emails from Mailpit. A run killed outright (the terminal closed) leaves its processes to the OS and its database to the next run's
+// emails from Mailpit. Before the drop it reads the run's rate_limits rows, prints the budget of every per-address bucket, and fails the
+// run when the rows differ from the ledger the helpers kept (rate-ledger.ts, D1 = A of N398). A run killed outright (the terminal closed) leaves its processes to the OS and its database to the next run's
 // sweep (an hour old and unused). The tests read where everything is from E2E_* variables set here, which Playwright's workers inherit.
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../../../..");
 const webRoot = path.join(repoRoot, "apps", "web");
 // This run's evidence folder, named by playwright.config.ts (E2E_RUN_DIR), so the logs of one run are never overwritten (note N247).
-const logDir = path.join(runDir(path.join(repoRoot, "reports", "e2e")), "logs");
+const runFolder = runDir(path.join(repoRoot, "reports", "e2e"));
+const logDir = path.join(runFolder, "logs");
 
 const DATABASE_CLI = path.join(
   repoRoot,
@@ -54,6 +74,16 @@ const DATABASE_CLI = path.join(
   "e2e-database.js",
 );
 const API_ENTRY = path.join(repoRoot, "apps", "api", "dist", "src", "main.js");
+// The API's hasher, which the seed command runs (packages/db may not import @saas/core, N163): checked here so a missing build is named first.
+const HASHER_ENTRY = path.join(
+  repoRoot,
+  "apps",
+  "api",
+  "dist",
+  "test",
+  "support",
+  "hash-passwords.js",
+);
 const WORKER_ENTRY = path.join(repoRoot, "apps", "worker", "dist", "src", "main.js");
 const VITE_ENTRY = path.join(webRoot, "node_modules", "vite", "bin", "vite.js");
 const BUILT_PAGE = path.join(webRoot, "dist", "index.html");
@@ -88,7 +118,7 @@ function requireCurrentBuild(): void {
 }
 
 function requireBuilt(): void {
-  const missing = [DATABASE_CLI, API_ENTRY, WORKER_ENTRY, VITE_ENTRY].filter(
+  const missing = [DATABASE_CLI, API_ENTRY, HASHER_ENTRY, WORKER_ENTRY, VITE_ENTRY].filter(
     (file) => !existsSync(file),
   );
   if (missing.length > 0) {
@@ -98,13 +128,21 @@ function requireBuilt(): void {
   }
 }
 
-/** Runs the database CLI with the environment the setup built from the URLs it took (never the runner's process.env, which no longer has them). */
-function databaseStep(args: string[], env: Record<string, string>): Record<string, unknown> {
+/**
+ * Runs the database CLI with the environment the setup built from the URLs it took (never the runner's process.env, which no longer has
+ * them). `input` goes to its standard input: the seed's passwords travel there and never on the command line.
+ */
+function databaseStep(
+  args: string[],
+  env: Record<string, string>,
+  input?: string,
+): Record<string, unknown> {
   const run = spawnSync(process.execPath, [DATABASE_CLI, ...args], {
     cwd: repoRoot,
     env,
     encoding: "utf8",
     timeout: 180_000,
+    ...(input === undefined ? {} : { input }),
   });
   if (run.status !== 0) {
     throw new Error(
@@ -136,6 +174,8 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   const runTag = randomBytes(4).toString("hex");
   const children: Child[] = [];
   let runId: string | undefined;
+  // The run's claims and ledger folders; `ready` once the setup has finished: only a run that reached its tests has a budget to compare.
+  const budget = { ready: false, claimsFolder: "", ledgerRoot: "" };
 
   // A backstop for an interrupted run: a child left running would hold its port. Synchronous, because "exit" allows nothing else.
   const killAll = () => {
@@ -149,6 +189,22 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       await stopChild(child).catch((error: unknown) =>
         problems.push(`stop ${child.name}: ${String(error)}`),
       );
+    }
+    // The budget (D1 = A): after the API has stopped, so nothing counts any more, and before the drop, which removes the rows.
+    if (runId !== undefined && budget.ready) {
+      try {
+        const measured = databaseStep(["rate-limits", runId], databaseEnv)["buckets"] as Record<
+          string,
+          number
+        >;
+        const rows = budgetRows(readLedger(budget.ledgerRoot), measured);
+        const table = formatBudget(rows, claimedCount(budget.claimsFolder), ACCOUNT_POOL_SIZE);
+        process.stdout.write(`\n${table}\n`);
+        writeFileSync(path.join(runFolder, "rate-budget.txt"), `${table}\n`);
+        problems.push(...budgetProblems(rows).map((problem) => `rate-limit ledger: ${problem}`));
+      } catch (error) {
+        problems.push(`the rate-limit budget: ${String(error)}`);
+      }
     }
     if (runId !== undefined) {
       try {
@@ -173,6 +229,16 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     runId = String(database["runId"]);
     const runtimeUrl = String(database["runtimeUrl"]);
     assertSuiteDatabase(runtimeUrl);
+
+    // The account pool, seeded with the same private copy of the URLs (N397 R2): the passwords go to the CLI's standard input.
+    const pool = newPool(runTag);
+    const seeded = databaseStep(["seed", runId], databaseEnv, seedInput(pool));
+    if (seeded["seeded"] !== pool.length) {
+      throw new Error(`the seed made ${String(seeded["seeded"])} accounts, not ${pool.length}`);
+    }
+    process.env[POOL_VARIABLE] = encodePool(pool);
+    budget.claimsFolder = prepareClaims(runFolder);
+    budget.ledgerRoot = prepareLedger(runFolder);
 
     const api = startChild({
       name: "api",
@@ -258,6 +324,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     });
   }
 
+  budget.ready = true;
   process.env["E2E_WEB_ORIGIN"] = origin;
   process.env["E2E_DESIGN_ORIGIN"] = design;
   process.env["E2E_MAILPIT_API"] = mailpit.apiUrl;
