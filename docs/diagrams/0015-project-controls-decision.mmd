@@ -1,0 +1,33 @@
+%% ADR 0015 (2026-11-27): what a project row offers, and how the audit screen names a project (D4 = B). The server decides every flag; the web only displays it.
+%% Source of the diagram embedded in docs/adr/0015-projects-and-audit-screen.md. Keep the two in sync.
+flowchart TD
+    subgraph ROW["A project row: projectView(row, viewer) in packages/shared, on the server"]
+        direction TB
+        V["viewer = the request's context"] --> C1{"authorize(viewer,<br/>project:update:own,<br/>{ createdByUserId })?"}
+        C1 -->|"yes: admin or owner (any),<br/>or the member who created it"| R1["canRename: true<br/>the rename form is rendered"]
+        C1 -->|no| R0["canRename: false<br/>the form is HIDDEN, not disabled<br/>(design principles section 6)"]
+        V --> C2{"authorize(viewer,<br/>project:delete)?"}
+        C2 -->|yes: admin or owner| D1["canDelete: true<br/>danger button, alert dialog<br/>that starts on Cancel (R25)"]
+        C2 -->|no| D0["canDelete: false<br/>hidden"]
+        V --> C3{"created_by_user_id<br/>= viewer?"}
+        C3 -->|yes| B1["createdByYou: true<br/>the badge: Created by you"]
+        C3 -->|no| B0["no badge"]
+    end
+    subgraph PAGE["Page-level controls: GET .../membership permissions, read through can()"]
+        direction TB
+        P1{"project:create?"} -->|yes: owner, admin, member| N1["'New project' shown"]
+        P1 -->|no: viewer| N0["hidden"]
+        P2{"audit:read?"} -->|yes: owner, admin| A1["'Audit log' in the navigation"]
+        P2 -->|no: member, viewer| A0["no entry point; a typed URL<br/>gets the no-access state,<br/>the route answers 403"]
+    end
+    subgraph AUDIT["A project as an audit target (D4 = B): ids only in the log (ADR 0010 rule 14)"]
+        direction TB
+        T["target.type = project, target.id"] --> T1{"the id in the projects list<br/>(GET .../projects, complete<br/>because it is unpaged, D5)?"}
+        T1 -->|yes| T2["its CURRENT name"]
+        T1 -->|no| T3["'a deleted project'"]
+        T2 -.-> TR["trigger for option C: the projects list<br/>becomes paged, so the list is no longer complete"]
+        T3 -.-> TR
+    end
+    S["The server refuses what the screens hide:<br/>403 for a role without the permission, tested beside each display test"]
+    ROW --> S
+    PAGE --> S

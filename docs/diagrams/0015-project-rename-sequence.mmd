@@ -1,0 +1,43 @@
+%% ADR 0015 (2026-11-27): renaming a project, the first own-scoped route (project:update:own; ADR 0004 rules 3 and 8; decision D5 of the authorization foundation, N297).
+%% Source of the diagram embedded in docs/adr/0015-projects-and-audit-screen.md. Keep the two in sync.
+sequenceDiagram
+    autonumber
+    actor P as Person (browser)
+    participant H as Organization group hook (preParsing)
+    participant R as PATCH /projects/:projectId handler
+    participant DB as Data layer (organization scope, one transaction)
+    participant G as ownershipGuard (onSend)
+    P->>H: PATCH name, session cookie, CSRF token
+    Note over H: root guards ran first: CSRF, then the session (401 if none)
+    H->>DB: verifyMembership(user, path organization)
+    alt no membership, unknown organization or malformed id
+        H-->>P: 404, the body of an unknown route
+    else member
+        Note over H: holdsAtSomeScope(role, project:update:own)<br/>viewer: no, member: yes (own), admin and owner: yes (any)
+        alt viewer
+            H-->>P: 403, one fixed body
+        else member, admin or owner
+            H->>R: request.organization = the context, for this request only
+            R->>R: parse the body (400) and the id (404)
+            R->>DB: rate limit project-write-user (429), then withOrganization
+            DB->>DB: projects.get(id), restricted by organization first
+            alt no such project in this organization (another tenant's id included)
+                R-->>P: 404
+            else the row
+                R->>R: authorizeOwnedResource(request, row)<br/>authorize(context, project:update:own, created_by_user_id)
+                alt a member and another member's project
+                    R-->>P: 403, nothing written, no event
+                else allowed
+                    R->>DB: projects.rename(id, name, audit)<br/>updated_at = now(), event project.renamed (ids only)
+                    alt the name is taken in this organization (23505)
+                        R-->>P: 409 project_name_taken, the transaction rolled back
+                    else renamed
+                        DB-->>R: the row, committed
+                        R->>G: 200 with projectView(row, context)
+                        Note over G: a success of an own-scoped route that never asked<br/>authorizeOwnedResource becomes a 500
+                        G-->>P: 200 {id, name, createdByYou, canRename, canDelete, ...}
+                    end
+                end
+            end
+        end
+    end

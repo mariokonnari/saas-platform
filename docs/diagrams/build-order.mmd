@@ -9,7 +9,7 @@ flowchart LR
     end
     subgraph P3["3. Teams"]
         direction TB
-        C0["Audit foundation, DONE<br/>(merged, 2e48204)<br/>S11, tables, partitions,<br/>writer, read and erasure"] --> C1["Authorization foundation, DONE<br/>(merged, d1ede4d)<br/>matrix, authorize function,<br/>route registry, audit read route"] --> C2["Orgs and invites, DONE<br/>(pending merge)<br/>identity, last owner,<br/>invitations, JobContext,<br/>shell and screens"] --> C3["Projects and<br/>audit UI"]
+        C0["Audit foundation, DONE<br/>(merged, 2e48204)<br/>S11, tables, partitions,<br/>writer, read and erasure"] --> C1["Authorization foundation, DONE<br/>(merged, d1ede4d)<br/>matrix, authorize function,<br/>route registry, audit read route"] --> C2["Orgs and invites, DONE<br/>(merged, b624c1d)<br/>identity, last owner,<br/>invitations, JobContext,<br/>shell and screens"] --> C3["Projects and audit UI,<br/>IN PROGRESS<br/>(plan approved, ADR 0015)<br/>projects API and screens,<br/>audit log screen"]
     end
     subgraph P4["4. Money and ship"]
         direction TB
@@ -22,3 +22,4 @@ flowchart LR
     classDef done fill:#d1fae5,stroke:#047857,color:#1f2937
     classDef pending fill:#fde68a,stroke:#b45309,color:#1f2937
     class A1,A2,A3,A3b,A4,B1,B2,B3,C0,C1,C2 done
+    class C3 pending
