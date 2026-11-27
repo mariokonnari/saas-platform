@@ -126,7 +126,7 @@ describe("negative controls: the check must be able to fail", () => {
   });
 
   it("an accent that is too light fails text, the focus ring and the filled button", () => {
-    const names = failing(mutated("--blue-600: #0066cc;", "--blue-600: #3b8fe8;"));
+    const names = failing(mutated("--indigo-700: #4338ca;", "--indigo-700: #8b8cf0;"));
     expect(names).toContain("accent on surface");
     expect(names).toContain("surface on accent");
   });
@@ -178,7 +178,7 @@ describe("negative controls: the check must be able to fail", () => {
   });
 
   it("a token that does not resolve to a hex colour is reported", () => {
-    const css = mutated("--color-accent: var(--blue-600);", "--color-accent: red;");
+    const css = mutated("--color-accent: var(--indigo-700);", "--color-accent: red;");
     expect(checkPairs(css).problems.join("\n")).toContain('not a six-digit hex colour: "red"');
   });
 

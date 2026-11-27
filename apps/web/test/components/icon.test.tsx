@@ -46,6 +46,31 @@ describe("a decorative icon", () => {
   });
 });
 
+describe("the two sizes (orgs-and-invites stop 1)", () => {
+  /** Our classes on the svg, without the marker classes the icon library adds itself (lucide, lucide-<name>). */
+  const ours = (svg: Element) =>
+    svg
+      .getAttribute("class")!
+      .split(" ")
+      .filter((name) => !/^lucide(-|$)/.test(name))
+      .join(" ");
+
+  it("small is the default, 16px; large is 24px, for the empty state; nothing else exists", () => {
+    const small = setup(<Icon name="mail" />).container.querySelector("svg")!;
+    expect(ours(small)).toBe("h-4 w-4 shrink-0");
+    const large = setup(<Icon name="mail" size="large" />).container.querySelector("svg")!;
+    expect(ours(large)).toBe("h-6 w-6 shrink-0");
+    const spinning = setup(<Icon name="loading" size="large" />).container.querySelector("svg")!;
+    expect(ours(spinning)).toBe("h-6 w-6 shrink-0 animate-spin");
+  });
+
+  it("control: a size outside the two is a compile error", () => {
+    // @ts-expect-error "huge" is not a size.
+    const element = <Icon name="mail" size="huge" />;
+    expect(element).toBeTruthy();
+  });
+});
+
 describe("an icon that carries a meaning", () => {
   it("is an image with a name, and is not hidden", () => {
     setup(<Icon name="alert" label="Payment failed" />);
@@ -63,7 +88,7 @@ describe("an icon that carries a meaning", () => {
 
 describe("the set", () => {
   it("is closed: adding an icon is a deliberate change to icon.tsx and to this list", () => {
-    expect(ICON_NAMES).toEqual(["alert", "check", "loading", "plus"]);
+    expect(ICON_NAMES).toEqual(["alert", "check", "loading", "mail", "plus"]);
   });
 
   it("control: a name outside the set is a compile error", () => {

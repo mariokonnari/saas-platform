@@ -5,8 +5,10 @@ import { Button } from "../components/button.js";
 import { Card } from "../components/card.js";
 import { AppDialog } from "../components/dialog.js";
 import { Input } from "../components/input.js";
+import { Link } from "../components/link.js";
 import { PASSWORD_HINT, passwordProblem } from "../forms/password.js";
 import { useSubmission } from "../forms/use-submission.js";
+import { PATHS } from "../navigation/paths.js";
 import { useSession, type LoggedOutFrom } from "../session/session.js";
 import { Page } from "./page.js";
 
@@ -20,6 +22,7 @@ import { Page } from "./page.js";
 //                          (a new cookie and a new CSRF token, which the client now holds) and ended every other one, and says so.
 //   Log out everywhere (7b) a destructive action (design principles R25): a danger button opens an alert dialog that starts on Cancel;
 //                          only its confirm button sends the request. A 204, or the 401 of a session already gone, is "done" as for logout.
+//   Both logouts (stop 6a)  the session clears the query cache and REMOVES the remembered organization (App.tsx, the owner's decision N373).
 
 const CHANGED =
   "Your password is changed. Every other device that was logged in to your account is logged out; this one stays logged in. We sent an email to your address about the change.";
@@ -172,6 +175,9 @@ export function AccountPage() {
         </dl>
       </Card>
       <ChangePasswordCard />
+      <p className="text-body">
+        <Link to={PATHS.organizations}>Your organizations</Link>
+      </p>
       <Card title="Every device">
         <div className="flex flex-col gap-4">
           <p className="text-body text-muted">

@@ -280,4 +280,13 @@ export const NO_ORGANIZATION_ROUTES: Readonly<Record<string, string>> = {
   "POST /auth/forgot-password": "password reset",
   "POST /auth/reset-password": "password reset",
   "POST /auth/change-password": "the caller's own account (the ADR 0011 amendment of 2026-11-19)",
+  // The orgs-and-invites step (the ADR 0011 amendment of 2026-11-24; ADR 0014 "Flows, routes").
+  "GET /organizations": "list my organizations",
+  "HEAD /organizations": "list my organizations",
+  "POST /organizations": "create an organization",
+  "POST /invitations/preview":
+    "an invitation link, before any session (the ADR 0011 amendment of 2026-11-24)",
+  "POST /invitations/accept": "accept an invitation",
+  "POST /invitations/register":
+    "an invitation link, before any session (the ADR 0011 amendment of 2026-11-24)",
 };

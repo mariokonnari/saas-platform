@@ -3,18 +3,35 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { assertIssued, type VerifiedContext } from "./context.js";
 import { attachReader, type Database, type Tx } from "./handle.js";
+import { assertJobContext, issueJobContext, type JobContext } from "./jobs/job-context.js";
 import { createJobLayer, type JobLayer } from "./jobs/layer.js";
 import { createSender, type JobSender } from "./jobs/sender.js";
+import type { AuditRequest } from "./repositories/audit.js";
 import {
+  previewInvitationIn,
+  registerByInvitationIn,
+  RegistrationRefusal,
+  type InvitationPreview,
+  type InvitationRegister,
+  type InvitationRegisterInput,
+} from "./repositories/invitations.js";
+import { assertUserId } from "./repositories/my-organizations.js";
+import {
+  jobScope,
   organizationScope,
   unscopedScope,
+  userScope,
+  type JobScope,
   type OrganizationScope,
   type UnscopedScope,
+  type UserScope,
 } from "./repositories/scope.js";
 
 // The database module (register row 22): the one pool, and the one way a transaction runs. Everything an
 // application does with tenant data goes through `withOrganization`, and everything it does without an
-// organization goes through `withUnscoped`; both run on `runInTransaction` and nothing else does.
+// organization goes through `withUnscoped`; the named user-scoped functions go through `withUser` (orgs-and-invites stop 3);
+// the handler of a tenant job goes through `withJob` with a JobContext the job layer issued (register row 24, stop 4a).
+// All four run on `runInTransaction` and nothing else does.
 
 /** Waiting longer than this for a free connection is an error, not a request that hangs for ever. */
 const CONNECTION_TIMEOUT_MS = 10_000;
@@ -150,7 +167,74 @@ export function scopedLayerFor<R extends QueueRegistry>(registry: R) {
         use(unscopedScope(tx, layer, senderOf(database))),
       );
     },
+    /**
+     * The job layer's one way to get a JobContext (register row 24): reads the organization in its own short transaction and issues
+     * a context bound to it, or null when it is gone. NOT exported from the package entry; its one caller is the worker of the job
+     * layer (jobs/worker.ts), which a scan in tools holds.
+     */
+    issueJobContext(database: Database, organizationId: string): Promise<JobContext | null> {
+      return runInTransaction(poolOf(database), (tx) => issueJobContext(tx, organizationId));
+    },
+    /**
+     * Runs `use` in one transaction with the job scope of `context`'s organization. The context must be one the job layer issued:
+     * a forged, cast, copied or missing one, or a VerifiedContext, is refused here at run time, before a connection is taken.
+     */
+    async withJob<T>(
+      database: Database,
+      context: JobContext,
+      use: (scope: JobScope) => Promise<T>,
+    ): Promise<T> {
+      assertJobContext(context);
+      return runInTransaction(poolOf(database), (tx) => use(jobScope(tx, context)));
+    },
   };
+}
+
+/**
+ * Runs `use` in one transaction with the named user-scoped functions, bound to `userId` (exceptions-register rows 10 and 11).
+ * For API routes only, with the id of the authenticated session's user; no job is given this (a scan holds its callers). The id
+ * is checked before a connection is taken.
+ */
+export async function withUser<T>(
+  database: Database,
+  userId: string,
+  use: (scope: UserScope) => Promise<T>,
+): Promise<T> {
+  assertUserId(userId);
+  return runInTransaction(poolOf(database), (tx) => use(userScope(tx, userId)));
+}
+
+/**
+ * Register from an invitation link (exceptions-register row 12, the second named function; orgs-and-invites stop 4b; ADR 0014 D2): no
+ * session and no user yet, so it is bound to nothing but the token's hash. ONE transaction in the lock order (the users row, its tokens
+ * and credential, then the organization); a refusal rolls back everything it did, an inserted or adopted users row included. For API
+ * routes only, like withUser (a scan holds its callers); the caller hashes the password OUTSIDE (no hash runs inside a transaction).
+ */
+export async function registerByInvitation(
+  database: Database,
+  input: InvitationRegisterInput,
+  audit: AuditRequest,
+): Promise<InvitationRegister> {
+  try {
+    return await runInTransaction(poolOf(database), (tx) =>
+      registerByInvitationIn(tx, input, audit),
+    );
+  } catch (error) {
+    if (error instanceof RegistrationRefusal) return error.result;
+    throw error;
+  }
+}
+
+/**
+ * The public preview of an invitation link (exceptions-register row 12, its third named function; orgs-and-invites stop 5; ADR 0014): the
+ * organization's name and the role, or null for every bad token. One read in its own short transaction, nothing written, no lock. For API
+ * routes only (the scan of register row 12 holds its callers).
+ */
+export function previewInvitation(
+  database: Database,
+  tokenHash: Uint8Array,
+): Promise<InvitationPreview | null> {
+  return runInTransaction(poolOf(database), (tx) => previewInvitationIn(tx, tokenHash));
 }
 
 const real = scopedLayerFor<JobQueues>(JOB_QUEUES);

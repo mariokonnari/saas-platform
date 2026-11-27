@@ -20,6 +20,8 @@ export const PERMISSIONS = [
   "project:update:own",
   "project:delete",
   "member:read",
+  // D13 (orgs-and-invites stop 5, the ADR 0004 amendment of 2026-11-24): members' email addresses, for the roles that manage members.
+  "member:read_email",
   "member:update_role",
   "member:remove",
   "member:leave",
@@ -28,6 +30,8 @@ export const PERMISSIONS = [
   "invitation:revoke",
   "settings:read",
   "settings:update",
+  // D10 (the same amendment): the caller's own membership and permissions (GET …/membership), for every role.
+  "organization:read",
   "organization:delete",
   "billing:manage",
   "audit:read",
@@ -50,6 +54,7 @@ export const PERMISSION_MATRIX: PermissionMatrix = deepFreeze({
     "project:update:any",
     "project:delete",
     "member:read",
+    "member:read_email",
     "member:update_role",
     "member:remove",
     "member:leave",
@@ -58,6 +63,7 @@ export const PERMISSION_MATRIX: PermissionMatrix = deepFreeze({
     "invitation:revoke",
     "settings:read",
     "settings:update",
+    "organization:read",
     "organization:delete",
     "billing:manage",
     "audit:read",
@@ -68,6 +74,7 @@ export const PERMISSION_MATRIX: PermissionMatrix = deepFreeze({
     "project:update:any",
     "project:delete",
     "member:read",
+    "member:read_email",
     "member:update_role",
     "member:remove",
     "member:leave",
@@ -76,10 +83,18 @@ export const PERMISSION_MATRIX: PermissionMatrix = deepFreeze({
     "invitation:revoke",
     "settings:read",
     "settings:update",
+    "organization:read",
     "audit:read",
   ],
-  member: ["project:read", "project:create", "project:update:own", "member:read", "member:leave"],
-  viewer: ["project:read", "member:read", "member:leave"],
+  member: [
+    "project:read",
+    "project:create",
+    "project:update:own",
+    "member:read",
+    "member:leave",
+    "organization:read",
+  ],
+  viewer: ["project:read", "member:read", "member:leave", "organization:read"],
 });
 
 /** Who is asking: the member's user id and the role read from their membership on this request (ADR 0002, 0003). */
@@ -256,6 +271,36 @@ export function createRoleAssignmentRules(
 
 export const { mayInvite, mayRevokeInvitation, mayChangeRole, mayRemoveMember } =
   createRoleAssignmentRules(ROLE_ASSIGNMENT);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The last-owner rule (ADR 0002 rule 9; ADR 0014 D5, orgs-and-invites stop 3). The data layer counts the organization's
+// owners under the organization lock and asks this function; it lives here because it compares role names, which only
+// this module may do (the role-name lint ban).
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** The role the last-owner rule counts. The data layer counts the rows that hold it; it compares nothing itself. */
+export const OWNER_ROLE: Role = "owner";
+
+/**
+ * True when a change would leave the organization with no owner: the member holds `owner`, there is no other owner
+ * (`ownerCount` counts this member too), and the change takes the role away (`newRole` is any other role, or null for a
+ * removal or a member leaving). A change that keeps `owner`, or a member who is not an owner, never trips it.
+ */
+export function removesLastOwner(
+  targetRole: Role,
+  newRole: Role | null,
+  ownerCount: number,
+): boolean {
+  return targetRole === OWNER_ROLE && newRole !== OWNER_ROLE && ownerCount <= 1;
+}
+
+/**
+ * How many of these roles are the owner's (orgs-and-invites stop 6b): what the member list view gives `removesLastOwner`, so the
+ * comparison of a role name stays in this module (the role-name lint ban).
+ */
+export function countOwners(roles: readonly Role[]): number {
+  return roles.filter((role) => role === OWNER_ROLE).length;
+}
 
 function deepFreeze<T>(value: T): T {
   if (typeof value === "object" && value !== null && !Object.isFrozen(value)) {

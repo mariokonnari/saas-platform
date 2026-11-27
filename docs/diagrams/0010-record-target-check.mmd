@@ -1,0 +1,20 @@
+%% ADR 0010 amendment of 2026-11-23: scope.audit.record checks the target inside its one statement (ADR 0014 D7, orgs-and-invites stop 2).
+%% Source of the diagram embedded in docs/adr/0010-audit-log-design.md. Keep the copies in sync.
+flowchart TD
+    I(["record(input, request) with a VerifiedContext"]) --> S{"Shape, action, metadata,<br/>correlation id and target id valid?"}
+    S -->|no| X1["INVALID_INPUT before any statement"]
+    S -->|yes| K{"The event's target kind"}
+    K -->|organization| O["the target IS the context's organization<br/>(no id from the input)"]
+    K -->|user| U["EXISTS a membership of this organization<br/>with user_id = target"]
+    K -->|invitation| V["EXISTS an invitation of this organization<br/>with id = target"]
+    K -->|project| P["EXISTS a project of this organization<br/>with id = target"]
+    O --> W["ONE statement: INSERT event SELECT ... WHERE (the check),<br/>then the subjects from the event's RETURNING"]
+    U --> W
+    V --> W
+    P --> W
+    W --> R{"An event row came back?"}
+    R -->|yes| OK["The event and its subjects, in the caller's transaction"]
+    R -->|no| X2["TARGET_NOT_FOUND: nothing at all was written<br/>(an id of organization B is the same as an id of nothing)"]
+    OK -.-> ORD["Callers keep one order: an INSERT or UPDATE, then record;<br/>record, then a DELETE (projects.remove: lock the row, record, delete)"]
+    classDef deny fill:#fde2e2,stroke:#c9141e,color:#1d1d1f
+    class X1,X2 deny

@@ -310,11 +310,11 @@ Open **exactly** `http://127.0.0.1:5180`, not `localhost`: the CSRF check compar
 | 3 | Open Mailpit at `http://127.0.0.1:8025` and open "Confirm your email address". | A link like `http://127.0.0.1:5180/verify#token=...`. If no email arrives within a few seconds, look at the `apps/worker dev:` lines. |
 | 4 | Click the link (it opens a new tab), and **look at the address bar at once**. | The address bar shows `http://127.0.0.1:5180/verify` with **no `#token=` part**: the page removed it before it drew anything. The page says "Choose your password", with the hint "Use 12 to 128 characters". In the Network tab, the request for `/verify` has no token anywhere (a fragment is never sent). Check the history too: press and hold the Back button (or open `chrome://history`): no entry shows the token. |
 | 5 | Type a short password (under 12 characters) and press **Set password**; then a long, unusual one. | The short one: a red message under the field ("Use at least 12 characters."), focus on the field, **no request**. The good one: one `POST /api/auth/verify` answering `200`, then the login page with "Your email address is confirmed. Log in with your new password." A common password such as `password12345` gets a `400` and "This password is too common", and the link still works for another try. |
-| 6 | Log in with the address and the password. | One `POST /api/auth/login` answering `200`, then "Your account" with your name and email. **Check the cookie** (Application tab, Storage, Cookies, `http://127.0.0.1:5180`): one cookie `__Host-sid`, with **HttpOnly** ticked, **Secure** ticked, **SameSite** `Lax`, **Path** `/`, no Domain (the column is the host itself), and an expiry about 30 days ahead. In the Network tab, the login response's `Set-Cookie` shows the same attributes. |
+| 6 | Log in with the address and the password; then open `http://127.0.0.1:5180/account`. | One `POST /api/auth/login` answering `200`, then the landing: a new account has no organization, so "Create an organization" (orgs-and-invites stop 6a; the next section walks it). At `/account`, "Your account" with your name and email. **Check the cookie** (Application tab, Storage, Cookies, `http://127.0.0.1:5180`): one cookie `__Host-sid`, with **HttpOnly** ticked, **Secure** ticked, **SameSite** `Lax`, **Path** `/`, no Domain (the column is the host itself), and an expiry about 30 days ahead. In the Network tab, the login response's `Set-Cookie` shows the same attributes. |
 | 7 | Still on the Application tab: look at Local storage and Session storage for `http://127.0.0.1:5180`. | Both empty. The CSRF token lives in the page's memory only. |
 | 8 | Reload the account page. | It shows "Your account" again: the page asked `GET /api/auth/me` (look for it in the Network tab: `200`, and the request carries the cookie). |
 | 9 | Press **Log out**. | One `POST /api/auth/logout` answering `204`; its request headers include `x-csrf-token` (the value is the `csrfToken` of the `/auth/me` or login response). Then the login page with "You are logged out.", and the `__Host-sid` cookie is gone from the Application tab. |
-| 10 | Go to `http://127.0.0.1:5180/account` by hand. | You land on the login page (the gate). Going to `http://127.0.0.1:5180/login?returnTo=https://example.com` and logging in lands on **your account page**, not on example.com. |
+| 10 | Go to `http://127.0.0.1:5180/account` by hand. | You land on the login page (the gate). Going to `http://127.0.0.1:5180/login?returnTo=https://example.com` and logging in lands on **the landing** ("Create an organization" for an account with none), not on example.com. |
 | 11 | On the login page, press **Forgot your password?**. Press **Send reset link** with the field empty. | "Reset your password", with one Email field and a "Back to log in" link. The empty field: "Enter your email address." under it, focus on the field, **no request**. |
 | 12 | Enter the address of step 2 and press **Send reset link**. Then do the same with an address that has no account (for example `nobody-1@example.test`). | Each time one `POST /api/auth/forgot-password` answering `202`, and the **same** green "Check your email" message word for word ("If an account uses this address, we sent it an email ... the link works for 1 hour ..."), with focus moved to it. The page cannot tell the two addresses apart, because the API answers the same. Mailpit has one "Reset your password" email for the first address and nothing for the second. |
 | 13 | Open the reset email in Mailpit and click its link; **look at the address bar at once**. | `http://127.0.0.1:5180/reset` with **no `#token=` part**, and "Choose a new password" with the hint "Use 12 to 128 characters". The history (press and hold Back, or `chrome://history`) has no entry with the token. In the Network tab the request for `/reset` carries no token. |
@@ -338,9 +338,52 @@ Open **exactly** `http://127.0.0.1:5180`, not `localhost`: the CSRF check compar
 
 Write down what you saw at steps 4, 6, 13, 17, 18 and 19 (the cookie's attributes as the tab shows them, whether the address bar ever showed a token, whether the private window was signed out, and the 390 px check): that is the evidence the brief's open hypothesis and the close of stop 7 are waiting for.
 
+## Walk the organizations in a browser (orgs-and-invites stop 6a)
+
+The hand check of stop 6a: the identity in indigo, the app shell, creating and renaming an organization, and switching between two. The tests run in jsdom (no layout, no real colour); this is where a person sees them. Start everything as in the section above (`docker compose up -d --wait`, `pnpm build` and `pnpm --filter "@saas/ops" migrate` once, then `pnpm dev`), open exactly `http://127.0.0.1:5180`, and keep the developer tools open on the **Network** tab.
+
+| # | Do | You should see |
+|---|---|---|
+| 1 | Sign up with a new address, open the link from Mailpit (`http://127.0.0.1:8025`), choose a password (steps 1 to 5 of the section above). | Every auth page now stands on a **faint indigo wash** that fills the window, with the wordmark (an indigo square with a white S, and "SaaS platform") above a white panel holding the page. The buttons and links are **indigo**, not blue. |
+| 2 | Log in. | One `POST /api/auth/login` (`200`) and one `GET /api/organizations` (`200`, `{"organizations":[]}`). You land on **"Create an organization"** at `/organizations/new`, with a sentence that an invitation arrives as an email link, and links to "Your organizations" and "Your account". Focus is on the heading (press Tab once: the field is next). |
+| 3 | Press **Create organization** with the field empty; then type a name (for example `Ada's team`) and press it again. | Empty: "Enter a name for the organization." under the field, focus on the field, **no request**. With a name: one `POST /api/organizations` answering `201`, then the organization's page at `/organizations/<its id>`: the heading is the name, with an empty state "No projects yet". |
+| 4 | Look at the page around it (the shell). | On the left (above, on a narrow window): the wordmark; **Organization**, a select showing `Ada's team`; **Overview** (marked as the current page: indigo text on a light indigo tint) and **Settings**; a "Create an organization" link; and at the bottom your initials in an indigo circle beside a button with your name. In the Network tab: `GET /api/organizations/<id>/membership` answered `200` with your `permissions`, **before** the page appeared. |
+| 5 | Application tab, Local storage for `http://127.0.0.1:5180`. | **One** key, `saas.lastOrganization`, holding `{"userId":"…","organizationId":"<the id>"}` and nothing else (no name, no role, no token). Session storage is empty. |
+| 6 | Press **Settings**. | "Settings", a card "Name" with the field holding the name, and **Save name greyed out** with "Change the name to save it." beside it. One `GET /api/organizations/<id>/settings` (`200`). |
+| 7 | Change the name (for example to `Ada's studio`) and press **Save name**. | One `PATCH /api/organizations/<id>/settings` answering `204` (its request headers include `x-csrf-token`), a green "The organization is renamed.", with focus moved to it, and the select in the shell shows the new name a moment later (the list is asked again: `GET /api/organizations`). Clear the field and save: "Enter a name for the organization.", no request. |
+| 8 | Press **Create an organization** in the shell and create a second one (for example `Second team`). | Its page, with the switcher on `Second team`. |
+| 9 | Open the switcher and choose the first organization; then switch back and forth quickly a few times, ending on the second. | Each choice goes to that organization's first page; the heading is always the organization the select shows, never the other one, and a brief "Loading…" may show while the membership is asked. Focus moves to the heading after each switch. |
+| 10 | Go to `http://127.0.0.1:5180/` by hand. | You land straight on the **last organization you opened** (the remembered one; with two organizations and nothing remembered you would see "Choose an organization"). |
+| 11 | Open the button with your name and choose **Log out**. Then look at Local storage again. | One `POST /api/auth/logout` (`204`), the login page with "You are logged out.", and **Local storage empty**: the remembered organization is removed at logout. Log in again: with two organizations and nothing remembered, "Choose an organization" lists both, each a link. |
+| 12 | Type `http://127.0.0.1:5180/organizations/00000000-0000-4000-8000-000000000000` (an organization that is not yours). | `GET …/membership` answers `404`, and you are sent to "Choose an organization" with "That organization is not available. It may have been deleted, or you may no longer be a member." Nothing of that organization was shown on the way. |
+| 13 | Narrow the window to **390 px** (Ctrl+Shift+M, width 390) and walk steps 3, 4, 6 and 9 again; create an organization with a very long name. | The shell stacks above the page; nothing scrolls sideways; the long name wraps inside the heading, the select and the chooser; the focus ring is visible on every field, link and button when you move with Tab. |
+| 14 | Open `http://127.0.0.1:5180/design`. | The "Visual identity" section with the monogram, the wordmark, the avatars, the empty state and the wash sample, all in indigo; the colour tables show **one** ratio and one result per pair (no "today" column) and no identity switch. |
+
+### Members and invitations (orgs-and-invites stop 6b)
+
+Go on from the table above, signed in as the owner of `Ada's studio`, with Mailpit open at `http://127.0.0.1:8025`.
+
+| # | Do | You should see |
+|---|---|---|
+| 15 | Press **Members** in the shell. | "Members", one row: your initials, your name with "(you)", your address, "Joined ...", a **Role of ...** select on Owner, and **Leave the organization** greyed out with "You are the only owner. Make another member an owner before you leave." beside it. `GET /api/organizations/<id>/members` (`200`): each row carries `roleLabel`, `assignableRoles`, `canRemove` and, on yours, `leave: "last_owner"`. |
+| 16 | Open your own role select and choose **Admin**. | One `PATCH /api/organizations/<id>/members/<your id>` answering `409`, and a red alert, focused: "The role of ... was not changed. The organization must keep at least one owner. Make another member an owner first." The select is back on **Owner**. |
+| 17 | Press **Invitations**. | "Invitations", an **Invite someone** button and the empty state "No invitations waiting". |
+| 18 | Press **Invite someone**. Press **Send invitation** with the address empty; then type an address you have not used (for example `try-invitee-1@example.test`), open **Role** and look at the choices, pick **Member**, and send. | A dialog "Invite someone". Empty: "Enter your email address." under the field, focus on it, no request. The role choices are **Admin, Member, Viewer** (never Owner), starting on Viewer. Sent: one `POST /api/organizations/<id>/invitations` answering `201`, the dialog closes, a green "An invitation is on its way to ...", and the list shows the address, "Role: Member", **Pending** and the expiry date, with a red **Revoke the invitation to ...** button. |
+| 19 | Invite the same address again. | The dialog stays open with a red alert inside it: "An invitation to this address is already waiting. Revoke it first to send a new one." (`409 invitation_pending`). Close it with Cancel. |
+| 20 | In Mailpit, open "You have been invited to a workspace" for that address and **copy its link**. Open a **private window** (Ctrl+Shift+N), paste the link, and look at the address bar at once. | `http://127.0.0.1:5180/invitations/accept` with **no `#token=` part**, and "Join Ada's studio": "You are invited to join Ada's studio as Member. Create your account to accept." The page shows no address and no inviter. In the Network tab, `POST /api/invitations/preview` answered `200` with `organizationName`, `role` and `roleLabel` only. |
+| 21 | Type a name and a short password, press **Create account and join**; then a long, unusual password. | Short: "Use at least 12 characters." under the field, no request. Good: one `POST /api/invitations/register` answering `201`, then the login page with "Your account is ready and you have joined the organization. Log in to open it." No `__Host-sid` cookie was set (no automatic login). |
+| 22 | Log in in the private window with the invited address and the new password. | Straight into **Ada's studio** (its only organization). **Members** lists both of you; the new person sees no addresses and no controls on anyone's row, and **Invitations** is not in their navigation. |
+| 23 | Back in the first window, open **Members** (reload it if it was already open). | The new member's row: their name, their address, a **Role of ...** select on Member and a red **Remove ...** button. In Invitations the invitation is gone (accepted). |
+| 24 | Change the new member's role to **Admin**. Then make them **Owner**, and look at your own row. | Each change: one `PATCH` answering `204`, a green "The role of ... is changed.", and the list asked again. Once there are two owners, your **Leave the organization** is a red button (it would open a confirmation): you are no longer the only owner. Set them back to Member. |
+| 25 | Press **Remove ...** on their row: first **Cancel** (or Escape), then again and confirm with the red **Remove**. Then reload the private window. | A dialog "Remove ...?" opens with **focus on Cancel**; Cancel sends nothing. Confirmed: one `DELETE /api/organizations/<id>/members/<their id>` answering `204`, a green "... is removed from the organization.", and their row is gone. The private window, reloaded, lands on "Create an organization": they are no longer a member. |
+| 26 | Invite another address, then **Revoke** it (Cancel first, then confirm). Open its Mailpit link in the private window. | Revoke: a dialog starting on Cancel, then `DELETE …/invitations/<id>` answering `204` and "The invitation to ... is revoked. Its link no longer works." The link opens "This invitation cannot be used" with "This invitation link is not valid or has expired." and nothing else. |
+| 27 | Narrow the window to **390 px** and walk steps 15, 18 and 20 again. | Nothing scrolls sideways; each member row and invitation row wraps; the invite dialog fits the width; the focus ring is visible on every field, select and button. |
+
+**What the tests prove instead of a person:** an admin's view (no controls on the owner's and other admins' rows, only Member and Viewer offered), and a viewer's view (no addresses, no controls), in `apps/web/test/screens/members.test.tsx` and `invitations.test.tsx`; another account opening an invitation link (one sentence that never shows the invited address) and the log-in-and-come-back path of a verified address, in `test/screens/accept-invitation.test.tsx`.
+
 ## Run the browser tests (auth stop 8a)
 
-The real-browser suite (Playwright with Chromium, `apps/web/e2e`) walks the whole auth journey of the table above by itself, runs axe with colour contrast on every auth screen at 390 and 760 px, checks for a horizontal scroll and for a visible focus ring, and checks that focus moves to the new page's heading after a page change. It drives the **real** API, worker, database and Mailpit, and the **production build** of the web app (served by `vite preview` with the same `/api` proxy as the dev server); only the dev-only `/design` page is checked on a dev server, because it is not in the build. Nothing is faked.
+The real-browser suite (Playwright with Chromium, `apps/web/e2e`) walks the whole auth journey of the table above by itself, and since orgs-and-invites stop 7 the organizations journey too (`e2e/organizations.spec.ts`: an owner invites, the invitee registers from the emailed link in a second browser and joins, the owner changes their role and removes them, and their next request lands on the chooser), runs axe with colour contrast on every auth screen and every organization screen at 390 and 760 px, checks for a horizontal scroll and for a visible focus ring, and checks that focus moves to the new page's heading after a page change. It drives the **real** API, worker, database and Mailpit, and the **production build** of the web app (served by `vite preview` with the same `/api` proxy as the dev server); only the dev-only `/design` page is checked on a dev server, because it is not in the build. Nothing is faked.
 
 **It is not part of `pnpm test`,** on purpose: it needs a browser binary, two free ports and Mailpit, it takes about two minutes, and ADR 0008 rule 4 keeps it in a job of its own in CI (the `e2e` job, auth stop 8b; see Continuous integration below), so a flaky browser cannot hide a red security suite. Its own support code (what each process receives, the link reader, the "no fixed sleeps" scan) is tested by `apps/web/test/e2e-support.test.ts`, and its database CLI by `packages/db/test/e2e-database.test.ts`, which are part of `pnpm test`.
 
@@ -362,12 +405,12 @@ The suite reads `ADMIN_DATABASE_URL` and the three role URLs from your environme
 **What you see.** No window opens (headless). After about 20 seconds of setup, one line per test, for example:
 
 ```text
-Running 36 tests using 1 worker
+Running 40 tests using 1 worker
   ok  1 [chromium] › e2e\accessibility.spec.ts:112:7 › at 390 px › sign-up: axe with colour contrast, no horizontal scroll, a focus ring on every Tab stop (3.0s)
   ...
-  ok 36 [chromium] › e2e\journey.spec.ts:103:1 › the auth journey: sign up, verify, log in, the cookie, change password, forgot and reset, log out, log out everywhere (21.6s)
+  ok 40 [chromium] › e2e\organizations.spec.ts:29:1 › the organizations journey: create, invite, the link in a second browser, register, join, change the role, remove, and the chooser (9.2s)
 
-  36 passed (2.1m)
+  40 passed (2.8m)
 ```
 
 and exit code 0. A failure prints the step and the assertion, and keeps a **trace and a screenshot of that test only**. **Every run has an evidence folder of its own**, `reports/e2e/runs/<UTC time>-<random>/` (git-ignored, like all of `reports/`): `artifacts/` (the trace, the screenshot and `error-context.md` of each failed test), `logs/` (`api.log`, `worker.log` and `web.log` of that run) and `results.json`. A run that does not pass ends with "This run did not pass ... Its evidence is kept in <the folder>"; `reports/e2e/last-run.txt` names the latest folder whatever the result. No later run writes to or deletes an earlier run's folder, so delete old ones yourself when you no longer need them. Open a trace with `pnpm --filter "@saas/web" exec playwright show-trace <the trace.zip path it prints>`. (Before this, every run emptied one shared folder, and one failure of this stop lost its trace that way: brief, note N247.)
@@ -382,6 +425,8 @@ and exit code 0. A failure prints the step and the assertion, and keeps a **trac
 5. **A Vite dev server** on `127.0.0.1:5191`, for the `/design` checks only.
 
 Each process starts from an empty environment plus `PATH` and the Windows system variables, so nothing else in your shell reaches it. The ports are not the development ones, so the suite runs beside `pnpm dev`; other free ports are set with `E2E_API_PORT`, `E2E_WEB_PORT` and `E2E_DESIGN_PORT`. At the end, **also when a test fails**, the teardown stops the four processes (on Windows `kill()` ends them at once; on Linux they get SIGTERM first), drops the database and its template, and deletes from Mailpit the messages sent to this run's addresses (`e2e-<run>-...@e2e.example.test`) and no others. If the run is killed outright (the terminal closed), a process may be left holding its port (the next run then fails at once, naming the port: end it in Task Manager), and the database is swept by the next run once it is an hour old and unused.
+
+**At CI's speed on a fast machine.** `E2E_CPU_THROTTLE=4 pnpm e2e` (PowerShell: `$env:E2E_CPU_THROTTLE = "4"` first) runs every test's page with Chromium's CPU throttled fourfold. Unset, nothing changes. It exists because a failure of CI's slower runner did not show here until the timing was measured (brief, note N395); the checks now wait for the screen to be still before axe measures.
 
 **Mailpit's messages.** The suite never reads, waits for or deletes a message it did not cause, so your own messages in `http://127.0.0.1:8025` stay. During a run you can watch its emails arrive there.
 
@@ -566,6 +611,101 @@ To clean up, delete organization B: `Sql "DELETE FROM organizations WHERE id = '
 | `404` as the owner | The membership is missing (step 1), or the id in the path is not `$orgA`. |
 | `403` as owner or admin | The role is not what you think: `Sql "SELECT role FROM memberships WHERE user_id = '$me'"`. |
 | `ERROR: permission denied` from `Sql` | The command did not run as `saas_dev`, the container's superuser. |
+
+## Try organizations and invitations
+
+This walks the whole step from **Windows PowerShell 5.1**, with no browser: create an organization, invite an address, find the email in Mailpit, register from the link, change the new member's role, and remove them. *Written on 2026-11-24 from what the automated tests show (`packages/db/test/api-organization-routes.test.ts`, `api-invitation-routes.test.ts`, `invitation-email.test.ts`); not yet run by hand from start to end. If a step does not answer as written, the step is wrong: say so.*
+
+**Before you start.** Do steps 1 to 4 of "Try the auth flow without the web app" above, in the same PowerShell window, so that `$api`, `$origin`, `$json`, `$session` and `$csrfToken` are set and you are logged in. The worker must run (`pnpm --filter "@saas/worker" dev`), because it sends the invitation email. If your local database was migrated before this step, run `pnpm --filter "@saas/ops" migrate` again; it is safe to repeat, and it adds migrations 0006 to 0009 and the `invitation.send` queue.
+
+**1. A helper** that sends JSON with the CSRF token and prints the status and the body, including the answers `Invoke-WebRequest` treats as errors (`4xx`):
+
+```powershell
+function Call($method, $path, $body = $null, $web = $session, $csrf = $csrfToken) {
+  $headers = $origin + @{ 'X-CSRF-Token' = $csrf }
+  $request = @{ UseBasicParsing = $true; Method = $method; Uri = "$api$path"; WebSession = $web; Headers = $headers }
+  if ($body -ne $null) { $request.ContentType = $json; $request.Body = ($body | ConvertTo-Json) }
+  try { $r = Invoke-WebRequest @request; "$($r.StatusCode) $($r.Content)" }
+  catch { "$($_.Exception.Response.StatusCode.value__) $($_.ErrorDetails.Message)" }
+}
+```
+
+**2. Create an organization, and see it in your list.** Should print `201 {"id":"...","name":"Try workspace",...}`, then your organizations with `"role":"owner"`, then your membership: `"role":"owner"` and the permissions your role holds.
+
+```powershell
+$created = Call Post '/organizations' @{ name = 'Try workspace' }; $created
+$org = ($created.Substring(4) | ConvertFrom-Json).id
+Call Get '/organizations'
+Call Get "/organizations/$org/membership"
+```
+
+**3. Invite an address.** Should print `201` with `"role":"member"` and `"sent":false`. A second invitation to the same address is `409 invitation_pending`; `"role":"owner"` is a `400` (an invitation never grants owner).
+
+```powershell
+$invitee = 'invitee-' + (Get-Random) + '@example.test'
+Call Post "/organizations/$org/invitations" @{ email = $invitee; role = 'member' }
+Call Post "/organizations/$org/invitations" @{ email = $invitee; role = 'member' }   # 409 invitation_pending
+```
+
+A few seconds later the worker has sent it: `Call Get "/organizations/$org/invitations"` shows `"sent":true`.
+
+**4. Find the email in Mailpit.** Open http://127.0.0.1:8025 and open "You have been invited to a workspace", sent to the invited address. The link looks like `http://127.0.0.1:5180/invitations/accept#token=...`: copy the text after `#token=`. The email names your organization and the expiry date, and neither the role nor you.
+
+```powershell
+$inviteToken = 'paste the token here'
+```
+
+**5. Preview it, with no session.** Should print `200 {"organizationName":"Try workspace","role":"member"}`: the name and the role, never the invited address. A wrong token is `400 invalid_or_expired_invitation`, the same body for an unknown, expired, revoked or used one.
+
+```powershell
+$nobody = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+Call Post '/invitations/preview' @{ token = $inviteToken } $nobody ''
+```
+
+**6. Register from the link, in a second session.** Should print `201 {"status":"registered"}` and **no** cookie: register creates the account and the membership, and the person logs in next. The same token again is the one `400`.
+
+```powershell
+$inviteePassword = 'invited horse battery ' + (Get-Random)
+Call Post '/invitations/register' @{ token = $inviteToken; name = 'Invited Person'; password = $inviteePassword } $nobody ''
+Call Post '/invitations/register' @{ token = $inviteToken; name = 'Again'; password = $inviteePassword } $nobody ''   # 400
+```
+
+Log in as the new member, as in step 4 of the auth section, into `$session2` and `$csrf2`:
+
+```powershell
+$login2 = Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$api/auth/login" -Headers $origin -ContentType $json -Body (@{ email = $invitee; password = $inviteePassword } | ConvertTo-Json)
+$csrf2 = ($login2.Content | ConvertFrom-Json).csrfToken
+$pair2 = ($login2.Headers['Set-Cookie'] -split ';')[0] -split '=', 2
+$session2 = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+$session2.Cookies.Add((New-Object System.Net.Cookie($pair2[0], $pair2[1], '/', '127.0.0.1')))
+Call Get '/organizations' $null $session2 $csrf2                       # your new organization, "role":"member"
+Call Get "/organizations/$org/members" $null $session2 $csrf2          # names, roles and joined dates; NO "email" key for a member
+```
+
+**7. As the owner, change the new member's role.** First find their user id in the member list (as the owner you see the addresses). Should print `204`, and the list then shows `"role":"admin"`. Demoting yourself while you are the only owner is `409 last_owner`.
+
+```powershell
+$members = (Call Get "/organizations/$org/members").Substring(4) | ConvertFrom-Json
+$newId = ($members.members | Where-Object { $_.email -eq $invitee }).userId
+Call Patch "/organizations/$org/members/$newId" @{ role = 'admin' }      # 204
+Call Get "/organizations/$org/members"                                   # the new member is "admin"
+$meId = ($members.members | Where-Object { $_.email -ne $invitee }).userId
+Call Patch "/organizations/$org/members/$meId" @{ role = 'member' }      # 409 last_owner
+```
+
+**8. Remove them.** Should print `204`. The removed person's very next request with the same session is the `404` every stranger gets.
+
+```powershell
+Call Delete "/organizations/$org/members/$newId"                         # 204
+Call Get "/organizations/$org/membership" $null $session2 $csrf2          # 404 {"error":{"code":"not_found",...}}
+```
+
+| What you see | What it means |
+|---|---|
+| `403 csrf_rejected` | The `X-CSRF-Token` is missing or not this session's (step 1 of this section passes `$csrfToken`), or the `Origin` is not `APP_BASE_URL`'s origin. |
+| No email in Mailpit | The worker is not running, or ran before `ops migrate` created the `invitation.send` queue (its log says so). |
+| `400 invalid_or_expired_invitation` on the first preview | The token was not copied whole, or the invitation was revoked or has expired (7 days). |
+| `429 rate_limited` | A limit of ADR 0014: 20 invitations an hour per person, 50 a day per organization, 10 organizations a day per person, 30 link requests per 15 minutes per address. |
 
 ## Checks
 

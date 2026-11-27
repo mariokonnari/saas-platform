@@ -18,6 +18,7 @@ const GUARDED_RULES = new Set([
   "workspace/no-cross-workspace-relative-import",
   "authz/no-role-check",
   "authzContext/no-verified-context-cast",
+  "authzContext/no-job-context-cast",
 ]);
 
 interface Finding {
@@ -262,6 +263,8 @@ describe("ADR 0007 and ADR 0008: lint fixtures that must fail", () => {
         "worker-issue",
         "token-file-session",
         "token-file-consume",
+        "worker-store-hash",
+        "auth-store-hash",
       ],
       "server:no-console": [
         "log",
@@ -363,6 +366,18 @@ describe("ADR 0007 and ADR 0008: lint fixtures that must fail", () => {
         "data-layer",
         "context-prefix",
       ],
+      // The same for the organization-bound JobContext (register row 24, orgs-and-invites stop 4a): the forms, and the data layer
+      // outside the one issuing file.
+      "authz:job-context-cast": [
+        "as",
+        "double-cast",
+        "angle-bracket",
+        "alias-import",
+        "type-alias",
+        "type-guard",
+        "import-type",
+        "data-layer",
+      ],
       "boundary:raw-call": [
         "execute",
         "query",
@@ -438,6 +453,7 @@ describe("ADR 0007 and ADR 0008: lint fixtures that must fail", () => {
       "apps/api/src/not-a-test.ts",
       "apps/api/src/verified-context-cast-allowed.ts",
       "apps/api/test/verified-context-cast-in-test.ts",
+      "apps/worker/src/job-context-cast-allowed.ts",
     ])("%s produces no boundary or skipped-test message", (fixture) => {
       expect(fixtures).toContain(fixture);
       expect(parseExpectations(sources.get(fixture)!)).toEqual([]);

@@ -1,0 +1,35 @@
+%% ADR 0009 amendment of 2026-11-20: the visual identity, proposal B, previewed on /design only (orgs-and-invites stop 1).
+%% Source of the diagram embedded in docs/adr/0009-ui-styling-approach.md. Keep the copies in sync.
+flowchart TD
+    P["tokens.css: the primitive --indigo-700<br/>(the only new raw colour; no token names it)"]
+    T["tokens.css: --color-accent = var(--blue-600)<br/>(today's accent, unchanged)"]
+    R["design-page/identity-preview.css:<br/>.identity-b, --color-accent = var(--indigo-700)<br/>(one rule, the accent only)"]
+    D["design-page/main.tsx<br/>(the /design entry, dev only)"]
+    A["src/main.tsx<br/>(the app: every screen)"]
+    S{"The switch on /design:<br/>proposal B or today?"}
+    PB["main.identity-b: every accent use in the page<br/>(fills, links, tints, the focus ring, the wash,<br/>the monogram, avatars, empty state) is indigo"]
+    TD2["Today's blue, as the app shows it"]
+    C["checkPairs(tokens, pairs, states, rule body):<br/>every pair measured twice, today and proposal B,<br/>shown live on /design and asserted by the tests"]
+    G1["Guard: no declaration of tokens.css refers to the primitive"]
+    G2["Guard: only the /design entry imports the rule,<br/>and the production build holds no .identity-b"]
+    G3["Guard: every accent utility reads var(--color-accent),<br/>so the scoped rule reaches it"]
+    OK{"The owner approves<br/>proposal B on /design?"}
+    PRO["Later stop: --color-accent = var(--indigo-700)<br/>in tokens.css, the preview rule and its class deleted,<br/>the wash used behind the auth pages"]
+    HUE["The owner changes the hue: one value of the primitive,<br/>every ratio on /design and in the tests recomputed"]
+
+    P --> R
+    T --> A
+    R --> D
+    D --> S
+    S -->|"proposal B (default)"| PB
+    S -->|today| TD2
+    R --> C
+    T --> C
+    T -.-> G1
+    D -.-> G2
+    A -.-> G2
+    R -.-> G3
+    PB --> OK
+    OK -->|yes| PRO
+    OK -->|"another hue"| HUE
+    HUE --> PB

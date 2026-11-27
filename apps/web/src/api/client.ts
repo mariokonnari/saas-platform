@@ -3,10 +3,21 @@ import {
   changePasswordResponseSchema,
   checkEmailResponseSchema,
   CSRF_HEADER,
+  acceptInvitationResponseSchema,
+  invitationPreviewResponseSchema,
+  invitationResponseSchema,
+  invitationsResponseSchema,
+  membersResponseSchema,
+  membershipResponseSchema,
+  myOrganizationsResponseSchema,
+  registerByInvitationResponseSchema,
+  organizationResponseSchema,
   resetPasswordResponseSchema,
+  settingsResponseSchema,
   signUpResponseSchema,
   verifyResponseSchema,
   type AuthMeResponse,
+  type MembershipResponse,
 } from "@saas/shared";
 import type { z } from "zod";
 import { ApiError, apiErrorFrom } from "./errors.js";
@@ -24,6 +35,13 @@ import { ApiError, apiErrorFrom } from "./errors.js";
 // password or a token.
 
 export type Me = AuthMeResponse["user"];
+export type MyOrganization = z.infer<typeof myOrganizationsResponseSchema>["organizations"][number];
+export type Organization = z.infer<typeof organizationResponseSchema>;
+export type Membership = MembershipResponse;
+export type Settings = z.infer<typeof settingsResponseSchema>;
+export type MemberView = z.infer<typeof membersResponseSchema>["members"][number];
+export type InvitationView = z.infer<typeof invitationResponseSchema>;
+export type InvitationPreview = z.infer<typeof invitationPreviewResponseSchema>;
 
 export interface ApiClient {
   /** `GET /auth/me`: the signed-in user, or `null` when the API answers 401 (logged out). Any other failure throws an `ApiError`. */
@@ -46,11 +64,56 @@ export interface ApiClient {
   changePassword(input: { currentPassword: string; newPassword: string }): Promise<void>;
   /** `POST /auth/logout-all`. A 401 is done, as for logout: the session is already gone (note N221, the stop 5b amendment). */
   logoutAll(): Promise<void>;
+  // ---- Organizations (orgs-and-invites stop 6a; the routes of stop 5, ADR 0014 "Flows, routes") -------------------------------------
+  // An organization id from the address bar is put into a path ENCODED (`organizationPath`), so whatever is typed there stays one path
+  // segment: "../auth" cannot reach another route. The server answers a value that is not a uuid with the one 404 (ADR 0011).
+  /** `GET /organizations`: the person's own organizations, with the role held in each (register row 10). */
+  myOrganizations(): Promise<MyOrganization[]>;
+  /** `POST /organizations`: a new organization, of which the person is the owner (register row 11). */
+  createOrganization(input: { name: string }): Promise<Organization>;
+  /**
+   * `GET /organizations/:id/membership`: the caller's permissions there, the ones the shared `authorize` grants (D10). The app decides
+   * what to SHOW from `permissions` only, and never reads the role (the guard of tools/src/policy/authorization-reach.ts).
+   */
+  membership(organizationId: string): Promise<Membership>;
+  /** `GET /organizations/:id/settings` (settings:read). */
+  settings(organizationId: string): Promise<Settings>;
+  /** `PATCH /organizations/:id/settings` (settings:update): the new name, a 204. */
+  renameOrganization(organizationId: string, input: { name: string }): Promise<void>;
+  // ---- Members and invitations (orgs-and-invites stop 6b). A role is passed as an id the server sent (`assignableRoles`,
+  // `invitableRoles`), never read or chosen by the web. ------------------------------------------------------------------------------
+  /** `GET …/members`: each member with its label and the actions the caller may take on it (N380). */
+  members(organizationId: string): Promise<MemberView[]>;
+  /** `PATCH …/members/:userId` with `{ role }`. */
+  changeRole(organizationId: string, userId: string, input: { role: string }): Promise<void>;
+  /** `DELETE …/members/:userId`. */
+  removeMember(organizationId: string, userId: string): Promise<void>;
+  /** `DELETE …/membership`: the caller leaves. */
+  leave(organizationId: string): Promise<void>;
+  /** `GET …/invitations`. */
+  invitations(organizationId: string): Promise<InvitationView[]>;
+  /** `POST …/invitations`. */
+  createInvitation(
+    organizationId: string,
+    input: { email: string; role: string },
+  ): Promise<InvitationView>;
+  /** `DELETE …/invitations/:invitationId`. */
+  revokeInvitation(organizationId: string, invitationId: string): Promise<void>;
+  /** `POST /invitations/preview` (public): the organization's name and the role's label, or the one 400. */
+  fetchInvitationPreview(input: { token: string }): Promise<InvitationPreview>;
+  /** `POST /invitations/accept` (session): the organization joined. */
+  joinFromInvitation(input: { token: string }): Promise<{ organizationId: string }>;
+  /** `POST /invitations/register` (public): an account and the membership; no session (the person logs in next). */
+  registerFromInvitation(input: { token: string; name: string; password: string }): Promise<void>;
   /** Called after any 401 on a request that needs a session, so the session context can sign the page out. */
   onUnauthorized(listener: () => void): () => void;
 }
 
-type Method = "GET" | "POST";
+type Method = "GET" | "POST" | "PATCH" | "DELETE";
+
+/** `/organizations/<id><rest>`, the id encoded as one path segment. */
+export const organizationPath = (organizationId: string, rest = ""): string =>
+  `/organizations/${encodeURIComponent(organizationId)}${rest}`;
 
 interface Call<T> {
   method: Method;
@@ -199,6 +262,119 @@ export function createApiClient(fetchImpl: typeof fetch = (...args) => fetch(...
     },
     async logoutAll() {
       await endSession("/auth/logout-all");
+    },
+    async myOrganizations() {
+      const answer = await request({
+        method: "GET",
+        path: "/organizations",
+        schema: myOrganizationsResponseSchema,
+      });
+      return (answer as z.infer<typeof myOrganizationsResponseSchema>).organizations;
+    },
+    async createOrganization(input) {
+      const answer = await request({
+        method: "POST",
+        path: "/organizations",
+        body: input,
+        schema: organizationResponseSchema,
+      });
+      return answer as Organization;
+    },
+    async membership(organizationId) {
+      const answer = await request({
+        method: "GET",
+        path: organizationPath(organizationId, "/membership"),
+        schema: membershipResponseSchema,
+      });
+      return answer as Membership;
+    },
+    async settings(organizationId) {
+      const answer = await request({
+        method: "GET",
+        path: organizationPath(organizationId, "/settings"),
+        schema: settingsResponseSchema,
+      });
+      return answer as Settings;
+    },
+    async renameOrganization(organizationId, input) {
+      await request({
+        method: "PATCH",
+        path: organizationPath(organizationId, "/settings"),
+        body: input,
+      });
+    },
+    async members(organizationId) {
+      const answer = await request({
+        method: "GET",
+        path: organizationPath(organizationId, "/members"),
+        schema: membersResponseSchema,
+      });
+      return (answer as z.infer<typeof membersResponseSchema>).members;
+    },
+    async changeRole(organizationId, userId, input) {
+      await request({
+        method: "PATCH",
+        path: organizationPath(organizationId, `/members/${encodeURIComponent(userId)}`),
+        body: input,
+      });
+    },
+    async removeMember(organizationId, userId) {
+      await request({
+        method: "DELETE",
+        path: organizationPath(organizationId, `/members/${encodeURIComponent(userId)}`),
+      });
+    },
+    async leave(organizationId) {
+      await request({ method: "DELETE", path: organizationPath(organizationId, "/membership") });
+    },
+    async invitations(organizationId) {
+      const answer = await request({
+        method: "GET",
+        path: organizationPath(organizationId, "/invitations"),
+        schema: invitationsResponseSchema,
+      });
+      return (answer as z.infer<typeof invitationsResponseSchema>).invitations;
+    },
+    async createInvitation(organizationId, input) {
+      const answer = await request({
+        method: "POST",
+        path: organizationPath(organizationId, "/invitations"),
+        body: input,
+        schema: invitationResponseSchema,
+      });
+      return answer as InvitationView;
+    },
+    async revokeInvitation(organizationId, invitationId) {
+      await request({
+        method: "DELETE",
+        path: organizationPath(organizationId, `/invitations/${encodeURIComponent(invitationId)}`),
+      });
+    },
+    async fetchInvitationPreview(input) {
+      const answer = await request({
+        method: "POST",
+        path: "/invitations/preview",
+        body: input,
+        schema: invitationPreviewResponseSchema,
+      });
+      return answer as InvitationPreview;
+    },
+    async joinFromInvitation(input) {
+      const answer = await request({
+        method: "POST",
+        path: "/invitations/accept",
+        body: input,
+        schema: acceptInvitationResponseSchema,
+      });
+      return answer as { organizationId: string };
+    },
+    async registerFromInvitation(input) {
+      await request({
+        method: "POST",
+        path: "/invitations/register",
+        body: input,
+        schema: registerByInvitationResponseSchema,
+      });
     },
     onUnauthorized(listener) {
       unauthorizedListeners.add(listener);

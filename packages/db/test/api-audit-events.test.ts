@@ -40,6 +40,7 @@ import {
   type CountedStatement,
   type StatementCounter,
 } from "./support/statement-counter.js";
+import { seedProject } from "./support/audit-targets.js";
 
 // THE AUDIT LOG READ, THROUGH THE REAL API (authorization foundation stop 3; the owner's decision D1, note N297; the landing row
 // "The audit query route"). `GET /organizations/:organizationId/audit-events` behind `audit:read`, in the real organization
@@ -98,9 +99,9 @@ beforeAll(async () => {
   // A's events: five, by its owner and its admin; one is about A's member, so a target snapshot holds that member's details.
   const ownerOfA = await contextOf(inA.owner, orgA);
   for (let n = 0; n < 2; n += 1) {
-    await withOrganization(database, ownerOfA, (scope) =>
+    await withOrganization(database, ownerOfA, async (scope) =>
       scope.audit.record(
-        { action: "project.created", targetId: randomUUID(), metadata: {} },
+        { action: "project.created", targetId: await seedProject(owner, ownerOfA), metadata: {} },
         AUDIT,
       ),
     );
@@ -117,17 +118,20 @@ beforeAll(async () => {
   );
   const adminOfA = await contextOf(inA.admin, orgA);
   for (let n = 0; n < 2; n += 1) {
-    await withOrganization(database, adminOfA, (scope) =>
+    await withOrganization(database, adminOfA, async (scope) =>
       scope.audit.record(
-        { action: "project.renamed", targetId: randomUUID(), metadata: {} },
+        { action: "project.renamed", targetId: await seedProject(owner, adminOfA), metadata: {} },
         AUDIT,
       ),
     );
   }
   // B's events: three, among them `project.deleted`, an action A never records.
   const ownerOfB = await contextOf(inB.owner, orgB);
-  await withOrganization(database, ownerOfB, (scope) =>
-    scope.audit.record({ action: "project.deleted", targetId: randomUUID(), metadata: {} }, AUDIT),
+  await withOrganization(database, ownerOfB, async (scope) =>
+    scope.audit.record(
+      { action: "project.deleted", targetId: await seedProject(owner, ownerOfB), metadata: {} },
+      AUDIT,
+    ),
   );
   await withOrganization(database, ownerOfB, (scope) =>
     scope.audit.record(
@@ -139,8 +143,12 @@ beforeAll(async () => {
       AUDIT,
     ),
   );
-  await withOrganization(database, await contextOf(inB.admin, orgB), (scope) =>
-    scope.audit.record({ action: "project.created", targetId: randomUUID(), metadata: {} }, AUDIT),
+  const adminOfB = await contextOf(inB.admin, orgB);
+  await withOrganization(database, adminOfB, async (scope) =>
+    scope.audit.record(
+      { action: "project.created", targetId: await seedProject(owner, adminOfB), metadata: {} },
+      AUDIT,
+    ),
   );
 }, SLOW.timeout);
 afterAll(async () => {

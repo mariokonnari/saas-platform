@@ -152,10 +152,12 @@ export function sessionSettingsProblems(
 }
 
 // Rate limits (auth stop 4; ADR 0013 D4). The ONE place their numbers live. `key` says what a bucket counts: the client's address, the
-// submitted account (the email in the body), or the signed-in user (the session's user id, for a route whose body names no email). Sign-up has an account bucket although D4 lists it per address only: it sends an email even for an existing account, so
+// submitted account (the email in the body), the signed-in user (the session's user id, for a route whose body names no email), or the
+// organization of an organization route (orgs-and-invites stop 5). Sign-up has an account bucket although D4 lists it per address only: it sends an email even for an existing account, so
 // without one, many addresses could flood one inbox (note N220).
 const MINUTES_15 = 15 * 60;
 const HOUR = 60 * 60;
+const DAY = 24 * HOUR;
 export const RATE_LIMIT_BUCKETS = {
   "login-address": { key: "address", max: 30, windowSeconds: MINUTES_15 },
   "login-account": { key: "account", max: 10, windowSeconds: MINUTES_15 },
@@ -172,6 +174,14 @@ export const RATE_LIMIT_BUCKETS = {
   // Not in D4 (the owner's decision, note N226). Counted per USER, so a stolen session cannot guess the current password faster than 5 an
   // hour: far below the 40 an hour of login per account, so it is never a better oracle than the login form. Every attempt counts.
   "change-password-account": { key: "user", max: 5, windowSeconds: HOUR },
+  // Orgs and invites (ADR 0014 "Rate limits", orgs-and-invites stop 5). An invitation sends an email to an address the caller chooses, so
+  // it is bounded per organization (the `organization` key: the path's organization, after the membership hook proved it) and per actor.
+  "invitation-create-organization": { key: "organization", max: 50, windowSeconds: DAY },
+  "invitation-create-actor": { key: "user", max: 20, windowSeconds: HOUR },
+  "organization-create-user": { key: "user", max: 10, windowSeconds: DAY },
+  // ONE bucket for preview, accept and register (the ADR's one row): each answers whether a token is live, so together they are bounded
+  // per client address; register also costs a password hash.
+  "invitation-link-address": { key: "address", max: 30, windowSeconds: MINUTES_15 },
 } as const;
 
 export type RateLimitBucket = keyof typeof RATE_LIMIT_BUCKETS;

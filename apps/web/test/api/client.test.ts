@@ -424,3 +424,37 @@ describe("forgot, resend, reset, change password and log out everywhere (stop 7b
     ]);
   });
 });
+
+describe("the organization calls (orgs-and-invites stop 6a)", () => {
+  it("an organization id from the address bar stays ONE path segment: a path, a query or a fragment in it is encoded", async () => {
+    const { api, client } = await signedInClient();
+    for (const id of ["../../auth/logout", "x?y=1", "x#y", "a/b"]) {
+      await thrown(client.membership(id));
+    }
+    const paths = api.requests
+      .filter((r) => r.path.startsWith("/api/organizations/"))
+      .map((r) => r.path);
+    expect(paths).toEqual([
+      "/api/organizations/..%2F..%2Fauth%2Flogout/membership",
+      "/api/organizations/x%3Fy%3D1/membership",
+      "/api/organizations/x%23y/membership",
+      "/api/organizations/a%2Fb/membership",
+    ]);
+    expect(api.to("POST /api/auth/logout")).toEqual([]);
+  });
+
+  it("a 404 is the kind not_found, with its fixed sentence; rename sends PATCH with the CSRF token", async () => {
+    const { api, client } = await signedInClient();
+    const error = await thrown(client.settings("00000000-0000-4000-8000-000000000000"));
+    expect(error.kind).toBe("not_found");
+    expect(messageFor(error)).toBe(
+      "This is not available. It may have been removed, or you may no longer have access to it.",
+    );
+    const organization = api.addOrganization("Alpha Works");
+    await client.renameOrganization(organization.id, { name: "Renamed" });
+    const sent = api.to(`PATCH /api/organizations/${organization.id}/settings`);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.headers["x-csrf-token"]).toBe(api.csrfToken);
+    expect(organization.name).toBe("Renamed");
+  });
+});

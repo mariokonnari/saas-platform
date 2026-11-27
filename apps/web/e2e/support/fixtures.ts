@@ -6,6 +6,7 @@ import {
   type BrowserContext,
   type Page,
 } from "@playwright/test";
+import { trackRequests } from "./checks.js";
 import { fragmentToken, linkIn, messagesTo, messageText, newAddress } from "./mail.js";
 
 // What every spec of the browser suite shares (auth stop 8a): where the stack is (set by global-setup.ts), a run-time password (rule 15:
@@ -38,6 +39,18 @@ function stackFromEnv(baseURL: string | undefined): Stack {
 export const test = base.extend<{ stack: Stack }>({
   stack: async ({ baseURL }, use) => {
     await use(stackFromEnv(baseURL));
+  },
+  // Every test's page counts its requests in flight from its first one, for the stillness wait of support/checks.ts (note N395).
+  // E2E_CPU_THROTTLE (opt-in, unset in CI and by default): Chromium's CPU throttling rate for the test's page, to run a spec at roughly the
+  // speed of CI's runner on a fast machine (note N395: CI's failure did not show locally until the stillness was measured).
+  page: async ({ page }, use) => {
+    trackRequests(page);
+    const rate = Number(process.env["E2E_CPU_THROTTLE"] ?? "");
+    if (Number.isFinite(rate) && rate > 1) {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Emulation.setCPUThrottlingRate", { rate });
+    }
+    await use(page);
   },
 });
 export { expect };
@@ -118,9 +131,12 @@ export async function confirmedAccount(stack: Stack, request: APIRequestContext)
   return account;
 }
 
-/** Logs in through the login screen and waits for the account page. */
+/**
+ * Logs in through the login screen and waits for the account page. Since orgs-and-invites stop 6a the page after login is the landing of
+ * ADR 0011 (a fresh account has no organization: "Create an organization"), so the login asks for the account page as its returnTo.
+ */
 export async function logInThroughScreen(page: Page, account: Account): Promise<void> {
-  await page.goto("/login");
+  await page.goto(`/login?returnTo=${encodeURIComponent("/account")}`);
   await page.getByLabel(/^Email/).fill(account.email);
   await page.getByLabel(/^Password/).fill(account.password);
   await page.getByRole("button", { name: "Log in" }).click();

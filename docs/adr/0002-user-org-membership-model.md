@@ -241,3 +241,20 @@ sequenceDiagram
 ### 2026-11-02: the evidence for the `lower(email)` rule moved (evidence relocation)
 
 - The evidence cited above (`packages/db/test/capabilities.test.ts`, 5a and 5b) was deleted with the database spike in data-foundation sub-step 4; the unique index on `lower(email)` is now shown on the real `users` table by `packages/db/test/schema-constraints.test.ts`, the upsert findings are re-shown in sub-step 5, and the rest is where the Evidence relocation table of the project brief (note N134) says (`main` at `91122cd` still has every deleted file (`git show 91122cd:<path>`)); the original text above is unchanged.
+
+### 2026-11-23: the mechanism of rule 9, the last owner (orgs-and-invites stop 3; ADR 0014 D5)
+
+- **What was decided and built.** Rule 9 left the mechanism to the orgs phase. It is a row lock on the organization (ADR 0014 D5, the owner's choice of 2026-11-20).
+  - Every write that changes a membership, an invitation or the organization's settings first takes the `organizations` row `FOR UPDATE`.
+  - It then reads the actor's role again and counts the owners under that lock.
+  - It refuses with `last_owner` any change that would leave none: `removesLastOwner` in `packages/shared/src/authorization.ts`, the one module where role names may be compared.
+  - No retry on a deadlock (40P01). Two writes in one organization run one after the other, so the count cannot change between the check and the commit.
+- **Shown by:**
+  - `packages/db/test/membership-writes.test.ts`: the only owner can neither leave nor be demoted; with two owners, one may go, and the last may not.
+  - `packages/db/test/membership-races.test.ts`: two owners demote each other at once, forced to interleave on the lock, and exactly one owner remains.
+  - Mutation M3 (the check dropped) turns those tests red (brief note N344).
+- **A consequence, stated as a limit (ADR 0014 D11):** a sole owner cannot leave until organization deletion exists. Promoting someone else to owner first is the way out.
+- **Diagram:** the decision path of every membership write, with the lock first, is in ADR 0014 (its amendment of 2026-11-23, stop 3) and in [docs/diagrams/0014-membership-change-decision.mmd](../diagrams/0014-membership-change-decision.mmd).
+- **Περίληψη:** ο κανόνας του τελευταίου owner επιβάλλεται με lock στη γραμμή του οργανισμού και καταμέτρηση των owners κάτω από αυτό, χωρίς retry. Ένας μόνος owner δεν μπορεί να φύγει μέχρι να υπάρξει διαγραφή οργανισμού.
+
+**The original text above is unchanged.**

@@ -6,7 +6,9 @@ import type { TableDeclaration } from "../../src/schema/classification.js";
 //   1. every TENANT-OWNED table of the classification (ADR 0001 rule 6) has an entry, so a new tenant-owned table
 //      cannot ship without someone writing down what the suite does about it (the audit tables waited on a frozen
 //      NOT_YET_REACHED list from stop 2 until `scope.audit.record` reached them in stop 4, when it emptied and was
-//      deleted with its guard: the owner's decision D11, notes N265 and N270);
+//      deleted with its guard: the owner's decision D11, notes N265 and N270). The same list came back for invitations
+//      (orgs-and-invites stop 2, note N335) and emptied in stop 4a, when the invitations repository arrived: it was deleted
+//      with its guards, as in N270, and invitations has its model below;
 //   2. the operations of each scope equal the operations registered here, in both directions, so a NEW repository
 //      function with no test fails CI, and a registered operation that was removed fails too;
 //   3. every registered operation and path is carried by a test: a test whose TITLE contains the operation's tag,
@@ -31,7 +33,7 @@ export interface RegisteredModel {
   /** Other tenant-owned tables the model's operations write (the audit model writes audit_subjects with each event). */
   alsoCovers?: readonly string[];
   /** Where the model sits in `OrganizationScope`. (The organization is `organization`, singular: one row.) */
-  scope: "projects" | "memberships" | "organization" | "audit";
+  scope: "projects" | "memberships" | "organization" | "audit" | "invitations";
   /** One entry per function of the repository, by its real name: `Object.keys(scope.projects)` must equal these. */
   operations: Record<string, RegisteredOperation>;
   /** The other ways into the table that the suite attacks: constraints and the second organization. */
@@ -59,24 +61,27 @@ export const REGISTRY = {
     operations: {
       get: { kind: "read", covers: ["[memberships.get]"] },
       list: { kind: "list", covers: ["[memberships.list]"] },
+      changeRole: { kind: "update", covers: ["[memberships.changeRole]"] },
+      remove: { kind: "delete", covers: ["[memberships.remove]"] },
+      leave: { kind: "delete", covers: ["[memberships.leave]"] },
     },
     paths: [
       "[memberships.both-organizations]",
       "[memberships.unique]",
       "[memberships.role-check]",
-      "[memberships.no-write]",
+      "[memberships.immutable]",
     ],
-    noWritePath:
-      "removing a member or changing a role needs the audit writer in the same transaction (ADR 0002 rule 8), which does not exist yet",
   },
   organizations: {
     table: "public.organizations",
     scope: "organization",
     operations: {
       get: { kind: "read", covers: ["[organizations.get]"] },
+      rename: { kind: "update", covers: ["[organizations.rename]"] },
     },
+    // Rename is its one write (orgs-and-invites stop 3). Creating an organization has no organization context: it is a named
+    // user-scoped function (register row 11), outside this scope, with its cross-user tests in my-organizations.test.ts.
     paths: [],
-    noWritePath: "creating an organization has no organization context yet (register row 11)",
   },
   // The audit writer (audit foundation stop 4): one event of the context's organization, with its subject snapshots in
   // audit_subjects. Its read (`list`, stop 5) pages the organization's events with the subjects joined, and is
@@ -95,6 +100,26 @@ export const REGISTRY = {
       "[audit.cursor]",
       "[audit.filter]",
       "[audit.guessed-id]",
+      "[audit.record-target]",
+    ],
+  },
+  // Invitations (orgs-and-invites stop 4a). The organization scope's three functions, and the job scope's two, which are paths here
+  // because the job scope is not the organization scope: [invitations.job-scope] holds its functions to exactly those two.
+  invitations: {
+    table: "public.invitations",
+    scope: "invitations",
+    operations: {
+      create: { kind: "create", covers: ["[invitations.create]"] },
+      list: { kind: "list", covers: ["[invitations.list]"] },
+      revoke: { kind: "delete", covers: ["[invitations.revoke]"] },
+    },
+    paths: [
+      "[invitations.unique]",
+      "[invitations.job-find]",
+      "[invitations.job-token]",
+      "[invitations.job-actor]",
+      "[invitations.job-organization]",
+      "[invitations.job-scope]",
     ],
   },
 } satisfies Record<string, RegisteredModel>;

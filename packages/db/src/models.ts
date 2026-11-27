@@ -1,4 +1,4 @@
-import type { Role } from "@saas/shared";
+import type { InvitationRole, Role } from "@saas/shared";
 
 // The rows the scoped layer hands out, written out by hand. They are not inferred from the Drizzle tables on
 // purpose: an inferred type is declared in drizzle-orm, and the public-surface test refuses to let anything of
@@ -45,6 +45,30 @@ export interface Membership {
   role: Role;
   createdAt: Date;
   user: { id: string; name: string; email: string };
+}
+
+/** One of the authenticated person's own organizations, with the role they hold in it (register row 10). */
+export interface MyOrganization {
+  id: string;
+  name: string;
+  role: Role;
+  /** When the person joined: their membership's created_at. */
+  joinedAt: Date;
+}
+
+/**
+ * One invitation of the organization of the context (ADR 0014, orgs-and-invites stop 4a). The token's hash is never here: `sent`
+ * says only whether the job stored one ("Not sent" when false, D15), and `expired` is read on the database's clock.
+ */
+export interface Invitation {
+  id: string;
+  email: string;
+  role: InvitationRole;
+  invitedByUserId: string;
+  createdAt: Date;
+  expiresAt: Date;
+  sent: boolean;
+  expired: boolean;
 }
 
 export interface Project {

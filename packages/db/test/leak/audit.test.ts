@@ -24,13 +24,24 @@ const SLOW = 120_000;
 const template = inject("saasTemplate");
 const clones = trackClones(template);
 let world: LeakWorld;
+// One invitation in each organization, seeded as the owner (no repository reaches invitations until stop 4).
+let invitationA: string;
+let invitationB: string;
 
 beforeAll(async () => {
   world = await startLeakWorld(clones, { max: 2 });
+  invitationA = await world.db.insertInvitation(
+    world.fixture.a.organization.id,
+    world.ctx.a.owner.userId,
+  );
+  invitationB = await world.db.insertInvitation(
+    world.fixture.b.organization.id,
+    world.ctx.b.owner.userId,
+  );
   // B's events: two project events and a role change, an action A never records. A has two of its own.
   await withOrganization(world.database, world.ctx.b.owner, async (scope) => {
     await scope.audit.record(
-      { action: "project.created", targetId: randomUUID(), metadata: {} },
+      { action: "project.created", targetId: world.fixture.b.projects[0].id, metadata: {} },
       { correlationId: null },
     );
     await scope.audit.record(
@@ -70,14 +81,14 @@ describe.each(ROLES)("audit: as the %s of organization A", (role) => {
     withOrganization(world.database, world.ctx.a[role], use);
 
   it(
-    "[audit.record] an event recorded by A is A's, even about one of B's ids; B's events are unchanged",
+    "[audit.record] an event recorded by A is A's, about one of A's own projects; B's events are unchanged",
     async () => {
       const before = await world.db.auditEventsOf(organizationB());
       const correlationId = randomUUID();
-      const theirProject = world.fixture.b.projects[0].id;
+      const ourProject = world.fixture.a.projects[0].id;
       const { id } = await asA((scope) =>
         scope.audit.record(
-          { action: "project.deleted", targetId: theirProject, metadata: {} },
+          { action: "project.renamed", targetId: ourProject, metadata: {} },
           { correlationId },
         ),
       );
@@ -88,6 +99,66 @@ describe.each(ROLES)("audit: as the %s of organization A", (role) => {
         correlation_id: correlationId,
       });
       expect(await world.db.auditEventsOf(organizationB())).toEqual(before);
+    },
+    SLOW,
+  );
+
+  it(
+    "[audit.record-target] a target of organization B (a project, a member, an invitation) is refused with TARGET_NOT_FOUND, and nothing is written anywhere (ADR 0014 D7)",
+    async () => {
+      const beforeA = await world.db.auditEventsOf(organizationA());
+      const beforeB = await world.db.auditEventsOf(organizationB());
+      const invitations = await world.db.allInvitations();
+      const theirs = [
+        { action: "project.renamed", targetId: world.fixture.b.projects[0].id, metadata: {} },
+        {
+          action: "role.changed",
+          targetId: world.fixture.b.members.admin.id,
+          metadata: { from: "member", to: "admin" },
+        },
+        { action: "invite.revoked", targetId: invitationB, metadata: {} },
+        // An id of nothing at all is refused the same way: B's ids are indistinguishable from it.
+        { action: "project.renamed", targetId: randomUUID(), metadata: {} },
+      ] as const;
+      for (const input of theirs) {
+        const failure = await refused(() =>
+          asA((scope) =>
+            scope.audit.record(input as unknown as Parameters<typeof scope.audit.record>[0], {
+              correlationId: null,
+            }),
+          ),
+        );
+        expect(failure.code, `${input.action} ${input.targetId}`).toBe("TARGET_NOT_FOUND");
+      }
+      expect(await world.db.auditEventsOf(organizationA())).toEqual(beforeA);
+      expect(await world.db.auditEventsOf(organizationB())).toEqual(beforeB);
+      expect(await world.db.allInvitations()).toEqual(invitations);
+    },
+    SLOW,
+  );
+
+  it(
+    "[audit.record-target] control: the same three kinds of target in organization A are accepted",
+    async () => {
+      const ours = [
+        { action: "project.renamed", targetId: world.fixture.a.projects[0].id, metadata: {} },
+        // membership.added, not role.changed: [audit.filter] relies on role.changed being an action only B has.
+        {
+          action: "membership.added",
+          targetId: world.fixture.a.members.admin.id,
+          metadata: { role: "admin" },
+        },
+        { action: "invite.revoked", targetId: invitationA, metadata: {} },
+      ] as const;
+      for (const input of ours) {
+        const { id } = await asA((scope) =>
+          scope.audit.record(input as unknown as Parameters<typeof scope.audit.record>[0], {
+            correlationId: null,
+          }),
+        );
+        const written = (await world.db.auditEventsOf(organizationA())).find((e) => e.id === id);
+        expect(written, input.action).toMatchObject({ target_id: input.targetId });
+      }
     },
     SLOW,
   );
@@ -238,7 +309,7 @@ describe("audit: the database's own guard", () => {
     async () => {
       const theirs = await withOrganization(world.database, world.ctx.b.owner, (scope) =>
         scope.audit.record(
-          { action: "project.created", targetId: randomUUID(), metadata: {} },
+          { action: "project.created", targetId: world.fixture.b.projects[0].id, metadata: {} },
           { correlationId: null },
         ),
       );
@@ -249,7 +320,7 @@ describe("audit: the database's own guard", () => {
       ).toBe("23503");
       const mine = await withOrganization(world.database, world.ctx.a.owner, (scope) =>
         scope.audit.record(
-          { action: "project.created", targetId: randomUUID(), metadata: {} },
+          { action: "project.created", targetId: world.fixture.a.projects[0].id, metadata: {} },
           { correlationId: null },
         ),
       );

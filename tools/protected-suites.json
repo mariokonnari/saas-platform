@@ -273,6 +273,228 @@
       "workspace": "tools",
       "files": ["test/api-wiring.test.ts"],
       "minTests": 22
+    },
+    {
+      "name": "the visual identity, live: the accent has one value (the indigo) and no preview or old blue is left, every pair passes, each of the identity's pairs can fail, every accent use reads the one value, and the wash is behind the auth pages only (ADR 0009 amendments of 2026-11-20 and 2026-11-25; orgs-and-invites stops 1 and 6a; 52 tests of the preview became 49 of the live identity, note N375)",
+      "workspace": "apps/web",
+      "files": ["test/design/identity.test.ts"],
+      "minTests": 49
+    },
+    {
+      "name": "the components of the visual identity: initials by grapheme, the avatar, the monogram and wordmark, and the empty state, each with its refusals, hidden decoration and classified colours (orgs-and-invites stop 1, the owner's decision at its approval)",
+      "workspace": "apps/web",
+      "files": ["test/components/identity-components.test.tsx"],
+      "minTests": 23
+    },
+    {
+      "name": "D12: switching organizations quickly never shows A's data on B's screen, recorded on every DOM change, with the planted-name control (orgs-and-invites stop 6a, note N375; protected at the owner's approval, N379)",
+      "workspace": "apps/web",
+      "files": ["test/queries/organization-switch.test.tsx"],
+      "minTests": 3
+    },
+    {
+      "name": "the 404 rule: GET …/membership asked once; a 404 there clears the whole cache and goes to the chooser, a 200 keeps it (orgs-and-invites stop 6a, the owner's decision N373; protected at the owner's approval, N379)",
+      "workspace": "apps/web",
+      "files": ["test/queries/not-found.test.tsx"],
+      "minTests": 6
+    },
+    {
+      "name": "the landing of ADR 0011 and the remembered organization that is never authority (orgs-and-invites stop 6a, N373 and N375; protected at the owner's approval, N379)",
+      "workspace": "apps/web",
+      "files": ["test/screens/landing.test.tsx"],
+      "minTests": 10
+    },
+    {
+      "name": "the app shell, and signing out clears the whole cache and removes the remembered organization at Log out and Log out everywhere (orgs-and-invites stop 6a, D12 and N373; protected at the owner's approval, N379)",
+      "workspace": "apps/web",
+      "files": ["test/shell/app-shell.test.tsx"],
+      "minTests": 11
+    },
+    {
+      "name": "the permission-gated settings screen: hidden without the permission, disabled with its reason, decided from the permission list and never a role (orgs-and-invites stop 6a, R18 and R23; protected at the owner's approval, N379)",
+      "workspace": "apps/web",
+      "files": ["test/screens/organization-settings.test.tsx"],
+      "minTests": 9
+    },
+    {
+      "name": "the members screen: only the actions the server computed, hidden where none, Leave disabled with its reason for the only owner, each change invalidating exactly its queries (orgs-and-invites stop 6b, N380 to N382; protected at the owner's approval, N386)",
+      "workspace": "apps/web",
+      "files": ["test/screens/members.test.tsx"],
+      "minTests": 10
+    },
+    {
+      "name": "the invitations screen: hidden without invitation:read, revoke only where allowed, the invite dialog offering only the invitable roles and never owner, the 409s in words (orgs-and-invites stop 6b, N380 to N382; protected at the owner's approval, N386)",
+      "workspace": "apps/web",
+      "files": ["test/screens/invitations.test.tsx"],
+      "minTests": 11
+    },
+    {
+      "name": "the invitation link's page: the token out of the address bar before anything renders, the preview only, accept, register, another account never shown the invited address, every bad link one message (orgs-and-invites stop 6b, N382; protected at the owner's approval, N386)",
+      "workspace": "apps/web",
+      "files": ["test/screens/accept-invitation.test.tsx"],
+      "minTests": 8
+    },
+    {
+      "name": "the organization and invitation routes over HTTP: every route as every role, the one 404 and the one 400, the server refusing what the lists hide, the rate limits, nothing personal in a log line (ADR 0014; orgs-and-invites stops 5 and 6b; protected at the orgs-and-invites close-out, stop 7, N387)",
+      "workspace": "packages/db",
+      "files": ["test/api-organization-routes.test.ts", "test/api-invitation-routes.test.ts"],
+      "minTests": 47
+    },
+    {
+      "name": "the view builders: every role by every view, the address only with member:read_email (D13), every row's actions and the invitable roles by hand-written tables (orgs-and-invites stops 5 and 6b, N365 and N380; protected at the orgs-and-invites close-out, stop 7, N387)",
+      "workspace": "packages/shared",
+      "files": ["src/organizations-api.test.ts"],
+      "minTests": 15
+    },
+    {
+      "name": "the web's tenant cache keys and the remembered organization that is never authority (D12, ADR 0011 rule 8; orgs-and-invites stop 6a; protected at the orgs-and-invites close-out, stop 7, N387)",
+      "workspace": "apps/web",
+      "files": ["test/queries/keys.test.ts", "test/organizations/last-used.test.ts"],
+      "minTests": 14
+    },
+    {
+      "name": "the database roles' grants, column by column, against the manifest (least privilege, ADR 0008; changed by migrations 0006 to 0008; protected at the orgs-and-invites close-out, stop 7, N387)",
+      "workspace": "packages/db",
+      "files": ["test/grants-manifest.test.ts"],
+      "minTests": 30
+    },
+    {
+      "name": "the scoped data layer: every scope reaches only its own organization's rows (ADR 0001 rule 5; protected at the orgs-and-invites close-out, stop 7, N387)",
+      "workspace": "packages/db",
+      "files": ["test/scoped-layer.test.ts"],
+      "minTests": 20
+    },
+    {
+      "name": "the route table's rate limits: every route's buckets pinned, and the limiter failing closed (ADR 0013, ADR 0014 Rate limits; protected at the orgs-and-invites close-out, stop 7, N387)",
+      "workspace": "apps/api",
+      "files": ["test/rate-limit.test.ts"],
+      "minTests": 36
+    },
+    {
+      "name": "the exceptions register against the code: one scoped lint block per registered file, each lifting only what its row names (protected at the orgs-and-invites close-out, stop 7, N387)",
+      "workspace": "tools",
+      "files": ["test/lint-db-exceptions.test.ts"],
+      "minTests": 46
+    },
+    {
+      "name": "the invitations table: every constraint and grant refused as the runtime and erasure roles, each with its SQLSTATE and no row changed, with the owner as the control; the memberships (user_id) index (ADR 0014; orgs-and-invites stop 2, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/invitations-schema.test.ts"],
+      "minTests": 43
+    },
+    {
+      "name": "every foreign key of public and audit has a leading index or a written reason, and what \"leads with\" means, on scratch tables (orgs-and-invites stop 2, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/foreign-key-indexes.test.ts"],
+      "minTests": 6
+    },
+    {
+      "name": "projects.remove locks, records, then deletes: one event, and two removes forced to interleave give one true, one false, no error (ADR 0014 D7; orgs-and-invites stop 2, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/projects-remove-order.test.ts"],
+      "minTests": 3
+    },
+    {
+      "name": "the membership and organization writes as every role: changeRole (64 cases), remove (16), leave, rename, the last-owner rule, the existence oracle closed, a stale context refused, nothing changed on a refusal (ADR 0002 rules 7 to 9, ADR 0014 D5 and D7; orgs-and-invites stop 3, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/membership-writes.test.ts"],
+      "minTests": 101
+    },
+    {
+      "name": "the forced races of the membership writes: two owners demoting each other, leave against remove, a role change against a removal, two creates by one user; no retry on 40P01 (ADR 0014 D5; orgs-and-invites stop 3, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/membership-races.test.ts"],
+      "minTests": 6
+    },
+    {
+      "name": "the named user-scoped functions: create (atomic, the creator the only owner, the event) and list my organizations, cross-user, the index, never on the scope jobs get (register rows 10 and 11; orgs-and-invites stop 3, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/my-organizations.test.ts"],
+      "minTests": 9
+    },
+    {
+      "name": "only the named user-scoped functions call the package-private writer, and the entry does not export it (ADR 0014 D6; orgs-and-invites stop 3, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/private-writer-callers.test.ts"],
+      "minTests": 2
+    },
+    {
+      "name": "no worker, ops, web, core or shared file names withUser (register rows 10 and 11: API routes only, never jobs; orgs-and-invites stop 3, the owner's decision at its approval)",
+      "workspace": "tools",
+      "files": ["test/user-scope-callers.test.ts"],
+      "minTests": 5
+    },
+    {
+      "name": "invitations in the organization scope as every role: create for every invitable role, never owner (and the CHECK), the 409s, the same result with or without an account, list, revoke, the invitee's snapshot, the expired row replaced with its own invite.created, findForSend deciding gone and D15 (ADR 0014; orgs-and-invites stop 4a, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/invitations.test.ts"],
+      "minTests": 60
+    },
+    {
+      "name": "the organization-bound JobContext: issued only for an existing organization, one key, frozen; forged, cast, copied and member contexts refused both ways; the job scope's exact functions; verifyActor at run time (register row 24; orgs-and-invites stop 4a, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/job-context.test.ts"],
+      "minTests": 15
+    },
+    {
+      "name": "the forced races of the invitation writes: two creates for one address, create against revoke and the job against a revoke in both orders, a second job run replaces the hash; no retry on 40P01 (ADR 0014 D5, choice B; orgs-and-invites stop 4a, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/invitation-races.test.ts"],
+      "minTests": 6
+    },
+    {
+      "name": "the invitation email through the real worker: the fragment link and its stored SHA-256, nothing secret in a log line or a job row, a retry replaces the hash, D15 and gone send nothing, the job against a revoke in both orders (ADR 0014, D15, choice B; orgs-and-invites stop 4a, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/invitation-email.test.ts"],
+      "minTests": 4
+    },
+    {
+      "name": "the tenant side of the job worker: the handler gets exactly { organizationId, scoped }, a missing organization is a completed no-op (register row 24; orgs-and-invites stop 4a, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/jobs-worker-tenant.test.ts"],
+      "minTests": 3
+    },
+    {
+      "name": "the cross-tenant leak suite for invitations: list, create and revoke as every role of A, and B's invitations from A's job scope (ADR 0014 Required tests; orgs-and-invites stop 4a, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/leak/invitations.test.ts"],
+      "minTests": 22
+    },
+    {
+      "name": "the invitation.send handler: the transaction closes before the send, no role named, each outcome, mail failures (ADR 0014, D15, choice B; orgs-and-invites stop 4a, the owner's decision at its approval)",
+      "workspace": "apps/worker",
+      "files": ["test/invitation-handler.test.ts"],
+      "minTests": 6
+    },
+    {
+      "name": "only the job layer issues a JobContext, asserts it or runs the job scope: the scan and its controls (register row 24; orgs-and-invites stop 4a, the owner's decision at its approval)",
+      "workspace": "tools",
+      "files": ["test/job-context-issuers.test.ts"],
+      "minTests": 33
+    },
+    {
+      "name": "accept, signed in: each invitable role joins with invite.accepted and a new snapshot, every bad token the one refusal, D3 for another account, an existing member changes nothing (register row 12; ADR 0014 D3, D6 to D8; orgs-and-invites stop 4b, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/invitation-accept.test.ts"],
+      "minTests": 11
+    },
+    {
+      "name": "the forced races of accept and register: accept against revoke, two accepts, register against a sign-up, against the account's own verification, against a second register; no retry on 40P01 (ADR 0014 D2, Single use and expiry; orgs-and-invites stop 4b, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/invitation-consume-races.test.ts"],
+      "minTests": 8
+    },
+    {
+      "name": "register from the link: a new person, the adoption of an unverified account (same id, password, name, old link dead, the same answer), a verified account refused, no session, the lock order read from the locks (register row 12; ADR 0014 D2, N324; orgs-and-invites stop 4b, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/invitation-register.test.ts"],
+      "minTests": 12
+    },
+    {
+      "name": "erasure of an invitee's snapshots by address: the real erasure role, one organization at a time, user-linked rows kept, the real command reading standard input only (ADR 0014 D8, register rows 1 and 30; orgs-and-invites stop 4b, the owner's decision at its approval)",
+      "workspace": "packages/db",
+      "files": ["test/invitee-erasure.test.ts"],
+      "minTests": 4
     }
   ]
 }

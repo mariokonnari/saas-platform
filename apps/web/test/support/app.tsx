@@ -1,9 +1,11 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { screen, type RenderResult } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { createMemoryRouter } from "react-router";
 import { createApiClient, type ApiClient } from "../../src/api/client.js";
 import { App } from "../../src/App.js";
 import { appRoutes } from "../../src/routes.js";
+import { queryClientFor } from "../../src/start.js";
 import { setup } from "./dom.js";
 import { createFakeApi, type FakeApi } from "./fake-api.js";
 
@@ -15,13 +17,16 @@ export interface RenderedApp extends RenderResult {
   api: FakeApi;
   router: ReturnType<typeof createMemoryRouter>;
   client: ApiClient;
+  /** The app's query cache, so a test can read what it holds (D12: cleared at logout and when a membership is gone). */
+  queryClient: QueryClient;
 }
 
 export function renderApp(path: string, api: FakeApi = createFakeApi()): RenderedApp {
   const client = createApiClient(api.fetch);
   const router = createMemoryRouter(appRoutes(), { initialEntries: [path] });
-  const view = setup(<App client={client} router={router} />);
-  return { ...view, api, router, client };
+  const queryClient = queryClientFor(client, router);
+  const view = setup(<App client={client} router={router} queryClient={queryClient} />);
+  return { ...view, api, router, client, queryClient };
 }
 
 /** The current path of a memory router, with its query. */

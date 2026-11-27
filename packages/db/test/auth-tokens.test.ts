@@ -307,8 +307,9 @@ describe(
   SLOW,
   () => {
     // `issue` locks the user's row with SELECT ... FOR NO KEY UPDATE, and PostgreSQL requires UPDATE on at least one column of the
-    // table for that. The runtime role has exactly one such column (migration 0004). If a later migration narrows it, `issue`
-    // does not misbehave quietly: it fails as a whole with SQLSTATE 42501, inside the caller's transaction, so nothing is written.
+    // table for that. The runtime role had exactly one such column (migration 0004); migration 0009 (orgs-and-invites stop 4b) adds
+    // name and updated_at, so narrowing means revoking all three. If a later migration narrows them, `issue` does not misbehave
+    // quietly: it fails as a whole with SQLSTATE 42501, inside the caller's transaction, so nothing is written.
     it("with the grant narrowed (as the owner, in a clone of its own) issue and consume fail with 42501 and change nothing; an unknown token is still nothing; with the grant back both work", async () => {
       const own = await clones.create();
       const ownOwner = await own.connect("migration");
@@ -328,7 +329,7 @@ describe(
         await issueOwn(first); // the control: with the grant, it works
 
         await ownOwner.query(
-          `REVOKE UPDATE (email_verified_at) ON users FROM ${ROLE_NAMES.runtime}`,
+          `REVOKE UPDATE (email_verified_at, name, updated_at) ON users FROM ${ROLE_NAMES.runtime}`,
         );
         const refused = await authError(() => issueOwn(digest()));
         expect(refused.code).toBe("42501");
@@ -355,7 +356,9 @@ describe(
         // An unknown token stops before the lock, so it is still "nothing" and not an error.
         expect(await consumeOwn(digest())).toBeNull();
 
-        await ownOwner.query(`GRANT UPDATE (email_verified_at) ON users TO ${ROLE_NAMES.runtime}`);
+        await ownOwner.query(
+          `GRANT UPDATE (email_verified_at, name, updated_at) ON users TO ${ROLE_NAMES.runtime}`,
+        );
         expect(await consumeOwn(first)).toEqual({ userId: user.id }); // the control: with the grant back, consume works
         await issueOwn(digest()); // and so does issue
       } finally {

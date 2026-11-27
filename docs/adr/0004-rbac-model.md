@@ -286,3 +286,43 @@ flowchart TD
 ```
 
 **Περίληψη:** η μήτρα δικαιωμάτων που ενέκρινε ο owner υλοποιήθηκε ως δεδομένα, μαζί με τη μία συνάρτηση `authorize` και τους κανόνες ανάθεσης ρόλων. Ό,τι δεν είναι γνωστό απορρίπτεται· ένας έλεγχος `own` χωρίς το resource απορρίπτεται για κάθε ρόλο· κανείς δεν δίνει ρόλο πάνω από τον δικό του, ακόμη κι αν ο πίνακας το επέτρεπε. Ένας κανόνας lint απαγορεύει τη σύγκριση ονομάτων ρόλων έξω από το authorization module.
+
+### 2026-11-24: two new permissions, `organization:read` (D10) and `member:read_email` (D13) (orgs-and-invites stop 5)
+
+- **What changed** (ADR 0014 D10 and D13; brief notes N325 and N364 to N370): the matrix goes from 17 to 19 permissions; the cell-by-cell test now has 228 cells (19 by 4 roles by 3 contexts) and pins the exported matrix.
+  - **`organization:read`, all four roles.** It is the permission of `GET …/membership`, which returns the caller's role and the permissions `authorize` grants it, so the app shell does not depend on `member:read`.
+  - **`member:read_email`, owner and admin**, the roles that manage members. The member list returns `userId`, `name`, `role` and `joinedAt` to every member, and adds `email` only when `authorize(viewer, "member:read_email")` grants it. The `email` key is absent otherwise, not empty.
+
+| permission | owner | admin | member | viewer |
+|---|---|---|---|---|
+| `member:read_email` (D13) | ✓ | ✓ | — | — |
+| `organization:read` (D10) | ✓ | ✓ | ✓ | ✓ |
+
+- **Both are reads**, so ADR 0004's confirmed default "the viewer holds nothing but reads and leaving" still holds.
+- **Where the decision is made** (the owner's decision at stop 5, N365): the member list and the membership answer are built by `memberListView` and `membershipView` in `packages/shared`.
+  - The address rule is `authorize` on the permission, never a comparison of role names.
+  - No file of `apps/*/src` reads a role: the guard of `tools/src/policy/authorization-reach.ts` sees `.role`, and since this stop a destructured `role` too.
+  - An exhaustive test runs every role by every view.
+- **The diagram** (source: [docs/diagrams/0004-member-email-decision.mmd](../diagrams/0004-member-email-decision.mmd)):
+
+```mermaid
+%% ADR 0004 amendment of 2026-11-24 (orgs-and-invites stop 5; D10 and D13): who sees what of the member list and of the caller's membership.
+%% Source of the diagram embedded in docs/adr/0004-rbac-model.md (its amendment of 2026-11-24). Keep the copies in sync.
+flowchart TD
+    REQ(["GET …/members or GET …/membership"]) --> HOOK{"The group's hook: a member,<br/>and the route's ONE permission<br/>(member:read, organization:read: every role)"}
+    HOOK -->|"stranger"| N404["404, identical for every stranger"]
+    HOOK -->|"passes"| WHICH{"which route"}
+    WHICH -->|"…/membership (D10)"| MV["membershipView(context): the organization, the role,<br/>PERMISSIONS.filter(authorize): what this role holds"]
+    WHICH -->|"…/members"| D13{"authorize(viewer, member:read_email)<br/>(D13: owner and admin)"}
+    D13 -->|"yes"| WITH["each member: userId, name, role, joinedAt, email"]
+    D13 -->|"no"| WITHOUT["each member: userId, name, role, joinedAt<br/>(the email KEY is absent, not empty)"]
+    NOTE["Built in packages/shared (memberListView, membershipView): no file of apps/*/src reads a role,<br/>and the decision is the permission, never a role name (the owner's decision N365)"]
+    WITHOUT ~~~ NOTE
+    classDef deny fill:#fde2e2,stroke:#c9141e,color:#1d1d1f
+    class N404 deny
+```
+
+- **Caused by:** ADR 0014 D10 and D13, the instruction for orgs-and-invites stop 5 (brief note N364).
+- **Περίληψη:** δύο νέα δικαιώματα: `organization:read` για όλους τους ρόλους και `member:read_email` μόνο για owner και admin. Η απόφαση για το email παίρνεται από το `authorize`, ποτέ από το όνομα του ρόλου.
+
+**The original text above is unchanged.**

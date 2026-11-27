@@ -533,3 +533,80 @@ sequenceDiagram
 - **Caused by:** audit foundation stop 7, the owner's instruction of 2026-11-16 (that erasure be said plainly, and that a reader marker be decided).
 - **The original text above is unchanged.**
 - **Περίληψη:** η εντολή `ops erasure --user <uuid>` τρέχει μόνο ως ρόλος erasure. Βρίσκει, μόνο με ανάγνωση, τους οργανισμούς που κρατούν snapshots του προσώπου και τα σβήνει έναν οργανισμό τη φορά. Τυπώνει μόνο πλήθη, και μια δεύτερη εκτέλεση βγάζει μηδέν. Το erasure σβήνει τα email και τα ονόματα των παλιών events. Κάθε γραμμή του audit_logs μένει όπως ήταν, με το user id του προσώπου (ψευδωνυμία, όχι ανωνυμία). Ο λογαριασμός μένει, και ένα νέο event γράφει νέο snapshot. Ο reader δείχνει "expired" και όχι "erased": το "erased" θα χρειαζόταν tombstone ή ledger και θα αποκάλυπτε ότι το πρόσωπο ζήτησε διαγραφή.
+
+### 2026-11-23: the writer checks that the target belongs to the organization (ADR 0014 D7; orgs-and-invites stop 2)
+
+- **What changed:** `scope.audit.record` (rule 5 of `src/repositories/audit.ts`) now refuses a target that is not in the context's organization. The landing row of note N271 ("`scope.audit.record` does not check that a target id belongs to the organization") is closed.
+  - **The check, by target kind:**
+    - a `user` target must have a membership in the organization;
+    - an `invitation` or a `project` target must be a row of it;
+    - an `organization` target is the context's own organization, as before.
+  - **Where it runs:** inside the writer's one statement. The event `INSERT` became `INSERT ... SELECT ... WHERE (the check)`, so a missing target writes nothing at all, neither event nor subjects, and the call fails with `TARGET_NOT_FOUND`.
+  - **What a caller cannot learn from it:** an id of another organization behaves exactly like an id of nothing. The check reads no column of the target and takes no lock.
+- **What it asks of every caller:** an `INSERT` or `UPDATE` first, then `record`; `record` first, then a `DELETE`. The one deleting caller today, `projects.remove`, now locks its row (`SELECT ... FOR UPDATE`), records, then deletes.
+  - The locks are taken in the same order as before the reorder: the project row, then `audit_logs` and `audit_subjects`.
+  - A forced interleaving shows two removes of one project giving one `true`, one `false`, one event and no error (`test/projects-remove-order.test.ts`).
+- **Tests:**
+  - `[audit.record-target]` in the leak suite, as all four roles of organization A: B's project, B's member, B's invitation and a random id are each refused with `TARGET_NOT_FOUND`, and neither organization's events nor the invitations change. The control accepts the same three kinds of target in A.
+  - The tests that used to record events about made-up ids now name real projects, seeded as the table owner so their event counts are unchanged.
+  - Each branch of the check, and its organization filter, is broken on purpose and turns these tests red (brief note N337).
+- **Strongest argument against (from ADR 0014 D7):** the writer is now coupled to three tenant tables, and the order binds every caller.
+- **Stated limit:** the check sees the target as it is when the statement runs. A target deleted by another transaction after the check but before this one commits leaves an event about a row that is gone. The organization lock of stop 3 orders the membership and invitation paths, and `projects.remove` holds its row lock.
+- **Diagram** (source: [docs/diagrams/0010-record-target-check.mmd](../diagrams/0010-record-target-check.mmd)):
+
+```mermaid
+%% ADR 0010 amendment of 2026-11-23: scope.audit.record checks the target inside its one statement (ADR 0014 D7, orgs-and-invites stop 2).
+%% Source of the diagram embedded in docs/adr/0010-audit-log-design.md. Keep the copies in sync.
+flowchart TD
+    I(["record(input, request) with a VerifiedContext"]) --> S{"Shape, action, metadata,<br/>correlation id and target id valid?"}
+    S -->|no| X1["INVALID_INPUT before any statement"]
+    S -->|yes| K{"The event's target kind"}
+    K -->|organization| O["the target IS the context's organization<br/>(no id from the input)"]
+    K -->|user| U["EXISTS a membership of this organization<br/>with user_id = target"]
+    K -->|invitation| V["EXISTS an invitation of this organization<br/>with id = target"]
+    K -->|project| P["EXISTS a project of this organization<br/>with id = target"]
+    O --> W["ONE statement: INSERT event SELECT ... WHERE (the check),<br/>then the subjects from the event's RETURNING"]
+    U --> W
+    V --> W
+    P --> W
+    W --> R{"An event row came back?"}
+    R -->|yes| OK["The event and its subjects, in the caller's transaction"]
+    R -->|no| X2["TARGET_NOT_FOUND: nothing at all was written<br/>(an id of organization B is the same as an id of nothing)"]
+    OK -.-> ORD["Callers keep one order: an INSERT or UPDATE, then record;<br/>record, then a DELETE (projects.remove: lock the row, record, delete)"]
+    classDef deny fill:#fde2e2,stroke:#c9141e,color:#1d1d1f
+    class X1,X2 deny
+```
+
+- **Caused by:** ADR 0014 D7 and the instruction for stop 2 (brief notes N335 and N336).
+- **Περίληψη:** ο writer του audit ελέγχει πλέον, μέσα στο ίδιο statement, ότι ο στόχος ενός event ανήκει στον οργανισμό του context. Αν δεν ανήκει, δεν γράφεται τίποτε και η κλήση αποτυγχάνει με `TARGET_NOT_FOUND`. Κάθε caller καταγράφει μετά από INSERT και πριν από DELETE. Γι' αυτό το `projects.remove` κλειδώνει τη γραμμή, καταγράφει και μετά διαγράφει.
+
+**The original text above is unchanged.**
+
+### 2026-11-23: the invitee's snapshot (orgs-and-invites stop 4a; ADR 0014 D8)
+
+- **What changed in the writer:** for an event whose target is an `invitation`, the same one statement also writes a `target` subject row. Its address is copied from the invitation row of the event's organization; it has no user id and no name. A caller cannot supply or forge it, and the event is refused (`TARGET_NOT_FOUND`) when the invitation is not a row of the context's organization (D7, unchanged).
+- **Why no schema change:** `audit_subjects` already allows a null `subject_user_id` and a null `display_name` when an address is present (migration 0005).
+- **The read:** `scope.audit.list` now expects a snapshot for an invitation target as for a user target. It shows `{ email, displayName: null }`, or `"expired"` when the row is gone (retention or erasure).
+- **Not in this stop:** erasure of an invitee's snapshot by address (`ops erasure --email-stdin`, D8) is stop 4b; until then such a row is removed only by retention.
+- **Tests:** `invitations.test.ts` (the snapshot of `invite.created` and of `invite.revoked`, which outlives the deleted row; the read and its "expired"); `leak/audit.test.ts` (`[audit.record-target]`, unchanged).
+- **Caused by:** ADR 0014 D8 and the instruction for stop 4a (brief note N348).
+- **Περίληψη:** όταν ο στόχος ενός event είναι πρόσκληση, ο writer αντιγράφει τη διεύθυνση του προσκεκλημένου από τη γραμμή της πρόσκλησης, χωρίς id χρήστη και χωρίς όνομα. Η διαγραφή κατά διεύθυνση έρχεται στο stop 4b.
+
+**The original text above is unchanged.**
+
+### 2026-11-24: erasure of an invitee's snapshots by address (orgs-and-invites stop 4b; ADR 0014 D8)
+
+- **What was built:** `eraseInviteeSnapshots` in `packages/db/src/audit-erasure.ts` and `ops erasure --email-stdin`. An invitee who never had an account has snapshots with no user id and the address the writer copied from the invitation row.
+- **How it runs:** the same module and rules as erasure by user id:
+  - the erasure role only;
+  - a read-only lookup (`lower(email) = lower($1) AND subject_user_id IS NULL`, the second lookup of register row 1);
+  - one `DELETE` per organization, each in its own transaction, with the address bound as a parameter;
+  - counts only in the result.
+- **What it never touches:** a row that names a user. That person is erased by user id.
+- **Where the address comes from:** standard input (its first line, trimmed, at most 1024 characters), never the command line, so it is in no shell history and no process list. An address given as an argument is refused (64) before standard input is read.
+- **Stated limit:** `audit_subjects` has no index on `lower(email)`, so the lookup scans every partition of the table. This is acceptable for a rare operator command, and measured nowhere.
+- **Tests:** `invitee-erasure.test.ts` (two organizations erased, another address's rows and user-linked rows kept, one `DELETE` per organization, no address in a statement; the real command with standard input, a second run reporting 0, the address on the command line refused); `apps/ops/test/erasure.test.ts`.
+- **Caused by:** ADR 0014 D8 and the instruction for stop 4b (brief note N356).
+- **Περίληψη:** τα snapshots ενός προσκεκλημένου χωρίς λογαριασμό διαγράφονται κατά διεύθυνση, έναν οργανισμό τη φορά, με τη διεύθυνση από το standard input και ποτέ από τη γραμμή εντολών.
+
+**The original text above is unchanged.**

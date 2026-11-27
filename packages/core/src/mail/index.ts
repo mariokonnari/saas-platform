@@ -20,11 +20,13 @@ export {
 } from "./smtp.js";
 export {
   accountExists,
+  invitationEmail,
   passwordChanged,
   passwordReset,
   testEmail,
   verifyEmail,
   type AccountExistsInput,
+  type InvitationEmailInput,
   type PasswordChangedInput,
   type PasswordResetInput,
   type RenderedEmail,

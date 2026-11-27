@@ -8,10 +8,11 @@ import {
   resolveColor,
   semanticTokens,
 } from "../design/contrast.js";
-import { checkPairs, DERIVED_STATES, PAIRS } from "../design/pairs.js";
+import { checkPairs, DERIVED_STATES, PAIRS, pairKey } from "../design/pairs.js";
 import { fontStack, radii, spacingScale, typeScale } from "../design/scales.js";
 import { Aria } from "./Aria.js";
 import { Components } from "./Components.js";
+import { Identity } from "./Identity.js";
 import { Section } from "./Section.js";
 
 // The /design page (step d3, decision note N99): the tokens, the scales and the focus ring, read from
@@ -38,6 +39,7 @@ export const SWATCH_CLASS: Readonly<Record<string, string>> = {
   "accent-hover": "bg-accent/90",
   "danger-hover": "bg-danger/90",
   scrim: "bg-text/50",
+  wash: "bg-accent/4",
 };
 
 export const TYPE_CLASS: Readonly<Record<string, string>> = {
@@ -110,7 +112,7 @@ function Colours({ tokens }: { tokens: string }) {
           ))}
         </ul>
       )}
-      <Table caption="The seven semantic tokens. Contrast is against the surface.">
+      <Table caption="The seven semantic tokens, as the app uses them. Contrast is against the surface.">
         <thead>
           <tr>
             <th scope="col" className={head}>
@@ -198,7 +200,7 @@ function Colours({ tokens }: { tokens: string }) {
         </tbody>
       </Table>
 
-      <Table caption="Every classified pair. Text needs 4.5:1, a control edge or focus ring 3:1, decoration nothing.">
+      <Table caption="Every classified pair, measured. Text needs 4.5:1, a control edge or focus ring 3:1, decoration nothing.">
         <thead>
           <tr>
             <th scope="col" className={head}>
@@ -217,29 +219,32 @@ function Colours({ tokens }: { tokens: string }) {
               Ratio
             </th>
             <th scope="col" className={head}>
-              Minimum
+              Result
             </th>
             <th scope="col" className={head}>
-              Result
+              Minimum
             </th>
           </tr>
         </thead>
         <tbody>
-          {results.map((pair) => (
-            <tr key={`${pair.foreground}/${pair.background}/${pair.class}`}>
-              <th scope="row" className={`${cell} font-medium`}>
-                {pair.foreground}
-              </th>
-              <td className={cell}>{pair.background}</td>
-              <td className={`${cell} text-muted`}>{pair.use}</td>
-              <td className={cell}>{pair.class}</td>
-              <td className={cell}>{formatRatio(pair.ratio)}</td>
-              <td className={cell}>{pair.minimum === 0 ? "none" : `${pair.minimum}:1`}</td>
-              <td className={`${cell} ${pair.passes ? "" : "text-danger font-medium"}`}>
-                {pair.passes ? "Pass" : "Fail"}
-              </td>
-            </tr>
-          ))}
+          {results.map((pair) => {
+            const key = pairKey(pair);
+            return (
+              <tr key={key}>
+                <th scope="row" className={`${cell} font-medium`}>
+                  {pair.foreground}
+                </th>
+                <td className={cell}>{pair.background}</td>
+                <td className={`${cell} text-muted`}>{pair.use}</td>
+                <td className={cell}>{pair.class}</td>
+                <td className={cell}>{formatRatio(pair.ratio)}</td>
+                <td className={`${cell} ${pair.passes ? "" : "text-danger font-medium"}`}>
+                  {pair.passes ? "Pass" : "Fail"}
+                </td>
+                <td className={cell}>{pair.minimum === 0 ? "none" : `${pair.minimum}:1`}</td>
+              </tr>
+            );
+          })}
         </tbody>
       </Table>
     </Section>
@@ -400,13 +405,14 @@ export function DesignPage({ tokens, utilities }: { tokens: string; utilities: s
       data-design={DESIGN_PAGE_MARKER}
       className="mx-auto flex max-w-page flex-col gap-12 px-4 py-12"
     >
-      <header className="flex flex-col gap-2">
+      <header className="flex flex-col gap-4">
         <h1 className="text-display">Design foundation</h1>
         <p className="text-body text-muted">
           Dev only. Every value on this page is read from the stylesheets, and every colour ratio is
           computed by the same function as the contrast test.
         </p>
       </header>
+      <Identity />
       <Colours tokens={tokens} />
       <Typography tokens={tokens} utilities={utilities} />
       <Spacing tokens={tokens} />

@@ -350,3 +350,42 @@ flowchart TD
 ```
 
 **Περίληψη:** ο έλεγχος μέλους και ο έλεγχος δικαιώματος γίνονται σε ένα `preParsing` hook της ομάδας των organization routes, μετά τους root guards (άρα το 401 έρχεται πρώτο) και πριν διαβαστεί έστω ένα byte του body. Ένα ερώτημα membership, ίδιο 404 για άγνωστο organization, μη-μέλος και κακό id· 403 με ένα σταθερό σώμα που δεν ονομάζει το δικαίωμα. Το context ζει μόνο για ένα αίτημα. Το registry αρνείται κάθε route που δεν συμφωνεί σε prefix, policy και ομάδα, και η λίστα των routes χωρίς organization είναι ρητή, με δύο προσθήκες (`/health`, change-password). Απαγορεύεται το cast στο `VerifiedContext`, και μόνο το hook καλεί το `verifyMembership`.
+
+### 2026-11-24: the routes with no organization of the orgs-and-invites step join rule 7's explicit list (stop 5)
+
+- **Added to `NO_ORGANIZATION_ROUTES`** (`apps/api/src/route-policy.ts`; a test diffs the real app's route table against the list in both directions):
+  - `GET` and `HEAD /organizations` (session): list my organizations;
+  - `POST /organizations` (session): create an organization;
+  - `POST /invitations/accept` (session): accept an invitation;
+  - `POST /invitations/preview` (**public**) and `POST /invitations/register` (**public**): an invitation link, before any session.
+- **The two public routes are not among the purposes rule 7 names.** They are allowed here, as `/health` and change-password were in the amendment of 2026-11-19: the token decides, and every bad token gets the one 400.
+- **The organization routes of the step are under the prefix**, each with its one permission (ADR 0014's route table as built, in its amendment of 2026-11-24):
+  - `GET …/membership` (`organization:read`);
+  - `GET …/members` (`member:read`);
+  - `PATCH` and `DELETE …/members/:userId` (`member:update_role`, `member:remove`);
+  - `DELETE …/membership` (`member:leave`);
+  - `GET` and `POST …/invitations` (`invitation:read`, `invitation:create`), `DELETE …/invitations/:invitationId` (`invitation:revoke`);
+  - `GET` and `PATCH …/settings` (`settings:read`, `settings:update`).
+  - The generated leak test attacks every one of them.
+- **The route classes, as of today** (source: [docs/diagrams/0011-route-classes.mmd](../diagrams/0011-route-classes.mmd); the copy in "Diagram" above is the original):
+
+```mermaid
+flowchart TD
+    %% ADR 0011's route classes. Updated 2026-11-19 (the ADR 0011 amendment of that date): /health and change-password join the
+    %% explicit list, and the pre-handler is the organization group's preParsing hook. Updated 2026-11-24 (orgs-and-invites stop 5, the
+    %% amendment of that date): the organizations and invitation routes. The copy embedded in the ADR's "Diagram" section is the original
+    %% and is not edited (CLAUDE.md rule 10).
+    R["Every route in the registry<br/>declares exactly one class"]
+    R --> P["Public<br/>login, sign-up, email verification, password reset,<br/>/health, invitation preview and register (stop 5)"]
+    R --> N["Authenticated, no organization<br/>list and create my organizations, logout, current user,<br/>change password, accept an invitation (stop 5)"]
+    R --> O["Organization-scoped<br/>under /organizations/:organizationId/<br/>the group's preParsing hook + one permission:<br/>audit-events, membership, members, invitations, settings"]
+
+    O --> C1["CI fails when an organization-scoped route<br/>lacks the pre-handler or a permission,<br/>or a route under the prefix is not organization-scoped"]
+    P --> C2["CI fails on any no-organization route<br/>that is not on the explicit list in ADR 0011"]
+    N --> C2
+```
+
+- **Caused by:** ADR 0014 "Flows, routes" and the instruction for orgs-and-invites stop 5 (brief note N364).
+- **Περίληψη:** οι διαδρομές χωρίς οργανισμό του βήματος (οι οργανισμοί μου, η αποδοχή, η προεπισκόπηση και η εγγραφή μέσω πρόσκλησης) μπαίνουν στη ρητή λίστα του κανόνα 7. Οι διαδρομές του οργανισμού μπαίνουν κάτω από το πρόθεμα, η καθεμιά με ένα δικαίωμα.
+
+**The original text and diagram above are unchanged.**

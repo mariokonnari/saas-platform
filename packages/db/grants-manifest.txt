@@ -22,6 +22,14 @@ column audit.audit_logs.organization_id owner=saas_migration grants: saas_runtim
 column audit.audit_logs.target_id owner=saas_migration grants: saas_runtime=INSERT
 column audit.audit_logs.target_type owner=saas_migration grants: saas_runtime=INSERT
 column public.auth_tokens.consumed_at owner=saas_migration grants: saas_runtime=UPDATE
+column public.invitations.email owner=saas_migration grants: saas_runtime=INSERT
+column public.invitations.invited_by_user_id owner=saas_migration grants: saas_runtime=INSERT
+column public.invitations.organization_id owner=saas_migration grants: saas_runtime=INSERT
+column public.invitations.role owner=saas_migration grants: saas_runtime=INSERT
+column public.invitations.token_hash owner=saas_migration grants: saas_runtime=UPDATE
+column public.memberships.role owner=saas_migration grants: saas_runtime=UPDATE
+column public.organizations.name owner=saas_migration grants: saas_runtime=UPDATE
+column public.organizations.updated_at owner=saas_migration grants: saas_runtime=UPDATE
 column public.projects.name owner=saas_migration grants: saas_runtime=UPDATE
 column public.projects.updated_at owner=saas_migration grants: saas_runtime=UPDATE
 column public.sessions.idle_expires_at owner=saas_migration grants: saas_runtime=UPDATE
@@ -29,6 +37,8 @@ column public.sessions.last_seen_at owner=saas_migration grants: saas_runtime=UP
 column public.user_credentials.password_changed_at owner=saas_migration grants: saas_runtime=UPDATE
 column public.user_credentials.password_hash owner=saas_migration grants: saas_runtime=UPDATE
 column public.users.email_verified_at owner=saas_migration grants: saas_runtime=UPDATE
+column public.users.name owner=saas_migration grants: saas_runtime=UPDATE
+column public.users.updated_at owner=saas_migration grants: saas_runtime=UPDATE
 function audit.refuse_change() owner=saas_migration grants: none
 function audit.refuse_subject_change() owner=saas_migration grants: none
 function pgboss.create_queue(queue_name text, options jsonb) owner=saas_migration grants: PUBLIC=EXECUTE
@@ -62,8 +72,9 @@ table pgboss.subscription owner=saas_migration grants: saas_runtime=DELETE,INSER
 table pgboss.version owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
 table pgboss.warning owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
 table public.auth_tokens owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT
-table public.memberships owner=saas_migration grants: saas_runtime=SELECT
-table public.organizations owner=saas_migration grants: saas_runtime=SELECT
+table public.invitations owner=saas_migration grants: saas_runtime=DELETE,SELECT
+table public.memberships owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT
+table public.organizations owner=saas_migration grants: saas_runtime=INSERT,SELECT
 table public.projects owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT
 table public.rate_limits owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT,UPDATE
 table public.sessions owner=saas_migration grants: saas_runtime=DELETE,INSERT,SELECT

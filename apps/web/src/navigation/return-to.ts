@@ -2,7 +2,7 @@
 // `/login?returnTo=...`, and anything in a query string can be written by anyone who sends a link: `/login?returnTo=https://evil.example`
 // is the classic open redirect, a login page that hands its freshly signed-in user to a page of the attacker's choosing.
 //
-// So the value is accepted only if it is a path on THIS site, and anything else falls back to the account page. The rule is an allowlist
+// So the value is accepted only if it is a path on THIS site, and anything else falls back to the landing ("/"). The rule is an allowlist
 // of one shape, not a list of bad ones: one leading `/`, then no second `/` or `\` (browsers read `\` as `/`, so `/\evil.example` is
 // `//evil.example`, protocol-relative), no control character or space anywhere (the URL parser deletes a tab or a newline, so `/\t/evil` is
 // `//evil`), and the same again after every layer of percent-decoding (`/%2F%2Fevil.example`, `/%5Cevil.example`, `/%252F...`). A scheme
@@ -10,7 +10,11 @@
 // the origin. React Router 7 had two advisories of exactly this kind (`//host` and a backslash in `<Link>` and `navigate`, fixed in
 // 7.14.1 and 7.18.0), which is why we do not rely on the router to refuse them.
 
-export const DEFAULT_AFTER_LOGIN = "/account";
+/**
+ * Orgs-and-invites stop 6a: the landing of ADR 0011 ("/": one organization, several, or none), no longer the account page. The landing
+ * itself decides where to go from the person's own organizations (src/screens/landing.tsx).
+ */
+export const DEFAULT_AFTER_LOGIN = "/";
 
 /** Pages a login must never return to: they would only redirect again. */
 const NOT_A_DESTINATION = new Set(["/login", "/sign-up", "/check-email", "/verify"]);
@@ -51,7 +55,7 @@ function decodedLayers(value: string): string[] | null {
   return null;
 }
 
-/** The path to go to after login: `raw` when it is a safe same-site path, otherwise the account page. */
+/** The path to go to after login: `raw` when it is a safe same-site path, otherwise the landing. */
 export function safeReturnTo(raw: string | null | undefined): string {
   if (typeof raw !== "string" || raw === "" || raw.length > MAX_LENGTH) return DEFAULT_AFTER_LOGIN;
   const layers = decodedLayers(raw);

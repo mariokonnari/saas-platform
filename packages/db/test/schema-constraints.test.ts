@@ -303,38 +303,93 @@ describe("grants: what the runtime role may and may not do (migration 0002)", SL
   const denied = async (run: () => PromiseLike<unknown>) =>
     expect((await refused(run)).code).toBe(PERMISSION_DENIED);
 
-  it("users: SELECT and INSERT only (an identity cannot be rewritten or removed through the runtime role)", async () => {
+  it("users: SELECT and INSERT, and since migration 0009 UPDATE of name and updated_at only (the address cannot be rewritten, no row removed)", async () => {
     const id = unique("rt");
     const address = `${id}@example.com`;
     await runtime.query("INSERT INTO users (email, name) VALUES ($1, 'Runtime')", [address]);
     const { rows } = await runtime.query("SELECT id, email FROM users WHERE email = $1", [address]);
     expect(rows).toHaveLength(1);
     await denied(() =>
-      runtime.query("UPDATE users SET name = 'Hijacked' WHERE email = $1", [address]),
+      runtime.query("UPDATE users SET email = 'hijack@example.com' WHERE email = $1", [address]),
     );
     await denied(() => runtime.query("DELETE FROM users WHERE email = $1", [address]));
     // Control: the owner can; so the refusal is the grant.
-    await owner.query("UPDATE users SET name = 'Owner edit' WHERE email = $1", [address]);
+    await owner.query("UPDATE users SET email = $2 WHERE email = $1", [
+      address,
+      `owner-${address}`,
+    ]);
+    // Migration 0009 (orgs-and-invites stop 4b, N357): the name can change, for the adoption of an unverified account.
+    const renamed = await runtime.query("UPDATE users SET name = 'Adopted' WHERE email = $1", [
+      `owner-${address}`,
+    ]);
+    expect(renamed.rowCount).toBe(1);
   });
 
-  it.each([
-    [
-      "organizations",
-      "INSERT INTO organizations (name) VALUES ('Nope')",
-      "UPDATE organizations SET name = 'x'",
-      "DELETE FROM organizations",
-    ],
-    [
-      "memberships",
-      `INSERT INTO memberships (organization_id, user_id, role) VALUES (gen_random_uuid(), gen_random_uuid(), 'owner')`,
-      "UPDATE memberships SET role = 'owner'",
-      "DELETE FROM memberships",
-    ],
-  ])("%s: read only (no INSERT, UPDATE or DELETE)", async (table, insert, update, remove) => {
-    await runtime.query(`SELECT count(*) FROM ${table}`); // allowed
-    await denied(() => runtime.query(insert));
-    await denied(() => runtime.query(update));
-    await denied(() => runtime.query(remove));
+  // Orgs-and-invites stop 3 (migration 0008): the deferred writes, in the commit of the code that uses them. Until then these
+  // two tables were read only for the runtime role, and this test pinned that; it now pins what 0008 allows and what it still
+  // refuses, each with the owner as the control (so a refusal is the grant and nothing else).
+  it("organizations: INSERT, and UPDATE of name and updated_at only; no DELETE, never the id or created_at changed (migration 0008)", async () => {
+    const { rows } = await runtime.query<{ id: string }>(
+      "INSERT INTO organizations (name) VALUES ($1) RETURNING id",
+      [unique("Rt org")],
+    );
+    const id = rows[0]!.id;
+    const renamed = await runtime.query(
+      "UPDATE organizations SET name = $2, updated_at = now() WHERE id = $1",
+      [id, unique("Renamed")],
+    );
+    expect(renamed.rowCount).toBe(1);
+    await denied(() =>
+      runtime.query("UPDATE organizations SET id = gen_random_uuid() WHERE id = $1", [id]),
+    );
+    await denied(() =>
+      runtime.query("UPDATE organizations SET created_at = now() WHERE id = $1", [id]),
+    );
+    await denied(() => runtime.query("DELETE FROM organizations WHERE id = $1", [id]));
+    // Control: the owner can delete it, so the refusal above is the grant.
+    expect((await owner.query("DELETE FROM organizations WHERE id = $1", [id])).rowCount).toBe(1);
+  });
+
+  it("memberships: INSERT, UPDATE of the role only, and DELETE; never the joined date, the organization or the person changed (migration 0008)", async () => {
+    const [org, other, user] = [await newOrganization(), await newOrganization(), await newUser()];
+    await runtime.query(
+      "INSERT INTO memberships (organization_id, user_id, role) VALUES ($1, $2, 'member')",
+      [org, user],
+    );
+    const changed = await runtime.query(
+      "UPDATE memberships SET role = 'admin' WHERE organization_id = $1 AND user_id = $2",
+      [org, user],
+    );
+    expect(changed.rowCount).toBe(1);
+    await denied(() =>
+      runtime.query(
+        "UPDATE memberships SET organization_id = $3 WHERE organization_id = $1 AND user_id = $2",
+        [org, user, other],
+      ),
+    );
+    await denied(() =>
+      runtime.query(
+        "UPDATE memberships SET user_id = gen_random_uuid() WHERE organization_id = $1 AND user_id = $2",
+        [org, user],
+      ),
+    );
+    await denied(() =>
+      runtime.query(
+        "UPDATE memberships SET created_at = now() WHERE organization_id = $1 AND user_id = $2",
+        [org, user],
+      ),
+    );
+    // Nothing above changed the row: still in org, still the same person, still admin.
+    const { rows } = await owner.query(
+      "SELECT role FROM memberships WHERE organization_id = $1 AND user_id = $2",
+      [org, user],
+    );
+    expect(rows).toEqual([{ role: "admin" }]);
+    const removed = await runtime.query(
+      "DELETE FROM memberships WHERE organization_id = $1 AND user_id = $2",
+      [org, user],
+    );
+    expect(removed.rowCount).toBe(1);
   });
 
   it("projects: create, read, rename and delete are allowed", async () => {

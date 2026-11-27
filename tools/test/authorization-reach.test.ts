@@ -32,6 +32,25 @@ const ROLE_CONTROLS: Record<string, string> = {
   "a bare identifier": "const role = parsed; use(role);",
   "a comment": "// membership.role is read by the hook only\nconst a = 1;",
 };
+// A role taken out by destructuring (orgs-and-invites stop 5, the owner's decision N365): each form must be reported, so a destructuring
+// cannot dodge the `.role` scan. And the controls that are not destructurings stay silent.
+const ROLE_DESTRUCTURES: Record<string, string> = {
+  "a const pattern": "const { role } = membership;",
+  "a renamed key": "const { role: theRole } = membership;",
+  "with a default": 'const { role = "viewer" } = membership;',
+  "among other keys": "const { userId, role, organizationId } = context;",
+  nested: "const { organization: { role } } = request;",
+  "an arrow parameter": "const pick = ({ role }: { role: string }) => role;",
+  "a function parameter": "function pick({ role }: { role: string }) { return role; }",
+  "a for-of pattern": "for (const { role } of rows) use(role);",
+  "a quoted key": 'const { "role": r } = membership;',
+};
+const DESTRUCTURE_CONTROLS: Record<string, string> = {
+  "an object literal that builds a value":
+    'const body = { role: chosen }; send({ role: "member" });',
+  "another key": "const { userId, name } = member;",
+  "an array pattern": "const [role] = pair;",
+};
 const MATRIX_USES: Record<string, string> = Object.fromEntries(
   MATRIX_NAMES.map((name) => [
     name,
@@ -92,5 +111,27 @@ describe("only the hook reads a role in the apps, and only the authorization mod
         "use(authorize, holdsAtSomeScope, PERMISSIONS, PERMISSION_MATRIXES);",
       ),
     ).toEqual([]);
+  });
+});
+
+describe("a destructured role is a role read too (orgs-and-invites stop 5, N365)", () => {
+  it.each(Object.entries(ROLE_DESTRUCTURES))(
+    "CONTROL: %s, in an API handler and in the worker, is reported",
+    (_name, source) => {
+      for (const file of ["apps/api/src/organizations/members.ts", "apps/worker/src/handlers.ts"]) {
+        expect(formsIn(file, source), file).toContain("role-destructure");
+      }
+    },
+  );
+  it.each(Object.entries(DESTRUCTURE_CONTROLS))("%s is not a finding", (_name, source) => {
+    expect(formsIn("apps/api/src/organizations/members.ts", source)).not.toContain(
+      "role-destructure",
+    );
+  });
+  it("the hook may (it hands the role to the matrix), and a package file is outside the apps rule", () => {
+    expect(formsIn(ROLE_READ_ALLOWED[0]!, "const { role } = context;")).toEqual([]);
+    expect(formsIn("packages/shared/src/organizations-api.ts", "const { role } = row;")).toEqual(
+      [],
+    );
   });
 });

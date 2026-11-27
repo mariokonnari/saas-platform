@@ -45,14 +45,41 @@ describe("the real registry", () => {
     expect(registryProblems(JOB_QUEUES)).toEqual([]);
   });
 
-  it("has exactly two queues, auth.cleanup and email.send, both system queues, and no tenant queue (decision D2; auth stop 6)", () => {
-    expect(Object.keys(JOB_QUEUES).sort()).toEqual(["auth.cleanup", "email.send"]);
+  it("has exactly three queues: two system queues and ONE tenant queue, invitation.send (orgs-and-invites stop 4a; until then two, decision D2)", () => {
+    expect(Object.keys(JOB_QUEUES).sort()).toEqual([
+      "auth.cleanup",
+      "email.send",
+      "invitation.send",
+    ]);
     expect(email.scope).toBe("system");
     expect(JOB_QUEUES["auth.cleanup"].scope).toBe("system");
+    expect(JOB_QUEUES["invitation.send"].scope).toBe("tenant");
     const systemNames: SystemQueue[] = ["auth.cleanup", "email.send"];
-    const tenantNames: TenantQueue[] = [];
+    const tenantNames: TenantQueue[] = ["invitation.send"];
     expect(systemNames).toHaveLength(2);
-    expect(tenantNames).toHaveLength(0);
+    expect(tenantNames).toHaveLength(1);
+  });
+
+  it("invitation.send carries ids only: the envelope, the organization and the invitation; an address, a token or a role is refused (ADR 0005 rule 3)", () => {
+    const queue = JOB_QUEUES["invitation.send"];
+    const ok = {
+      v: 1,
+      correlationId: randomUUID(),
+      organizationId: randomUUID(),
+      invitationId: randomUUID(),
+    };
+    expect(queue.payload.safeParse(ok).success).toBe(true);
+    const address = `${sentinel("a")}@example.test`;
+    for (const extra of [{ email: address }, { token: sentinel("t") }, { role: "member" }]) {
+      expect(queue.payload.safeParse({ ...ok, ...extra }).success).toBe(false);
+    }
+    expect(queue.payload.safeParse({ ...ok, invitationId: address }).success).toBe(false);
+    expect(queue.policy).toMatchObject({
+      deadLetter: "invitation.send.dead",
+      queuePolicy: "short",
+      concurrency: 2,
+    });
+    expect(registryProblems(JOB_QUEUES)).toEqual([]);
   });
 
   it("the policy of auth.cleanup is the one stop 6 decided (note N229): every 10 minutes, policy short, the envelope as its payload", () => {

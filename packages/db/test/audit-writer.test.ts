@@ -17,6 +17,7 @@ import { trackClones, type CloneDatabase } from "./support/harness.js";
 import { relationLocks, untilSomeoneWaits } from "./support/locks.js";
 import { packageRoot } from "./support/kit.js";
 import { addMember, newOrganization, newUser, openDatabase } from "./support/seed.js";
+import { seedProject } from "./support/audit-targets.js";
 
 // The audit writer (audit foundation stop 4; ADR 0010 rules 3 to 8 and 13 to 16; ADR 0002 rule 8; decisions D4 and
 // D5), through the real data layer as the RUNTIME role, on a clone of the template. Each check reads the tables through
@@ -359,9 +360,9 @@ describe("no input can choose the organization, the actor, the role or the time"
       expect(after).toBe(before);
       // CONTROL: the valid input goes through, as the context's member of the context's organization.
       const correlationId = randomUUID();
-      await withOrganization(database, ctxA, (scope) =>
+      await withOrganization(database, ctxA, async (scope) =>
         scope.audit.record(
-          { action: "project.created", targetId: randomUUID(), metadata: {} },
+          { action: "project.created", targetId: await seedProject(probe, ctxA), metadata: {} },
           { correlationId },
         ),
       );
@@ -378,9 +379,9 @@ describe("no input can choose the organization, the actor, the role or the time"
     SLOW,
     async () => {
       const correlationId = randomUUID();
-      await withOrganization(database, ctxB, (scope) =>
+      await withOrganization(database, ctxB, async (scope) =>
         scope.audit.record(
-          { action: "project.created", targetId: randomUUID(), metadata: {} },
+          { action: "project.created", targetId: await seedProject(probe, ctxB), metadata: {} },
           { correlationId },
         ),
       );
@@ -490,9 +491,22 @@ describe("one statement (the owner's requirement after stop 2, note N265)", () =
     // timestamps as text): the mutation proof of stop 4 showed such a two-statement writer passing every other test
     // (note N272). This pins the requirement on the source itself.
     const source = readFileSync(path.join(packageRoot, "src", "repositories", "audit.ts"), "utf8");
-    // The writer's function only: since stop 5 the same file also holds the read, with its own statement.
-    const start = source.indexOf("export async function recordEvent(");
-    const end = source.indexOf("\nexport ", start + 1);
+    // The writer's function only: since stop 5 the same file also holds the read, with its own statement. Since
+    // orgs-and-invites stop 3 the statement is in writeEvent, and both entry points (recordEvent with a VerifiedContext,
+    // recordForNewMembership with the membership row just inserted, ADR 0014 D6) do nothing but call it.
+    for (const [entry, author] of [
+      ["recordEvent", "context"],
+      ["recordForNewMembership", "membership"],
+    ] as const) {
+      const at = source.indexOf(`export async function ${entry}(`);
+      expect(at, entry).toBeGreaterThan(-1);
+      const whole = source.slice(at, source.indexOf("\n}\n", at) + 2).replace(/\s+/g, " ");
+      // The body after the signature's last "> {" (its return type is Promise<{ id: string }>) is the one delegation.
+      const body = whole.slice(whole.lastIndexOf("> {") + 2).trim();
+      expect(body, entry).toBe(`{ return writeEvent(tx, ${author}, input, request); }`);
+    }
+    const start = source.indexOf("async function writeEvent(");
+    const end = source.indexOf("\n}\n", start);
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const code = source

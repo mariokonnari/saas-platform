@@ -12,6 +12,14 @@ import ts from "typescript";
 // (`window["localStorage"]`, `document["cookie"]`), and `console` as an object (`console.log(...)`, `console["error"]`) or alone.
 // What it CANNOT see: a name built at run time (`window["local" + "Storage"]`), a global reached through `globalThis` with a computed
 // key, or a dependency's own code. It is a tripwire for our code, not a sandbox.
+//
+// ONE EXCEPTION (orgs-and-invites stop 6a, the owner's decision N373): the last-used organization, a convenience that is never authority
+// (ADR 0011 rule 8). In EXACTLY the file LAST_USED_FILE, `localStorage` may be used, and only as
+// `localStorage.getItem(LAST_ORGANIZATION_KEY)`, `.setItem(LAST_ORGANIZATION_KEY, value)` or `.removeItem(LAST_ORGANIZATION_KEY)`, where
+// LAST_ORGANIZATION_KEY is declared once in that file as a `const` holding exactly LAST_USED_KEY. Anything else there is still a finding:
+// another method (`clear`, `key`, `length`), another key or a key held in another name, `window.localStorage`, a bracket, an alias, and every
+// other banned name (sessionStorage, console, ...). If the declaration is missing or holds another value, every use in the file is a
+// finding. Widening it (another file, another key) is a change to these two constants, which is a visible decision.
 
 export const BANNED_NAMES = [
   "localStorage",
@@ -31,12 +39,59 @@ export interface StorageUse {
 
 const banned = new Set<string>(BANNED_NAMES);
 
+/** The one file allowed to use localStorage, and the one key it may use (the owner's decision N373). */
+export const LAST_USED_FILE = "apps/web/src/organizations/last-used.ts";
+export const LAST_USED_KEY = "saas.lastOrganization";
+const KEY_NAME = "LAST_ORGANIZATION_KEY";
+const ALLOWED_METHODS = new Set(["getItem", "setItem", "removeItem"]);
+
+/** True when the file declares `const LAST_ORGANIZATION_KEY = "<LAST_USED_KEY>"` exactly once, and nothing else by that name. */
+function declaresTheKey(sf: ts.SourceFile): boolean {
+  let found = 0;
+  let exact = true;
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === KEY_NAME
+    ) {
+      found += 1;
+      const list = node.parent;
+      const isConst = ts.isVariableDeclarationList(list) && (list.flags & ts.NodeFlags.Const) !== 0;
+      const init = node.initializer;
+      if (
+        !isConst ||
+        init === undefined ||
+        !ts.isStringLiteralLike(init) ||
+        init.text !== LAST_USED_KEY
+      ) {
+        exact = false;
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return found === 1 && exact;
+}
+
+/** `localStorage.<getItem|setItem|removeItem>(LAST_ORGANIZATION_KEY, ...)`, with `node` the bare `localStorage`. */
+function isAllowedKeyCall(node: ts.Identifier): boolean {
+  const access = node.parent;
+  if (!ts.isPropertyAccessExpression(access) || access.expression !== node) return false;
+  if (!ALLOWED_METHODS.has(access.name.text)) return false;
+  const call = access.parent;
+  if (!ts.isCallExpression(call) || call.expression !== access) return false;
+  const first = call.arguments[0];
+  return first !== undefined && ts.isIdentifier(first) && first.text === KEY_NAME;
+}
+
 export function browserStorageUses(file: string, source: string): StorageUse[] {
   const kind = file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
   const uses: StorageUse[] = [];
   const hit = (node: ts.Node, name: string) =>
     uses.push({ file, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1, name });
+  const exception = file === LAST_USED_FILE && declaresTheKey(sf);
 
   const visit = (node: ts.Node): void => {
     if (ts.isIdentifier(node) && banned.has(node.text)) {
@@ -51,7 +106,9 @@ export function browserStorageUses(file: string, source: string): StorageUse[] {
           ts.isParameter(parent)) &&
           parent.name === node) ||
         ts.isImportSpecifier(parent);
-      if (!isDeclaration && (node.text !== "cookie" || isProperty)) hit(node, node.text);
+      const allowed = exception && node.text === "localStorage" && isAllowedKeyCall(node);
+      if (!isDeclaration && !allowed && (node.text !== "cookie" || isProperty))
+        hit(node, node.text);
     }
     if (
       ts.isElementAccessExpression(node) &&

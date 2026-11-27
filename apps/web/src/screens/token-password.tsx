@@ -15,7 +15,7 @@ import {
   subscribeFragmentToken,
 } from "../verify/fragment-token.js";
 import type { LoginNotice } from "./login.js";
-import { Page } from "./page.js";
+import { AuthPage } from "./page.js";
 
 // The page an emailed link opens (auth stop 7b; ADR 0013 D1 B): `/verify#token=...` and `/reset#token=...` are the same shape, a token and
 // a new password (D1: "one endpoint shape serves both verification and reset"), so they are ONE component with two configurations
@@ -62,12 +62,12 @@ export function TokenPasswordPage({ config }: { config: TokenPasswordConfig }) {
 
   if (token === null) {
     return (
-      <Page title={config.noToken.title}>
+      <AuthPage title={config.noToken.title}>
         <Alert tone="info">{config.noToken.message}</Alert>
         <p className="text-body">
           <Link to={config.newLink.to}>{config.newLink.label}</Link>
         </p>
-      </Page>
+      </AuthPage>
     );
   }
 
@@ -98,7 +98,7 @@ export function TokenPasswordPage({ config }: { config: TokenPasswordConfig }) {
   });
 
   return (
-    <Page title={config.title}>
+    <AuthPage title={config.title}>
       <p className="text-body text-muted">{config.intro}</p>
       {formError === undefined ? null : (
         <Alert ref={submission.alertRef} tone="error" title={config.failedTitle}>
@@ -128,6 +128,6 @@ export function TokenPasswordPage({ config }: { config: TokenPasswordConfig }) {
           </Button>
         </div>
       </form>
-    </Page>
+    </AuthPage>
   );
 }

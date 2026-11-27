@@ -96,7 +96,10 @@ export interface RateLimiterOptions {
  * label holds no `|`, so the material of one kind can never equal the material of another whatever the value: an email that looks like an
  * address, or a user id typed as an email, still keys a different counter. The log pseudonym's label (`log-client|`) is a fourth.
  */
-export function keyMaterial(kind: "address" | "account" | "user", value: string): string {
+export function keyMaterial(
+  kind: "address" | "account" | "user" | "organization",
+  value: string,
+): string {
   switch (kind) {
     case "address":
       return `address|${addressMaterial(value)}`;
@@ -104,6 +107,8 @@ export function keyMaterial(kind: "address" | "account" | "user", value: string)
       return `account|${accountMaterial(value)}`;
     case "user":
       return `user|${value}`;
+    case "organization":
+      return `organization|${value}`;
   }
 }
 
@@ -118,6 +123,9 @@ function planHits(request: FastifyRequest, declared: readonly RateLimitBucket[],
     let value: string | undefined;
     if (key === "address") value = request.ip;
     else if (key === "account") value = submittedEmail(request);
+    // The organization of an organization route, as the group's membership hook proved it (preParsing, before this preValidation hook):
+    // never the raw path value, so a stranger's 404 is not counted against the organization (orgs-and-invites stop 5).
+    else if (key === "organization") value = request.organization?.organizationId;
     else value = request.identity?.userId;
     if (value === undefined) return [];
     return [{ bucket, keyHash: hmacSha256(secret, keyMaterial(key, value)) }];

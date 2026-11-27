@@ -49,6 +49,27 @@ const WORDS = new Set([
   "sid",
 ]);
 
+/**
+ * A person's name (orgs-and-invites stop 2; the owner's decision N314 on note N313): the four unambiguous keys, as WHOLE WORDS,
+ * in any spelling the word split above gives: `displayName`, `display_name`, `DISPLAY_NAME`, `ownerFullName`, or written as one
+ * word (`lastname`). NEVER the bare key `name`: it also labels queues, jobs, settings and the organization, and a log that hid them
+ * all would hide what happened. So `name`, `queueName` and `jobName` stay visible, and so does `firstNameless` (another word).
+ */
+const PERSON_NAME_WORDS: readonly (readonly [string, string])[] = [
+  ["display", "name"],
+  ["full", "name"],
+  ["first", "name"],
+  ["last", "name"],
+];
+
+function isPersonNameKey(words: readonly string[]): boolean {
+  return PERSON_NAME_WORDS.some(
+    ([first, second]) =>
+      words.includes(first + second) ||
+      words.some((word, index) => word === first && words[index + 1] === second),
+  );
+}
+
 const MAX_DEPTH = 10;
 
 export const REDACT_PATHS = [
@@ -67,7 +88,13 @@ function wordsOf(key: string): string[] {
 
 /** True when the NAME of a log field says it holds a secret or personal data. */
 export function isSensitiveKey(key: string): boolean {
-  return SUBSTRINGS.test(key) || HEADER_KEYS.test(key) || wordsOf(key).some((w) => WORDS.has(w));
+  const words = wordsOf(key);
+  return (
+    SUBSTRINGS.test(key) ||
+    HEADER_KEYS.test(key) ||
+    words.some((w) => WORDS.has(w)) ||
+    isPersonNameKey(words)
+  );
 }
 
 function isPlainObject(value: object): boolean {

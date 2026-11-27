@@ -56,6 +56,7 @@ describe("rule 1: every tenant-owned table of the classification has an entry", 
         .sort(),
     ).toEqual([
       "audit.audit_logs",
+      "public.invitations",
       "public.memberships",
       "public.organizations",
       "public.projects",
@@ -103,6 +104,7 @@ describe("rule 2: the operations of each scope equal the registered ones, in bot
         memberships: Object.keys(scope.memberships).sort(),
         organization: Object.keys(scope.organization).sort(),
         audit: Object.keys(scope.audit).sort(),
+        invitations: Object.keys(scope.invitations).sort(),
       }));
       // `jobs` is the queue, not a model: its rules are in jobs-enqueue.test.ts.
       expect(found.scopes.filter((key) => key !== "jobs")).toEqual(
@@ -143,9 +145,15 @@ describe("rule 2: the operations of each scope equal the registered ones, in bot
       if ("noWritePath" in model) expect(writes, model.table).toEqual([]);
       else expect(writes.length, model.table).toBeGreaterThan(0);
     }
-    expect("noWritePath" in REGISTRY.memberships).toBe(true);
-    expect("noWritePath" in REGISTRY.organizations).toBe(true);
-    expect("noWritePath" in REGISTRY.projects).toBe(false);
+    // Until orgs-and-invites stop 3, memberships and organizations had no write path; they have their audited writes now, so
+    // no model claims to have none. The rule stays for the next read-only model, and the control below keeps it able to fail.
+    for (const model of Object.values(REGISTRY))
+      expect("noWritePath" in model, model.table).toBe(false);
+    const claims = { ...REGISTRY.memberships, noWritePath: "a claim the operations contradict" };
+    const contradicted = Object.values(claims.operations).filter((operation) =>
+      WRITE_KINDS.includes(operation.kind),
+    );
+    expect(contradicted.length).toBeGreaterThan(0);
   });
 });
 
@@ -188,5 +196,21 @@ describe("rule 3: every registered operation is carried by a test, and every tes
       "[a.three]",
       "[a.two]",
     ]);
+  });
+});
+
+// THE FROZEN LIST IS GONE (orgs-and-invites stop 4a). invitations was the one table on NOT_YET_REACHED from stop 2; the list had to be
+// empty by stop 4, and it emptied when the invitations repository arrived. It was deleted with its guards and its pinned read, as the
+// audit tables' list was in N270, and the table has its model above. Without that model, rule 1 reports it.
+describe("the frozen list of tenant-owned tables that no scope reaches yet emptied and is gone", () => {
+  it("[registry] control: without its model, invitations is a tenant-owned table with no entry", () => {
+    const withoutInvitations = Object.fromEntries(
+      Object.entries(REGISTRY).filter(([key]) => key !== "invitations"),
+    );
+    expect(tablesWithoutEntry(TABLE_DECLARATIONS, withoutInvitations)).toEqual([
+      "public.invitations",
+    ]);
+    expect(tablesWithoutEntry(TABLE_DECLARATIONS)).toEqual([]);
+    expect(TABLE_DECLARATIONS["public.invitations"]?.kind).toBe("tenant-owned");
   });
 });

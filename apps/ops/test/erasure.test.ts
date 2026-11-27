@@ -4,6 +4,7 @@ import {
   ROLE_NAMES,
   type AuditErasureOptions,
   type AuditErasureReport,
+  type InviteeErasureOptions,
 } from "@saas/db/ops";
 import { describe, expect, it } from "vitest";
 import { runErasure, type ErasureDeps } from "../src/commands/erasure.js";
@@ -28,28 +29,48 @@ function fakes(
   },
 ) {
   const calls: AuditErasureOptions[] = [];
+  const inviteeCalls: InviteeErasureOptions[] = [];
   const deps: ErasureDeps = {
     eraseAuditSubjects: async (options) => {
       calls.push(options);
       if (result instanceof Error) throw result;
       return result;
     },
+    eraseInviteeSnapshots: async (options) => {
+      inviteeCalls.push(options);
+      if (result instanceof Error) throw result;
+      return result;
+    },
   };
-  return { deps, calls };
+  return { deps, calls, inviteeCalls };
 }
 
 async function run(
   args: string[],
   deps: ErasureDeps,
   environment: Record<string, string | undefined> = env,
+  stdin?: string,
 ) {
   const out: string[] = [];
   const err: string[] = [];
+  let reads = 0;
   const code = await runErasure(
-    { io: { out: (l) => out.push(l), err: (l) => err.push(l) }, env: environment, args },
+    {
+      io: { out: (l) => out.push(l), err: (l) => err.push(l) },
+      env: environment,
+      args,
+      ...(stdin === undefined
+        ? {}
+        : {
+            stdin: async () => {
+              reads += 1;
+              return stdin;
+            },
+          }),
+    },
     deps,
   );
-  return { code, out: out.join("\n"), err: err.join("\n") };
+  return { code, out: out.join("\n"), err: err.join("\n"), reads: () => reads };
 }
 
 describe("ops erasure: the command line", () => {
@@ -153,5 +174,85 @@ describe("ops erasure: what it prints", () => {
     expect(result.code).toBe(EXIT_FAILURE);
     expect(result.err).not.toContain(ERASURE_PASSWORD);
     expect(result.err).not.toContain(erasureUrl);
+  });
+});
+
+// `ops erasure --email-stdin` (ADR 0014 D8, orgs-and-invites stop 4b): the invitee's address on standard input, never the command line.
+describe("ops erasure --email-stdin", () => {
+  const address = () => `invitee-${token()}@example.test`;
+
+  it("reads the address from standard input (its first line, trimmed) and passes it to the address erasure; prints counts only", async () => {
+    const f = fakes();
+    const email = address();
+    const result = await run(["--email-stdin"], f.deps, env, `  ${email}  \nignored second line\n`);
+    expect(result.code).toBe(EXIT_OK);
+    expect(f.inviteeCalls).toEqual([{ connectionString: erasureUrl, email }]);
+    expect(f.calls).toEqual([]);
+    expect(result.out).toContain(
+      "deleted 4 audit_subjects row(s) of this invitee (no user id) in 2 organization(s) (3, 1).",
+    );
+    for (const text of [result.out, result.err]) {
+      expect(text).not.toContain(email);
+      expect(text).not.toContain(ERASURE_PASSWORD);
+    }
+  });
+
+  it.each([
+    ["the address as an argument after the flag", (email: string) => ["--email-stdin", email]],
+    ["the address as an argument with another flag", (email: string) => ["--email", email]],
+    ["the address alone", (email: string) => [email]],
+  ])(
+    "%s: refused (64) before standard input is read, and the address is not echoed",
+    async (_, argv) => {
+      const f = fakes();
+      const email = address();
+      const result = await run(argv(email), f.deps, env, `${address()}\n`);
+      expect(result.code).toBe(EXIT_USAGE);
+      expect(result.reads()).toBe(0);
+      expect(f.inviteeCalls).toEqual([]);
+      expect(result.err).not.toContain(email);
+    },
+  );
+
+  it.each([
+    ["empty standard input", ""],
+    ["a blank first line", "   \nsomeone@example.test\n"],
+    ["more than 1024 characters", `${"a".repeat(1100)}@example.test`],
+  ])("%s: refused (64), nothing erased", async (_, stdin) => {
+    const f = fakes();
+    const result = await run(["--email-stdin"], f.deps, env, stdin);
+    expect(result.code).toBe(EXIT_USAGE);
+    expect(f.inviteeCalls).toEqual([]);
+  });
+
+  it("a failure of the address erasure: exit 1 with counts of what was done, never the address", async () => {
+    const email = address();
+    const f = fakes(
+      new AuditErasureError(
+        "a statement failed; the organizations already done stay erased, run the command again to finish",
+        "57014",
+        {
+          organizations: 2,
+          deletedPerOrganization: [1],
+          deletedRows: 1,
+        },
+      ),
+    );
+    const result = await run(["--email-stdin"], f.deps, env, email);
+    expect(result.code).toBe(EXIT_FAILURE);
+    expect(result.err).toContain("Already erased: 1 row(s) in 1 of 2 organization(s).");
+    expect(result.err).not.toContain(email);
+  });
+
+  it("the wrong role in the URL: 78 before standard input is read", async () => {
+    const f = fakes();
+    const result = await run(
+      ["--email-stdin"],
+      f.deps,
+      { ERASURE_DATABASE_URL: `postgres://${ROLE_NAMES.runtime}:${token()}@127.0.0.1:5432/db` },
+      address(),
+    );
+    expect(result.code).toBe(EXIT_CONFIG);
+    expect(result.reads()).toBe(0);
   });
 });

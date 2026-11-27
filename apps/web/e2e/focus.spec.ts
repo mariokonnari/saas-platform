@@ -49,7 +49,7 @@ test("the browser's Back button is a page change too", async ({ page }) => {
   await expect(heading(page, "Log in")).toBeFocused();
 });
 
-test("a submit that changes the page (login, then the account page) moves focus to the new heading", async ({
+test("a submit that changes the page (login, then the landing: Create an organization) moves focus to the new heading", async ({
   page,
   stack,
 }) => {
@@ -58,7 +58,7 @@ test("a submit that changes the page (login, then the account page) moves focus 
   await page.getByLabel(/^Email/).fill(account.email);
   await page.getByLabel(/^Password/).fill(account.password);
   await page.getByRole("button", { name: "Log in" }).click();
-  await expect(heading(page, "Your account")).toBeFocused();
+  await expect(heading(page, "Create an organization")).toBeFocused();
 });
 
 test("a redirect before the first page is still a first load: '/' shows the login page with focus on the document", async ({

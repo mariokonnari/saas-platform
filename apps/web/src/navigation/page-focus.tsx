@@ -19,7 +19,7 @@ import { useLocation } from "react-router";
 //
 // NOT on the first page of a document load: there the browser itself puts focus on the document and a screen reader reads the new
 // document, so moving focus would only skip the person past the top of the page. "First page" means the first page SHOWN, not the first
-// location: opening "/" redirects to "/account" and then to "/login" before any page renders, and that is still a first load.
+// location: opening "/" signed out redirects to "/login" before any page renders, and that is still a first load.
 //
 // How a page change is recognised: react-router gives every history entry a key. The first page shown records its key; a page that is
 // shown at another key, or at any key after the first change, moves focus. React StrictMode runs an effect twice on mount in development,

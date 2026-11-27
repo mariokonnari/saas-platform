@@ -40,6 +40,17 @@ describe("the page is not in the production build", () => {
     expect(filesContaining(withDesign, "Design foundation")).toContain("design.html");
   });
 
+  it("the production build paints the app in the identity: the accent is the indigo primitive, and no preview or old blue is left (orgs-and-invites stop 6a)", () => {
+    expect(filesContaining(production, "--color-accent:var(--indigo-700)").length).toBe(1);
+    expect(filesContaining(production, "identity-b")).toEqual([]);
+    expect(filesContaining(production, "--blue-600")).toEqual([]);
+    expect(filesContaining(production, "#0066cc")).toEqual([]);
+  });
+
+  it("control: the scan finds what it looks for: the stylesheet of the build holds the indigo's own value", () => {
+    expect(filesContaining(production, "#4338ca").length).toBe(1);
+  });
+
   it("the production build still contains the app (the sign-up screen of stop 7a), so an empty scan is not an empty build", () => {
     expect([...production.contents.values()].join("\n")).toContain("Create your account");
   });

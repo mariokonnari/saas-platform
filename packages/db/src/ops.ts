@@ -27,5 +27,9 @@ export type {
   StageFailure,
 } from "./audit-maintenance.js";
 export type { EnsureQueuesOptions, EnsureQueuesResult } from "./jobs/queues.js";
-export { AuditErasureError, eraseAuditSubjects } from "./audit-erasure.js";
-export type { AuditErasureOptions, AuditErasureReport } from "./audit-erasure.js";
+export { AuditErasureError, eraseAuditSubjects, eraseInviteeSnapshots } from "./audit-erasure.js";
+export type {
+  AuditErasureOptions,
+  AuditErasureReport,
+  InviteeErasureOptions,
+} from "./audit-erasure.js";

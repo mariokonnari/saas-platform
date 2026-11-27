@@ -7,6 +7,7 @@
 //   organizations  tenant root  the tenant itself, scoped by its own `id` (ADR 0002)
 //   memberships    tenant-owned carries organization_id; the role lives here, never on the user (ADR 0002 rule 3)
 //   projects       tenant-owned carries organization_id; the demo resource (project brief)
+//   invitations    tenant-owned carries organization_id; a pending invitation is NOT a membership (ADR 0002 rule 5, ADR 0014)
 //   user_credentials, sessions, auth_tokens, rate_limits (auth step, ADR 0013): all GLOBAL, none carries an
 //                  organization_id: they hold who a person is and how they prove it, which spans organizations
 //                  (ADR 0003: a session is identity-only). Their foreign keys to users are ON DELETE CASCADE, a
@@ -15,7 +16,7 @@
 // Every constraint says in a comment which attack or bug it prevents. The migration that creates them is
 // generated from this file (`pnpm --filter @saas/db generate`) and reviewed; the grants are a second,
 // hand-written migration, so that the access review is its own file.
-import { AUTH_TOKEN_PURPOSES, ROLES } from "@saas/shared";
+import { AUTH_TOKEN_PURPOSES, INVITATION_ROLES, ROLES } from "@saas/shared";
 import { sql } from "drizzle-orm";
 import {
   check,
@@ -43,6 +44,9 @@ const PURPOSE_LIST = sql.raw(AUTH_TOKEN_PURPOSES.map((purpose) => `'${purpose}'`
 
 /** The role names as the SQL list of the CHECK. The input is the constant ROLES, never a request value. */
 const ROLE_LIST = sql.raw(ROLES.map((role) => `'${role}'`).join(", "));
+
+/** The roles an invitation may grant, as the SQL list of its CHECK. The input is the constant INVITATION_ROLES (no owner). */
+const INVITATION_ROLE_LIST = sql.raw(INVITATION_ROLES.map((role) => `'${role}'`).join(", "));
 
 // ---------------------------------------------------------------------------------------------------------
 // users: global. No credential columns: the password hash lives in user_credentials (ADR 0013 D2).
@@ -122,6 +126,9 @@ export const memberships = pgTable(
     unique("memberships_organization_id_user_id_unique").on(table.organizationId, table.userId),
     // A fifth role is a privilege no permission matrix knows (ADR 0004 rule 7). The list is ROLES.
     check("memberships_role_check", sql`${table.role} in (${ROLE_LIST})`),
+    // "List my organizations" (register row 10) reads a person's memberships by user_id; the unique key above leads with
+    // organization_id, so without this index that read scans every membership of every tenant (orgs-and-invites stop 2).
+    index("memberships_user_id_idx").on(table.userId),
   ],
 );
 
@@ -155,6 +162,64 @@ export const projects = pgTable(
       "projects_name_check",
       sql`${table.name} ~ '[^[:space:]]' and length(${table.name}) <= 200`,
     ),
+  ],
+);
+
+// ---------------------------------------------------------------------------------------------------------
+// invitations: tenant-owned (ADR 0014, orgs-and-invites stop 2). A pending invitation grants no access (ADR 0002 rule 5):
+// it becomes a membership only when the invited person accepts. Accepting or revoking deletes the row; the audit log keeps
+// the history. The repository arrives in stop 4; until then the leak suite lists the table as not yet reached.
+// ---------------------------------------------------------------------------------------------------------
+export const invitations = pgTable(
+  "invitations",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    // RESTRICT, as every tenant-owned table: deleting an organization that still has invitations fails loudly.
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "restrict" }),
+    // Stored as typed; compared only through lower(), as users.email (note N58).
+    email: text("email").notNull(),
+    role: text("role").notNull(),
+    // SHA-256 of the token in the emailed link, written by the invitation job (stop 4); NULL until that job has run
+    // ("Not sent"). The token itself is never stored and never in a job payload (ADR 0005 rule 3).
+    tokenHash: bytea("token_hash"),
+    // Who invited, set by the data layer from the verified context, never from input (stop 4). RESTRICT: the inviter's
+    // account cannot be removed while the invitation exists.
+    invitedByUserId: uuid("invited_by_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    createdAt: timestamptz("created_at"),
+    // Seven days, on the DATABASE clock (ADR 0014). The runtime role is granted no INSERT on this column (migration 0007),
+    // so the application cannot choose an expiry: the default is the only way a value gets here.
+    expiresAt: timestamp("expires_at", { withTimezone: true })
+      .notNull()
+      .default(sql`now() + interval '7 days'`),
+  },
+  (table) => [
+    // Lets a lookup, and any future child, use the PAIR (organization_id, id): an invitation id from organization B is not
+    // found through organization A (ADR 0011 rule 6, ADR 0001 rule 5).
+    unique("invitations_organization_id_id_unique").on(table.organizationId, table.id),
+    // One live invitation per organization and address: two would be an email-bombing amplifier and two links to the
+    // same seat. Case-insensitive, as users.email: A@x.com and a@x.com are one address (note N58).
+    uniqueIndex("invitations_organization_id_email_lower_unique").on(
+      table.organizationId,
+      sql`lower(${table.email})`,
+    ),
+    // One token opens one invitation: a hash shared by two rows would make one link accept the wrong invitation.
+    unique("invitations_token_hash_unique").on(table.tokenHash),
+    // The same rule as users.email: a space, tab or newline (header and log injection, a near-duplicate past the lower()
+    // index) and an unbounded value in an index.
+    check(
+      "invitations_email_check",
+      sql`${table.email} !~ '[[:space:][:cntrl:]]' and length(${table.email}) between 3 and 254`,
+    ),
+    // A link that makes an owner (ADR 0014 D4). The list is INVITATION_ROLES: every role but the owner.
+    check("invitations_role_check", sql`${table.role} in (${INVITATION_ROLE_LIST})`),
+    // A stored value that is not a SHA-256 digest (a raw token stored by mistake): a leaked table must open no link.
+    check("invitations_token_hash_check", sql`length(${table.tokenHash}) = 32`),
+    // An immortal invitation, or one born expired.
+    check("invitations_expires_after_created_check", sql`${table.expiresAt} > ${table.createdAt}`),
   ],
 );
 

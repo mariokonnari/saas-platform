@@ -277,7 +277,9 @@ describe("a failed statement aborts the transaction, and a swallowed error canno
         randomUUID(),
         randomUUID(),
       );
-      expect(laterEnqueue).toContain("current transaction is aborted");
+      // Since orgs-and-invites stop 4a the database part of enqueue is wrapped: the failure leaves as the neutral DataError with the
+      // SQLSTATE of "current transaction is aborted" (25P02), and no message of the driver (which can quote the payload).
+      expect(laterEnqueue).toBe("jobs.enqueue failed (25P02)");
     },
     SLOW.timeout,
   );
@@ -412,6 +414,7 @@ describe("tenant and system queues stay on their own scope (ADR 0005 rule 8)", (
       const unscopedKeys = await withUnscoped(database, async (scope) => Object.keys(scope).sort());
       expect(organizationKeys).toEqual([
         "audit",
+        "invitations",
         "jobs",
         "memberships",
         "organization",

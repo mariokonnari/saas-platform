@@ -7,7 +7,7 @@ import {
   type Mailer,
   type MemoryMailer,
 } from "@saas/core";
-import { PermanentJobError, type JobContext, type User } from "@saas/db";
+import { PermanentJobError, type SystemHandlerContext, type User } from "@saas/db";
 import type { EmailTemplate } from "@saas/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -107,10 +107,10 @@ function setup(
         events.push("transaction closed");
       }
     },
-  } as unknown as JobContext<never>;
+  } as unknown as SystemHandlerContext<never>;
   const handler = createHandlers(deps)["email.send"] as unknown as (
     job: object,
-    context: JobContext<never>,
+    context: SystemHandlerContext<never>,
   ) => Promise<void>;
   return {
     mailer,

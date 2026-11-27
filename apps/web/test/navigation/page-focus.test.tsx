@@ -34,7 +34,7 @@ describe("focus after a page change", () => {
     await waitFor(() => expect(document.activeElement).toBe(heading("Create your account")));
   });
 
-  it("a page change made by a submit (login, then the account page) moves focus to the new heading", async () => {
+  it("a page change made by a submit (login, then the landing: Create an organization) moves focus to the new heading", async () => {
     const api = createFakeApi();
     api.account.password = randomPassword();
     const view = renderApp("/login", api);
@@ -42,8 +42,8 @@ describe("focus after a page change", () => {
     await view.user.type(screen.getByLabelText(/^Email/), api.account.email);
     await view.user.type(screen.getByLabelText(/^Password/), api.account.password);
     await view.user.click(screen.getByRole("button", { name: "Log in" }));
-    await findPage("Your account");
-    await waitFor(() => expect(document.activeElement).toBe(heading("Your account")));
+    await findPage("Create an organization");
+    await waitFor(() => expect(document.activeElement).toBe(heading("Create an organization")));
   });
 
   it("going back to the first page after a change moves focus too", async () => {

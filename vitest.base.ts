@@ -13,6 +13,8 @@ export function workspaceVitestConfig(
     maxWorkers?: number;
     /** Files run once before all tests and once after (the test database harness of packages/db, step c2). */
     globalSetup?: string[];
+    /** The default limit of one test, in ms, when Vitest's 5000 ms is too small for a workspace under its own parallel load. */
+    testTimeout?: number;
   } = {},
 ) {
   return defineConfig({
@@ -26,6 +28,7 @@ export function workspaceVitestConfig(
       // A focused test (.only) fails the run everywhere, not only when the CI variable is set.
       ...(options.maxWorkers === undefined ? {} : { maxWorkers: options.maxWorkers }),
       ...(options.globalSetup === undefined ? {} : { globalSetup: options.globalSetup }),
+      ...(options.testTimeout === undefined ? {} : { testTimeout: options.testTimeout }),
       allowOnly: false,
       // No automatic retries that hide a flaky security test (ADR 0008 confirmed defaults).
       retry: 0,

@@ -8,5 +8,13 @@ process.exitCode = await runCli(
     out: (line) => process.stdout.write(`${line}\n`),
     err: (line) => process.stderr.write(`${line}\n`),
   },
-  { env: process.env },
+  {
+    env: process.env,
+    // Read only when a command asks (erasure --email-stdin); a command that does not never waits for input.
+    stdin: async () => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+      return Buffer.concat(chunks).toString("utf8");
+    },
+  },
 );

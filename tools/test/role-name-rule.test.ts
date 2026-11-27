@@ -15,7 +15,7 @@ const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const RULE_ID = "authz/no-role-check";
 /** Like lint-leak-profile and lint-db-exceptions: under the full run (every tools file at once) one config lookup can take
  * seconds, so the ESLint tests get the same budget as theirs, and they share ONE instance, which loads the config once. */
-const TIMEOUT = 180_000;
+// ESLint's cold start runs in the beforeAll hook below, which keeps its own limit; the tests use the workspace's default (note N334).
 let eslint: ESLint;
 beforeAll(() => {
   eslint = new ESLint({ cwd: repoRoot });
@@ -58,15 +58,11 @@ describe("authz:role-name is aimed at the real roles and the real module", () =>
     expect(source).toContain("export const PERMISSION_MATRIX");
   });
 
-  it(
-    "the rule is off for the authorization module and the tests",
-    async () => {
-      expect(await ruleSetting(AUTHORIZATION_MODULE)).toBeUndefined();
-      expect(await ruleSetting("packages/shared/src/authorization.test.ts")).toBeUndefined();
-      expect(await ruleSetting("apps/api/test/route-policy.test.ts")).toBeUndefined();
-    },
-    TIMEOUT,
-  );
+  it("the rule is off for the authorization module and the tests", async () => {
+    expect(await ruleSetting(AUTHORIZATION_MODULE)).toBeUndefined();
+    expect(await ruleSetting("packages/shared/src/authorization.test.ts")).toBeUndefined();
+    expect(await ruleSetting("apps/api/test/route-policy.test.ts")).toBeUndefined();
+  });
 
   it.each([
     "packages/shared/src/roles.ts",
@@ -79,14 +75,10 @@ describe("authz:role-name is aimed at the real roles and the real module", () =>
     "apps/web/src/main.tsx",
     "eslint-rules/role-name.js",
     "eslint.config.js",
-  ])(
-    "the rule is an error for %s",
-    async (file) => {
-      expect(existsSync(path.join(repoRoot, file)), `${file} exists`).toBe(true);
-      expect(await ruleSetting(file)).toEqual([2]);
-    },
-    TIMEOUT,
-  );
+  ])("the rule is an error for %s", async (file) => {
+    expect(existsSync(path.join(repoRoot, file)), `${file} exists`).toBe(true);
+    expect(await ruleSetting(file)).toEqual([2]);
+  });
 });
 
 describe("authz:role-name: which names are role values", () => {

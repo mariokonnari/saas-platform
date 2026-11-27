@@ -8,6 +8,9 @@ import {
   resolveColor,
 } from "../../src/design/contrast.js";
 import { checkPairs, DERIVED_STATES } from "../../src/design/pairs.js";
+import { AVATAR_PEOPLE } from "../../src/design-page/Identity.js";
+import { initials } from "../../src/components/avatar.js";
+import { APP_NAME } from "../../src/screens/page.js";
 import { radii, spacingScale, typeScale } from "../../src/design/scales.js";
 import {
   DesignPage,
@@ -19,6 +22,7 @@ import {
 } from "../../src/design-page/DesignPage.js";
 import { axeViolations } from "../support/axe.js";
 import { setup } from "../support/dom.js";
+import { renderedPairProblems } from "../support/rendered-pairs.js";
 import { compileCss, indexCss, readStyle, ruleOf } from "../support/tailwind.js";
 
 // The /design page (decision note N99). It must show every token, step and radius of the real stylesheets,
@@ -47,7 +51,7 @@ describe("what the page shows", () => {
     expect(DESIGN_PAGE_MARKER).toBe("design-page-marker-7b3f0a");
   });
 
-  it("lists every semantic token with its value, and the ratio on the surface", () => {
+  it("lists every semantic token with its value, and the ratio on the surface, as the app uses them", () => {
     page();
     const declarations = parseDeclarations(tokens);
     const rows = rowsOf(/seven semantic tokens/);
@@ -78,23 +82,36 @@ describe("what the page shows", () => {
     );
   });
 
-  it("shows every classified pair with the ratio checkPairs computes, and every one passes", () => {
+  it("shows every classified pair with the ratio checkPairs computes, and every one passes; one identity, no comparison column", () => {
     page();
     const { results } = checkPairs(tokens);
     const rows = rowsOf(/Every classified pair/);
     expect(rows).toHaveLength(results.length);
     results.forEach((pair, index) => {
-      const [foreground, background, , cls, ratio, minimum, result] = rows[index]!;
-      expect([foreground, background, cls, ratio, result]).toEqual([
+      const row = rows[index]!;
+      expect(row).toEqual([
         pair.foreground,
         pair.background,
+        pair.use,
         pair.class,
         formatRatio(pair.ratio),
         pair.passes ? "Pass" : "Fail",
+        pair.minimum === 0 ? "none" : `${pair.minimum}:1`,
       ]);
-      expect(minimum).toBe(pair.minimum === 0 ? "none" : `${pair.minimum}:1`);
     });
-    expect(rows.map((row) => row[6])).not.toContain("Fail");
+    expect(rows.map((row) => row[5])).not.toContain("Fail");
+    const headers = within(screen.getByRole("table", { name: /Every classified pair/ }))
+      .getAllByRole("columnheader")
+      .map((header) => header.textContent);
+    expect(headers).toEqual([
+      "Foreground",
+      "Background",
+      "Used for",
+      "Class",
+      "Ratio",
+      "Result",
+      "Minimum",
+    ]);
   });
 
   it("shows the type scale, the spacing steps and the radii of the stylesheets", () => {
@@ -140,7 +157,7 @@ describe("the page shows a failing token", () => {
     const light = tokens.replace("--gray-700: #636366;", "--gray-700: #6e6e73;");
     expect(light).not.toBe(tokens);
     page(light);
-    const failing = rowsOf(/Every classified pair/).filter((row) => row[6] === "Fail");
+    const failing = rowsOf(/Every classified pair/).filter((row) => row[5] === "Fail");
     expect(failing.map((row) => [row[0], row[1], row[3], row[4]])).toContainEqual([
       "muted",
       "hover-tint",
@@ -247,5 +264,66 @@ describe("the focus ring demonstration", () => {
     expect(indexCss).toMatch(
       /:focus-visible,\s*\[data-focus-visible\]\s*\{[^}]*outline:\s*2px solid var\(--color-accent\)[^}]*outline-offset:\s*2px/,
     );
+  });
+});
+
+describe("the visual identity (previewed in orgs-and-invites stop 1, the app's identity since stop 6a)", () => {
+  it("has no identity switch any more: one identity, the one the app uses, in indigo", () => {
+    page();
+    const main = screen.getByRole("main");
+    expect(main.getAttribute("data-identity")).toBeNull();
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.queryByRole("group", { name: "Identity shown on this page" })).toBeNull();
+    expect(rowsOf(/seven semantic tokens/).find((row) => row[0] === "accent")![2]).toBe("#4338ca");
+    expect(screen.getByRole("table", { name: /as the app uses them\./ })).toBeTruthy();
+  });
+
+  it("shows each element: the monogram and wordmark, the avatars, the empty state, and the wash behind a sample auth card", () => {
+    const { container } = page();
+    const section = screen.getByRole("region", { name: "Visual identity" });
+    expect(within(section).getAllByText(APP_NAME)).toHaveLength(2);
+    for (const person of AVATAR_PEOPLE) {
+      expect(within(section).getByText(person)).toBeTruthy();
+      expect(within(section).getAllByText(initials(person)).length).toBeGreaterThanOrEqual(2);
+    }
+    expect(within(section).getByRole("heading", { name: "No invitations yet" })).toBeTruthy();
+    expect(within(section).getByRole("button", { name: "Invite someone" })).toBeTruthy();
+    const wash = container.querySelector(".bg-accent\\/4")!;
+    expect(wash).not.toBeNull();
+    expect(within(wash as HTMLElement).getByRole("group", { name: "Log in" })).toBeTruthy();
+    expect(
+      within(wash as HTMLElement).getByRole("link", { name: "Forgot your password?" }),
+    ).toBeTruthy();
+    expect(within(section).getByText(/The identity the app uses/)).toBeTruthy();
+    expect(within(section).queryByText(/for review|proposal B|today/i)).toBeNull();
+  });
+
+  it("every colour combination the section renders is a classified pair (text on the wash included)", () => {
+    page();
+    const section = screen.getByRole("region", { name: "Visual identity" });
+    expect(renderedPairProblems(section)).toEqual([]);
+  });
+
+  it("control: the rendered check reaches the wash: a text colour no pair classifies on it is named", () => {
+    page();
+    const section = screen.getByRole("region", { name: "Visual identity" });
+    expect(renderedPairProblems(section)).toEqual([]);
+    // The check reads the classes; prove it reaches the wash by asking about a pair the table does not hold.
+    const probe = document.createElement("span");
+    probe.className = "text-danger";
+    probe.textContent = "probe";
+    section.querySelector(".bg-accent\\/4")!.appendChild(probe);
+    expect(renderedPairProblems(section)).toEqual([
+      '<span class="text-danger"> in state "default": danger text on wash is not a classified text pair',
+    ]);
+  });
+
+  it("control: an indigo that is too light shows Fail on the page, for the accent on the surface and on the wash", () => {
+    page(tokens.replace("--indigo-700: #4338ca;", "--indigo-700: #6366f1;"));
+    const failing = rowsOf(/Every classified pair/)
+      .filter((row) => row[5] === "Fail")
+      .map((row) => `${row[0]} on ${row[1]}`);
+    expect(failing).toContain("accent on surface");
+    expect(failing).toContain("accent on wash");
   });
 });

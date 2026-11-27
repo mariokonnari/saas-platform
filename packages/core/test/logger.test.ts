@@ -262,3 +262,30 @@ describe("a failing transport: the destination of the log breaks", () => {
     expect(lines.map((line) => (JSON.parse(line) as { msg: string }).msg)).toEqual(["kept"]);
   });
 });
+
+describe("a person's name, through the real logger (orgs-and-invites stop 2, N314)", () => {
+  it("the four name keys never reach the output, at any depth, while name, queueName and jobName do", () => {
+    const { log, raw, parsed } = capture();
+    const names = {
+      displayName: sentinel("dn"),
+      fullName: sentinel("fn"),
+      firstName: sentinel("first"),
+      lastName: sentinel("last"),
+    };
+    const labels = {
+      name: sentinel("label"),
+      queueName: sentinel("queue"),
+      jobName: sentinel("job"),
+    };
+    log.info(
+      { ...names, ...labels, member: { profile: { ...names } }, invitees: [names] },
+      "member listed",
+    );
+    const text = raw();
+    for (const value of Object.values(names)) expect(text).not.toContain(value);
+    for (const value of Object.values(labels)) expect(text).toContain(value);
+    const line = parsed()[0]!;
+    expect(line["displayName"]).toBe("[REDACTED]");
+    expect(line["name"]).toBe(labels.name);
+  });
+});

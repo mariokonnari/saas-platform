@@ -1,4 +1,5 @@
 import type { BrowserContext, Page } from "@playwright/test";
+import { openLinkAndCheckScrub } from "./support/history.js";
 import { newAddress } from "./support/mail.js";
 import {
   emailedLink,
@@ -55,38 +56,6 @@ class Observer {
   add(name: string, value: string) {
     this.secrets.set(name, value);
   }
-}
-
-/** Every URL in Chromium's history list of this tab (DevTools protocol: the entries, not only the current one). */
-async function historyUrls(page: Page): Promise<string[]> {
-  const cdp = await page.context().newCDPSession(page);
-  try {
-    const { entries } = (await cdp.send("Page.getNavigationHistory")) as {
-      entries: { url: string }[];
-    };
-    return entries.map((entry) => entry.url);
-  } finally {
-    await cdp.detach();
-  }
-}
-
-/** Opens an emailed link and checks that the token left the address bar and every history entry before the person types anything. */
-async function openLinkAndCheckScrub(
-  page: Page,
-  stack: Stack,
-  link: string,
-  token: string,
-  path: string,
-) {
-  await page.goto(link);
-  await expect(page).toHaveURL(`${stack.origin}${path}`);
-  expect(await page.evaluate(() => window.location.href)).toBe(`${stack.origin}${path}`);
-  const history = await historyUrls(page);
-  expect(
-    history.some((url) => url.includes(token)),
-    `the token in a history entry: ${history.join(", ")}`,
-  ).toBe(false);
-  expect(history.at(-1)).toBe(`${stack.origin}${path}`);
 }
 
 async function storageOf(page: Page): Promise<string> {
@@ -151,6 +120,9 @@ test("the auth journey: sign up, verify, log in, the cookie, change password, fo
     await page.getByRole("button", { name: "Log in" }).click();
     const answer = await loginAnswer;
     expect(answer.status()).toBe(200);
+    // The landing of ADR 0011 (orgs-and-invites stop 6a): a fresh account has no organization yet.
+    await expect(title(page, "Create an organization")).toBeVisible();
+    await page.goto("/account");
     await expect(title(page, "Your account")).toBeVisible();
 
     // What the server sent, through the dev proxy: one Set-Cookie with the ADR's attributes and no Domain.

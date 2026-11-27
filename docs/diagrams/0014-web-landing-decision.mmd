@@ -1,0 +1,42 @@
+%% Orgs-and-invites stop 6a (2026-11-25): the landing after login (ADR 0011) and the 404 rule of the query layer (the owner's decision N373).
+%% Source of the diagram embedded in docs/project-brief.md. Keep the two in sync.
+flowchart TD
+    L["'/' after login: GET /organizations<br/>(the person's own memberships)"]
+    N{"How many?"}
+    C["/organizations/new<br/>Create an organization<br/>(and: an invitation arrives as an email link)"]
+    ONE["/organizations/:id of the only one"]
+    R{"A remembered organization<br/>for THIS person (userId matches)<br/>that is in the list?"}
+    REM["/organizations/:remembered"]
+    CH["/organizations: the chooser<br/>(a stale remembered id is forgotten)"]
+    M["The organization layout:<br/>GET …/membership BEFORE any screen<br/>(Loading until it answers)"]
+    OK["200: remember it (localStorage, one key),<br/>render the screens with the permissions"]
+    LOST["404: the membership is gone"]
+
+    L --> N
+    N -->|none| C
+    N -->|one| ONE
+    N -->|several| R
+    R -->|yes| REM
+    R -->|no| CH
+    ONE --> M
+    REM --> M
+    M -->|200| OK
+    M -->|404| LOST
+
+    Q["Any organization route answers 404<br/>(an unknown org, a non-member, a missing item:<br/>one answer, ADR 0011)"]
+    OWN{"Is it the membership<br/>query itself?"}
+    ASK["Ask GET …/membership ONCE<br/>(one request per organization at a time)"]
+    A{"The membership answers"}
+    KEEP["200: only the item was missing.<br/>The cache is KEPT; the screen shows its error"]
+    CLEAR["Clear the WHOLE query cache (D12),<br/>forget the remembered id if it names this org,<br/>go to the chooser with a notice"]
+    OTHER["Anything else: nothing decided,<br/>the cache is kept"]
+
+    Q --> OWN
+    OWN -->|yes: that is the answer| CLEAR
+    OWN -->|no| ASK
+    ASK --> A
+    A -->|200| KEEP
+    A -->|404| CLEAR
+    A -->|other| OTHER
+    LOST --> CLEAR
+    CLEAR --> CH

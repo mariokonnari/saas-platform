@@ -22,9 +22,12 @@ interface Control {
 const env = loadProcessEnv();
 const log = createLogger({ service: "worker", level: "info" });
 const onError = databaseErrorHandler(log);
+// Two connections (three until orgs-and-invites stop 4a): the real registry's pg-boss pool grew to 11 with invitation.send, and a test
+// file that runs this child beside the API child must stay within 20 connections. Two cover the busiest case the tests make (two
+// invitation jobs each holding one transaction, invitation-email.test.ts).
 const database = createDatabase({
   connectionString: env.RUNTIME_DATABASE_URL,
-  max: 3,
+  max: 2,
   onError,
 });
 

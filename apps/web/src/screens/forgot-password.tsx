@@ -8,7 +8,7 @@ import { Link } from "../components/link.js";
 import { emailProblem } from "../forms/email.js";
 import { useSubmission } from "../forms/use-submission.js";
 import { useSession } from "../session/session.js";
-import { Page } from "./page.js";
+import { AuthPage } from "./page.js";
 
 // Forgot password (auth stop 7b; ADR 0013, the flow table and the stop 5b amendment). One field. The API answers the same 202 for a verified
 // address (a reset link, 1 hour), an unverified one (a new confirmation link: it has no password to reset) and an unknown one (nothing), so
@@ -50,7 +50,7 @@ export function ForgotPasswordPage() {
   });
 
   return (
-    <Page title="Reset your password">
+    <AuthPage title="Reset your password">
       <p className="text-body text-muted">
         Enter the email address of your account. We will send you a link to choose a new password.
       </p>
@@ -84,6 +84,6 @@ export function ForgotPasswordPage() {
       <p className="text-body">
         Remembered it? <Link to="/login">Back to log in</Link>
       </p>
-    </Page>
+    </AuthPage>
   );
 }

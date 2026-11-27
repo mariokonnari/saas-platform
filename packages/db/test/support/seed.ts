@@ -4,8 +4,8 @@ import type { Role } from "@saas/shared";
 import { createDatabase } from "../../src/index.js";
 import type { CloneDatabase, trackClones } from "./harness.js";
 
-// Test support for the scoped layer: seeding as the migration role (it owns the tables; the runtime role may
-// not insert organizations or memberships, which is the point of the grants of migration 0002), and a
+// Test support for the scoped layer: seeding as the migration role (it owns the tables; seeding this way records no audit
+// event and runs no rule of the data layer, which is what a fixture needs), and a
 // `createDatabase` on a clone whose connections are counted against the file's budget.
 
 const unique = (prefix: string) => `${prefix}-${randomUUID().slice(0, 8)}`;

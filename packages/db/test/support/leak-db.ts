@@ -105,6 +105,21 @@ export function leakDb(owner: pg.Client, runtime: pg.Client) {
       );
     },
 
+    /** A new person, inserted as the owner, for a test that must not change the fixture's members. Returns the id. */
+    async insertUser(): Promise<string> {
+      const [row] = await rows<{ id: string }>(
+        "INSERT INTO users (email, name) VALUES ('temp-' || gen_random_uuid() || '@example.com', 'A temporary member') RETURNING id",
+      );
+      return row!.id;
+    },
+    /** Every membership of one organization as (user id, role), in a fixed order: the "nothing changed" check. */
+    async membershipRows(organizationId: string) {
+      return rows<{ user_id: string; role: string }>(
+        "SELECT user_id, role FROM memberships WHERE organization_id = $1 ORDER BY user_id",
+        [organizationId],
+      );
+    },
+
     // ---- the composite key, on a scratch child table of the real `projects` --------------------------------
     async createScratchChild(): Promise<void> {
       await owner.query(`
@@ -157,12 +172,62 @@ export function leakDb(owner: pg.Client, runtime: pg.Client) {
         ),
       );
     },
+    /** The runtime role tries to move a membership to another organization: "ok" or the SQLSTATE (orgs-and-invites stop 3). */
+    runtimeMoveMembership(
+      organizationId: string,
+      userId: string,
+      otherOrganizationId: string,
+    ): Promise<string> {
+      return outcome(() =>
+        runtime.query(
+          "UPDATE memberships SET organization_id = $3 WHERE organization_id = $1 AND user_id = $2",
+          [organizationId, userId, otherOrganizationId],
+        ),
+      );
+    },
+    /** The runtime role tries to hand a membership to another person: "ok" or the SQLSTATE (orgs-and-invites stop 3). */
+    runtimeHandMembership(
+      organizationId: string,
+      userId: string,
+      otherUserId: string,
+    ): Promise<string> {
+      return outcome(() =>
+        runtime.query(
+          "UPDATE memberships SET user_id = $3 WHERE organization_id = $1 AND user_id = $2",
+          [organizationId, userId, otherUserId],
+        ),
+      );
+    },
     runtimeDeleteMembership(organizationId: string, userId: string): Promise<string> {
       return outcome(() =>
         runtime.query("DELETE FROM memberships WHERE organization_id = $1 AND user_id = $2", [
           organizationId,
           userId,
         ]),
+      );
+    },
+
+    // ---- invitations (orgs-and-invites stop 2; the repository arrived in stop 4a) ----------------------------------
+    // Seeded here as the owner, so a fixture invitation exists whatever the repository does; the leak tests then attack it.
+    /** Seeds one invitation as the owner and returns its id. The address is unique per call. */
+    async insertInvitation(organizationId: string, invitedByUserId: string): Promise<string> {
+      const [row] = await rows<{ id: string }>(
+        `INSERT INTO invitations (organization_id, email, role, invited_by_user_id)
+         VALUES ($1, 'invitee-' || gen_random_uuid() || '@example.com', 'member', $2) RETURNING id`,
+        [organizationId, invitedByUserId],
+      );
+      return row!.id;
+    },
+    /** Every invitation row, read as the owner, in a fixed order: the "no row changed" check of a test. */
+    async allInvitations() {
+      return rows<{
+        id: string;
+        organization_id: string;
+        email: string;
+        role: string;
+        token_hash: string | null;
+      }>(
+        "SELECT id, organization_id, email, role, encode(token_hash, 'hex') AS token_hash FROM invitations ORDER BY id",
       );
     },
 

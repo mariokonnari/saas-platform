@@ -17,6 +17,8 @@ import {
   type Permission,
   type PermissionMatrix,
   type RoleAssignmentTable,
+  OWNER_ROLE,
+  removesLastOwner,
 } from "./authorization.js";
 import { ROLES, type Role } from "./roles.js";
 
@@ -53,6 +55,8 @@ const EXPECTED: Record<Permission, Record<Role, string>> = {
   "project:update:own": { owner: "-YY", admin: "-YY", member: "-Y-", viewer: "---" },
   "project:delete": { owner: "YYY", admin: "YYY", member: "---", viewer: "---" },
   "member:read": { owner: "YYY", admin: "YYY", member: "YYY", viewer: "YYY" },
+  // D13 (orgs-and-invites stop 5): members' addresses, for owner and admin only.
+  "member:read_email": { owner: "YYY", admin: "YYY", member: "---", viewer: "---" },
   "member:update_role": { owner: "YYY", admin: "YYY", member: "---", viewer: "---" },
   "member:remove": { owner: "YYY", admin: "YYY", member: "---", viewer: "---" },
   "member:leave": { owner: "YYY", admin: "YYY", member: "YYY", viewer: "YYY" },
@@ -61,6 +65,8 @@ const EXPECTED: Record<Permission, Record<Role, string>> = {
   "invitation:revoke": { owner: "YYY", admin: "YYY", member: "---", viewer: "---" },
   "settings:read": { owner: "YYY", admin: "YYY", member: "---", viewer: "---" },
   "settings:update": { owner: "YYY", admin: "YYY", member: "---", viewer: "---" },
+  // D10 (orgs-and-invites stop 5): the caller's own membership, every role.
+  "organization:read": { owner: "YYY", admin: "YYY", member: "YYY", viewer: "YYY" },
   "organization:delete": { owner: "YYY", admin: "---", member: "---", viewer: "---" },
   "billing:manage": { owner: "YYY", admin: "---", member: "---", viewer: "---" },
   "audit:read": { owner: "YYY", admin: "YYY", member: "---", viewer: "---" },
@@ -116,8 +122,8 @@ describe("ADR 0004 matrix: every role by every permission, with no resource, the
     ),
   );
 
-  it("there are 17 permissions x 4 roles x 3 contexts = 204 cells", () => {
-    expect(cells).toHaveLength(204);
+  it("there are 19 permissions x 4 roles x 3 contexts = 228 cells (17 until orgs-and-invites stop 5: D10 and D13)", () => {
+    expect(cells).toHaveLength(228);
   });
 
   it.each(cells)(
@@ -135,6 +141,7 @@ describe("ADR 0004 matrix: every role by every permission, with no resource, the
         "project:update:any",
         "project:delete",
         "member:read",
+        "member:read_email",
         "member:update_role",
         "member:remove",
         "member:leave",
@@ -143,6 +150,7 @@ describe("ADR 0004 matrix: every role by every permission, with no resource, the
         "invitation:revoke",
         "settings:read",
         "settings:update",
+        "organization:read",
         "organization:delete",
         "billing:manage",
         "audit:read",
@@ -153,6 +161,7 @@ describe("ADR 0004 matrix: every role by every permission, with no resource, the
         "project:update:any",
         "project:delete",
         "member:read",
+        "member:read_email",
         "member:update_role",
         "member:remove",
         "member:leave",
@@ -161,6 +170,7 @@ describe("ADR 0004 matrix: every role by every permission, with no resource, the
         "invitation:revoke",
         "settings:read",
         "settings:update",
+        "organization:read",
         "audit:read",
       ],
       member: [
@@ -169,8 +179,9 @@ describe("ADR 0004 matrix: every role by every permission, with no resource, the
         "project:update:own",
         "member:read",
         "member:leave",
+        "organization:read",
       ],
-      viewer: ["project:read", "member:read", "member:leave"],
+      viewer: ["project:read", "member:read", "member:leave", "organization:read"],
     });
   });
 
@@ -196,7 +207,13 @@ describe("ADR 0004 matrix: every role by every permission, with no resource, the
     for (const role of ROLES) {
       expect(authorize(actor(role), "billing:manage")).toBe(role === "owner");
     }
-    expect([...PERMISSION_MATRIX.viewer]).toEqual(["project:read", "member:read", "member:leave"]);
+    // organization:read (D10, orgs-and-invites stop 5) is a read: the default still holds.
+    expect([...PERMISSION_MATRIX.viewer]).toEqual([
+      "project:read",
+      "member:read",
+      "member:leave",
+      "organization:read",
+    ]);
   });
 });
 
@@ -524,6 +541,7 @@ const EXPECTED_SOME_SCOPE: Record<Permission, Record<Role, "Y" | "-">> = {
   "project:update:own": { owner: "Y", admin: "Y", member: "Y", viewer: "-" },
   "project:delete": { owner: "Y", admin: "Y", member: "-", viewer: "-" },
   "member:read": { owner: "Y", admin: "Y", member: "Y", viewer: "Y" },
+  "member:read_email": { owner: "Y", admin: "Y", member: "-", viewer: "-" },
   "member:update_role": { owner: "Y", admin: "Y", member: "-", viewer: "-" },
   "member:remove": { owner: "Y", admin: "Y", member: "-", viewer: "-" },
   "member:leave": { owner: "Y", admin: "Y", member: "Y", viewer: "Y" },
@@ -532,6 +550,7 @@ const EXPECTED_SOME_SCOPE: Record<Permission, Record<Role, "Y" | "-">> = {
   "invitation:revoke": { owner: "Y", admin: "Y", member: "-", viewer: "-" },
   "settings:read": { owner: "Y", admin: "Y", member: "-", viewer: "-" },
   "settings:update": { owner: "Y", admin: "Y", member: "-", viewer: "-" },
+  "organization:read": { owner: "Y", admin: "Y", member: "Y", viewer: "Y" },
   "organization:delete": { owner: "Y", admin: "-", member: "-", viewer: "-" },
   "billing:manage": { owner: "Y", admin: "-", member: "-", viewer: "-" },
   "audit:read": { owner: "Y", admin: "Y", member: "-", viewer: "-" },
@@ -542,12 +561,12 @@ describe("holdsAtSomeScope: may this role hold this permission at any scope (dec
     ROLES.map((role) => ({ permission, role })),
   );
 
-  it("the hand-written table covers every permission and every role (17 x 4 = 68 cells)", () => {
+  it("the hand-written table covers every permission and every role (19 x 4 = 76 cells)", () => {
     expect(Object.keys(EXPECTED_SOME_SCOPE)).toEqual([...PERMISSIONS]);
     for (const permission of PERMISSIONS) {
       expect(Object.keys(EXPECTED_SOME_SCOPE[permission])).toEqual([...ROLES]);
     }
-    expect(scopeCells).toHaveLength(68);
+    expect(scopeCells).toHaveLength(76);
   });
 
   it.each(scopeCells)("$role, $permission", ({ permission, role }) => {
@@ -623,5 +642,32 @@ describe("holdsAtSomeScope: may this role hold this permission at any scope (dec
     expect(ownOnly("owner", "project:update:any")).toBe(false);
     expect(ownOnly("admin", "project:update:own")).toBe(true);
     expect(ownOnly("member", "project:update:own")).toBe(false);
+  });
+});
+
+describe("the last-owner rule (ADR 0002 rule 9, ADR 0014 D5): removesLastOwner", () => {
+  it("the owner role is the first role", () => {
+    expect(OWNER_ROLE).toBe("owner");
+    expect(ROLES[0]).toBe(OWNER_ROLE);
+  });
+
+  it("the only owner demoted, removed or leaving would leave no owner", () => {
+    for (const newRole of ["admin", "member", "viewer", null] as const) {
+      expect(removesLastOwner("owner", newRole, 1), String(newRole)).toBe(true);
+    }
+  });
+
+  it("control: with a second owner, the same changes are allowed", () => {
+    for (const newRole of ["admin", "member", "viewer", null] as const) {
+      expect(removesLastOwner("owner", newRole, 2), String(newRole)).toBe(false);
+    }
+  });
+
+  it("control: a change that keeps owner, or a member who is not an owner, never trips it", () => {
+    expect(removesLastOwner("owner", "owner", 1)).toBe(false);
+    for (const role of ["admin", "member", "viewer"] as const) {
+      for (const newRole of [...ROLES, null])
+        expect(removesLastOwner(role, newRole, 1)).toBe(false);
+    }
   });
 });

@@ -9,7 +9,7 @@ import { Link } from "../components/link.js";
 import { emailProblem } from "../forms/email.js";
 import { useSubmission } from "../forms/use-submission.js";
 import { useSession } from "../session/session.js";
-import { Page } from "./page.js";
+import { AuthPage } from "./page.js";
 
 // The one result of sign-up (auth stop 7a). Worded so it is true in every case the API cannot reveal: a new address gets a link, an
 // unverified one a new link, an existing account an "account exists" email with a login link (ADR 0013, the flow table).
@@ -49,7 +49,7 @@ export function CheckEmailPage() {
   });
 
   return (
-    <Page title="Check your email">
+    <AuthPage title="Check your email">
       <p className="text-body">
         We sent a message to the address you entered. Open the link in it to choose your password.
         The link works for {HOURS} hours.
@@ -96,6 +96,6 @@ export function CheckEmailPage() {
       <p className="text-body">
         <Link to="/login">Back to log in</Link>
       </p>
-    </Page>
+    </AuthPage>
   );
 }

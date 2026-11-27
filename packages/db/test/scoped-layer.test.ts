@@ -267,11 +267,12 @@ describe("memberships", SLOW, () => {
     ).toBeNull();
   });
 
-  it("has no path that changes a membership: only get and list exist", async () => {
+  it("has exactly the reads and the three audited writes of orgs-and-invites stop 3, and no other path that changes a membership", async () => {
+    // Until stop 3 the scope had only get and list (no audited write existed); the writes are tested in membership-writes.test.ts.
     const keys = await withOrganization(database, asAdminOfA, async (scope) =>
       Object.keys(scope.memberships).sort(),
     );
-    expect(keys).toEqual(["get", "list"]);
+    expect(keys).toEqual(["changeRole", "get", "leave", "list", "remove"]);
   });
 });
 
@@ -300,6 +301,9 @@ describe("the shape of the scopes", SLOW, () => {
       organizationGet: scope.organization.get.length,
       auditRecord: scope.audit.record.length,
       auditList: scope.audit.list.length,
+      invitationsCreate: scope.invitations.create.length,
+      invitationsList: scope.invitations.list.length,
+      invitationsRevoke: scope.invitations.revoke.length,
     }));
     expect(arity).toEqual({
       create: 2, // { name }, the audit request (stop 4)
@@ -312,14 +316,24 @@ describe("the shape of the scopes", SLOW, () => {
       organizationGet: 0,
       auditRecord: 2, // the event (action, target id, metadata), the request: no organization, no actor
       auditList: 1, // the options (limit, cursor, filters): no organization (stop 5)
+      invitationsCreate: 2, // { email, role }, the audit request (orgs-and-invites stop 4a): no organization, no inviter
+      invitationsList: 0,
+      invitationsRevoke: 2, // id, the audit request
     });
   });
 
-  it("the organization scope has exactly organization, memberships, projects and audit (the writer, stop 4), and jobs (the queue, not a table)", async () => {
+  it("the organization scope has exactly organization, memberships, invitations (orgs-and-invites stop 4a), projects and audit (the writer, stop 4), and jobs (the queue, not a table)", async () => {
     const keys = await withOrganization(database, asAdminOfA, async (scope) =>
       Object.keys(scope).sort(),
     );
-    expect(keys).toEqual(["audit", "jobs", "memberships", "organization", "projects"]);
+    expect(keys).toEqual([
+      "audit",
+      "invitations",
+      "jobs",
+      "memberships",
+      "organization",
+      "projects",
+    ]);
   });
 
   it("the unscoped scope reaches the global tables of the classification and nothing else (ADR 0005 rule 8)", async () => {

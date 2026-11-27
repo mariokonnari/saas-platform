@@ -107,3 +107,35 @@ export function passwordChanged({
       <p>If this was not you, <a href="${resetLink}">reset your password now</a>.</p>`.toString(),
   };
 }
+
+export interface InvitationEmailInput {
+  /** The organization's name: free text typed by a person, so it goes in the body only (escaped in the HTML), never the subject. */
+  organizationName: string;
+  /** The accept link, made by the caller with `buildLink`: the token is in its fragment (`/invitations/accept#token=...`). */
+  link: string;
+  /** When the invitation stops working, on the database's clock. Shown as a UTC date. */
+  expiresAt: Date;
+}
+
+/**
+ * The invitation email (ADR 0014, orgs-and-invites stop 4a). Opening the link changes nothing: the page reads the token, and the person
+ * accepts or creates an account there. No name of the inviter, no other member and no role is in it (the role is shown by the invitation
+ * page, stop 4b: the worker reads no role); the subject is fixed text.
+ */
+export function invitationEmail({
+  organizationName,
+  link,
+  expiresAt,
+}: InvitationEmailInput): RenderedEmail {
+  const until = `${expiresAt.toISOString().slice(0, 10)} (UTC)`;
+  return {
+    subject: "You have been invited to a workspace",
+    text: `Hello,\n\nYou have been invited to join ${organizationName}.\nOpen the invitation: ${link}\n\nThe link works until ${until} and only once. If you did not expect this, ignore this email.\n`,
+    html: html`<p>Hello,</p>
+      <p>You have been invited to join <strong>${organizationName}</strong>.</p>
+      <p><a href="${link}">Open the invitation</a></p>
+      <p>
+        The link works until ${until} and only once. If you did not expect this, ignore this email.
+      </p>`.toString(),
+  };
+}

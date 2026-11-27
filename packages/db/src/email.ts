@@ -1,4 +1,4 @@
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { guarded } from "./auth-input.js";
 import { isUuid } from "./guards.js";
 import type { Tx } from "./handle.js";
@@ -95,4 +95,44 @@ export function usersScope(tx: Tx): UsersScope {
         return rows.length > 0;
       }),
   };
+}
+
+// ---- For the named functions of the invitations (orgs-and-invites stop 4b; register row 12). Package-internal: not on UsersScope,
+// which is what the unscoped context and every job get. The address rules of this file hold here too: trimmed, lower() on both sides.
+
+/** A users row as register needs it, locked FOR NO KEY UPDATE until the transaction ends (ADR 0013's order: the users row first). */
+export interface LockedUser {
+  id: string;
+  emailVerifiedAt: Date | null;
+}
+
+/**
+ * Finds the user with this address, in any case, or inserts one with `name`, and LOCKS the row (FOR NO KEY UPDATE). A concurrent insert of
+ * the same address (a sign-up) makes the INSERT wait for it and then do nothing, and the SELECT then finds and locks the committed row; a
+ * concurrent holder of the row makes the SELECT wait. Never overwrites (D4): the name of an existing row is the caller's to change.
+ */
+export async function lockOrInsertByEmail(
+  tx: Tx,
+  input: { email: string; name: string },
+): Promise<LockedUser> {
+  const address = input.email.trim();
+  await tx.execute(
+    sql`INSERT INTO ${users} (email, name) VALUES (${address}, ${input.name}) ON CONFLICT (lower(email)) DO NOTHING`,
+  );
+  const [row] = await tx
+    .select({ id: users.id, emailVerifiedAt: users.emailVerifiedAt })
+    .from(users)
+    .where(sql`lower(${users.email}) = lower(${address})`)
+    .for("no key update");
+  if (row === undefined) throw new Error("the user was neither inserted nor found");
+  return row;
+}
+
+/** True when the user's address equals `email` in any case (ADR 0014 D3: an invitation is bound to the invited address). No lock. */
+export async function userHasAddress(tx: Tx, userId: string, email: string): Promise<boolean> {
+  const rows = await tx
+    .select({ id: users.id })
+    .from(users)
+    .where(and(eq(users.id, userId), sql`lower(${users.email}) = lower(${email.trim()})`));
+  return rows.length === 1;
 }

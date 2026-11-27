@@ -67,7 +67,8 @@ import verifiedContextCast from "./eslint-rules/verified-context-cast.js";
 //   app.log), `childLoggerFactory` and `setChildLoggerFactory` are errors. By name: a destructured alias is not seen.
 // - `auth:sensitive-callers` (auth stop 3, notes N195 and N206): in apps/api/src outside apps/api/src/auth, and in apps/worker,
 //   a reference to `sessions.create`, `credentials.set`, `authTokens.issue`, `authTokens.consume` or `users.markEmailVerified`
-//   is an error. By name: a destructured alias is not seen; a scan in tools/ lists the callers found in the real tree.
+//   is an error; so is `invitations.storeTokenHash` (orgs-and-invites stop 4a, the owner's decision N355), in the auth module too: only
+//   the worker's token file may write an invitation's hash. By name: a destructured alias is not seen; a scan in tools/ lists the callers found in the real tree.
 // - Inside packages/db/src: `boundary:raw-sql` (`sql` from drizzle-orm, `new SQL()`), `boundary:connection`
 //   (`pg`) and `boundary:raw-call` (`.execute()`, `.query()`, `.$client`). The last is name-based: there
 //   is no type information (note N23), so a renamed method escapes it. Each file that legitimately needs
@@ -244,22 +245,35 @@ const SENSITIVE_FUNCTIONS = [
   ["authTokens", "issue"],
   ["authTokens", "consume"],
   ["users", "markEmailVerified"],
+  // The invitation token's hash (orgs-and-invites stop 4a, the owner's decision N355): only apps/worker/src/email-tokens.ts may write it.
+  ["invitations", "storeTokenHash"],
 ];
 
 /** @type {Boundary} */
 const AUTH_ONLY_CALLERS = {
   tag: "auth:sensitive-callers",
   message:
-    "Only the API's auth module (apps/api/src/auth) may use sessions.create, credentials.set, credentials.replaceIfUnchanged, authTokens.issue, authTokens.consume and users.markEmailVerified (notes N195, N206 and N226). Each is an account takeover when reached from the wrong place. This check is by name only: a destructured alias or a variable holding the function is not seen.",
+    "Only the API's auth module (apps/api/src/auth) may use sessions.create, credentials.set, credentials.replaceIfUnchanged, authTokens.issue, authTokens.consume and users.markEmailVerified (notes N195, N206 and N226), and only apps/worker/src/email-tokens.ts may use invitations.storeTokenHash (N355). Each is an account takeover when reached from the wrong place. This check is by name only: a destructured alias or a variable holding the function is not seen.",
   selectors: SENSITIVE_FUNCTIONS.flatMap(([outer, inner]) => memberPairSelectors(outer, inner)),
 };
 
-/** The same rule for the ONE worker file that may call `authTokens.issue` (the owner's decisions, notes N221 and N226): the others stay banned. */
+/**
+ * The same rule for the ONE worker file that may call `authTokens.issue` (the owner's decisions, notes N221 and N226) and
+ * `invitations.storeTokenHash` (N355): the others stay banned.
+ */
 const AUTH_ONLY_CALLERS_EXCEPT_ISSUE = {
   ...AUTH_ONLY_CALLERS,
   selectors: SENSITIVE_FUNCTIONS.filter(
-    ([outer, inner]) => !(outer === "authTokens" && inner === "issue"),
+    ([outer, inner]) =>
+      !(outer === "authTokens" && inner === "issue") &&
+      !(outer === "invitations" && inner === "storeTokenHash"),
   ).flatMap(([outer, inner]) => memberPairSelectors(outer, inner)),
+};
+
+/** The API's auth module may use the auth functions, but not the invitation token's hash (N355): that is the worker's token file alone. */
+const INVITATION_HASH_NOT_IN_AUTH = {
+  ...AUTH_ONLY_CALLERS,
+  selectors: memberPairSelectors("invitations", "storeTokenHash"),
 };
 
 /** @type {Boundary} */
@@ -363,6 +377,8 @@ const TEST_FILES = ["**/*.test.{ts,tsx}", "**/test/**/*.{ts,tsx}"];
 export const AUTHORIZATION_MODULE = "packages/shared/src/authorization.ts";
 /** The one file that may cast to VerifiedContext: the file that issues it (ADR 0011 rule 3, decision D7). */
 export const CONTEXT_MODULE = "packages/db/src/context.ts";
+/** The one file that may cast to JobContext: the file that issues it (exceptions-register row 24, orgs-and-invites stop 4a). */
+export const JOB_CONTEXT_MODULE = "packages/db/src/jobs/job-context.ts";
 
 // What packages/db/src may not do (note N71). The tests under packages/db are outside this list on
 // purpose: they are not reachable through the package's `exports`.
@@ -458,7 +474,7 @@ const PROFILES = [
   {
     name: "apps-api-auth",
     scopes: ["apps/api/src/auth"],
-    boundaries: [...SERVICE_BOUNDARIES, NO_CHILD_LOGGER],
+    boundaries: [...SERVICE_BOUNDARIES, NO_CHILD_LOGGER, INVITATION_HASH_NOT_IN_AUTH],
   },
   // packages/core: infrastructure only. It may import neither the data layer nor an app, and it writes no console line.
   {
@@ -834,6 +850,13 @@ export const DB_EXCEPTIONS = [
       "The audit writer inserts the event and its subjects in ONE statement (WITH event AS (INSERT ... RETURNING) ... INSERT ... SELECT FROM event JOIN users) with the sql tag and .execute(): the time never leaves the database, and the audit tables are not described in schema.ts. The read (scope.audit.list, stop 5) is one keyset SELECT with two LEFT JOINs to audit_subjects, its time formatted as text in SQL, on the same tables.",
   },
   {
+    file: "packages/db/src/repositories/invitations.ts",
+    lifts: [RAW_SQL.tag, RAW_CALL.tag],
+    register: 32,
+    reason:
+      "The invitations repository inserts a new invitation with ONE raw statement that names only the four columns the runtime role may insert (organization_id, email, role, invited_by_user_id; migration 0007), with the sql tag and .execute(): Drizzle's insert names every column and sends DEFAULT, which the column grant refuses (42501). Its address comparisons are lower() on both sides, as the unique index is.",
+  },
+  {
     file: "packages/db/src/audit-maintenance.ts",
     lifts: [DB_CONNECTION.tag, RAW_CALL.tag],
     register: 29,
@@ -910,6 +933,15 @@ export default defineConfig([
     ignores: [CONTEXT_MODULE, ...TEST_FILES],
     plugins: { authzContext: verifiedContextCast },
     rules: { "authzContext/no-verified-context-cast": "error" },
+  },
+  // The same for the organization-bound JobContext (`authz:job-context-cast`, register row 24): every code file but the module that
+  // issues it and the tests. tools/test/verified-context-cast-rule.test.ts checks this block too.
+  {
+    name: "authz/job-context-cast",
+    files: CODE_FILES,
+    ignores: [JOB_CONTEXT_MODULE, ...TEST_FILES],
+    plugins: { authzContext: verifiedContextCast },
+    rules: { "authzContext/no-job-context-cast": "error" },
   },
   ...designBlocks,
   // Last, so that they replace the packages-db-src block for their one file (see boundaryRules).

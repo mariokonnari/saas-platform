@@ -8,15 +8,18 @@ import { Link } from "../components/link.js";
 import { useSubmission } from "../forms/use-submission.js";
 import { safeReturnTo } from "../navigation/return-to.js";
 import { useSession, type LoggedOutFrom } from "../session/session.js";
-import { Page } from "./page.js";
+import { AuthPage } from "./page.js";
 
 // Log in (auth stop 7a; ADR 0013). One error for every failed login (an unknown address, an unverified account, a wrong password: the API
 // says the same 401, so this page cannot tell them apart and does not try). After a login the page goes to `returnTo` only if it is a
-// same-site path (navigation/return-to.ts), otherwise to the account page.
+// same-site path (navigation/return-to.ts), otherwise to the landing of ADR 0011 ("/", stop 6a).
 
 /** Set by the verify and reset pages in the router's state. "Logged out" comes from the session instead (session.tsx says why). */
-export type LoginNotice = "verified" | "password_reset";
+export type LoginNotice = "verified" | "password_reset" | "invitation_registered";
 const NOTICES: Readonly<Record<LoginNotice, string>> = {
+  // Stop 6b: after registering from an invitation link, the account and the membership exist; no session was created.
+  invitation_registered:
+    "Your account is ready and you have joined the organization. Log in to open it.",
   verified: "Your email address is confirmed. Log in with your new password.",
   password_reset:
     "Your password is changed, and every device that was logged in to your account is logged out. Log in with your new password.",
@@ -74,7 +77,7 @@ export function LoginPage() {
   });
 
   return (
-    <Page title="Log in">
+    <AuthPage title="Log in">
       {notice === undefined ? null : <Alert tone="success">{notice}</Alert>}
       {problems.form === undefined ? null : (
         <Alert ref={submission.alertRef} tone="error" title="Login failed">
@@ -114,6 +117,6 @@ export function LoginPage() {
       <p className="text-body">
         New here? <Link to="/sign-up">Create an account</Link>
       </p>
-    </Page>
+    </AuthPage>
   );
 }

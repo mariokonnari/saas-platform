@@ -51,6 +51,8 @@ const CONTROLS: Record<string, string> = {
     'import { withOrganization } from "@saas/db";\nexport * from "./local.js";',
 };
 
+// The workspace's default limit per test (tools/vitest.config.ts, note N334) covers these tests, sized from their measured durations.
+
 describe("register row 23: who may call verifyMembership", () => {
   it("the scan reads the source of every workspace (so an empty list cannot pass)", () => {
     expect(files.length).toBeGreaterThan(80);

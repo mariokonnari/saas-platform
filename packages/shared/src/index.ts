@@ -39,7 +39,14 @@ export {
   authTokenPurposeSchema,
   type AuthTokenPurpose,
 } from "./auth-tokens.js";
-export { ROLES, roleSchema, type Role } from "./roles.js";
+export {
+  INVITATION_ROLES,
+  ROLE_LABELS,
+  ROLES,
+  roleSchema,
+  type InvitationRole,
+  type Role,
+} from "./roles.js";
 export {
   PERMISSIONS,
   authorize,
@@ -48,6 +55,9 @@ export {
   mayInvite,
   mayRemoveMember,
   mayRevokeInvitation,
+  countOwners,
+  OWNER_ROLE,
+  removesLastOwner,
   type Actor,
   type Authorize,
   type HoldsAtSomeScope,
@@ -135,3 +145,4 @@ export {
   type SessionSettings,
   type SettingProblem,
 } from "./auth-policy.js";
+export * from "./organizations-api.js";

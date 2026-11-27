@@ -1,0 +1,39 @@
+%% ADR 0014: an invitation end to end (decided 2026-11-20; create, list, revoke and the first tenant job AS BUILT in stop 4a, 2026-11-23; accept and register AS BUILT in stop 4b, 2026-11-24, data layer: the routes are stop 5).
+%% Source of the diagram embedded in docs/adr/0014-organizations-and-invitations.md (its newest amendment). Keep the copies in sync.
+sequenceDiagram
+    autonumber
+    actor A as Admin or owner
+    participant API as API (organization group, stop 5)
+    participant DB as PostgreSQL
+    participant W as Worker (job layer)
+    participant M as Mailbox
+    actor I as Invitee
+
+    A->>API: create {email, role} through scope.invitations.create
+    API->>DB: BEGIN, lock the organizations row FOR UPDATE
+    API->>DB: re-read the actor's role, invitation:create, then mayInvite on that fresh role (owner never: INVALID_INPUT, and the CHECK)
+    API->>DB: a member of THIS organization? already_member. A live invitation? invitation_pending. An expired one: deleted (D9)
+    API->>DB: the one raw INSERT of four columns (register row 32), then invite.created (the writer copies the address, D8)
+    API->>DB: enqueue invitation.send {organizationId, invitationId} in the same transaction, COMMIT
+    API-->>A: the same result whether the address has an account or not
+    W->>DB: issueJobContext: the organization row (gone: no-op, completed). A JobContext: the organization only
+    W->>DB: scoped: findForSend, the LIVE row locked FOR UPDATE (gone, revoked or expired: nothing sent)
+    W->>DB: findForSend also decides D15 in the data layer: the inviter's fresh role, invitation:create, mayInvite (refused: nothing sent, "Not sent"). The worker reads no role
+    W->>DB: store SHA-256 of a new 32-byte token (a retry replaces it), COMMIT: the transaction closes before the send (choice B)
+    W->>M: the accept link, the token in its URL fragment (never a query), Message-ID from the job id
+    Note over W,M: A revoke that commits after the COMMIT and before the send does not stop this email: its link is dead (the one 400)
+    A->>API: revoke {invitationId}: lock the organization, fresh role, invitation:revoke, the row FOR UPDATE, mayRevokeInvitation
+    API->>DB: invite.revoked (before the DELETE, D7), then DELETE the row and its hash, COMMIT
+    M-->>I: opens the link, the page reads the token (the page and the routes: stops 5 and 6)
+    alt signed in (accept, withUser)
+        I->>DB: read the live invitation by token hash, no lock (unknown, expired, revoked, used: the one refusal)
+        I->>DB: lock the organizations row, then the invitation row by hash FOR UPDATE (this decides a race)
+        I->>DB: D3: the user's address equals the invited one? else invitation_for_another_account. Already a member? already_member, nothing changes
+        I->>DB: INSERT the membership, invite.accepted by it (new snapshot, D6 to D8), DELETE the invitation, COMMIT
+    else no account, or an unverified one (registerByInvitation, the password hashed before)
+        I->>DB: read the live invitation by token hash, no lock (unknown: the one refusal before any lock)
+        I->>DB: find or insert the users row by lower(address), lock it, read the invitation again (gone: the one refusal)
+        I->>DB: verified already? log_in_to_accept, rolled back, the invitation stays
+        I->>DB: delete its tokens (the old link dies), the credential, verified, the name typed, then the organization and the invitation
+        I->>DB: INSERT the membership, invite.accepted, DELETE the invitation, COMMIT. No session: log in next
+    end

@@ -35,9 +35,14 @@ export function RequireSession({ children }: { children: ReactNode }) {
   if (session.status === "loading") return <Loading />;
   if (session.status === "unknown") return <SessionUnknown error={session.error} retry={reload} />;
   if (session.status === "signed-out") {
+    // A person who just pressed Log out (or Log out everywhere) on this page is not asking for a page, so the login page gets no returnTo
+    // (orgs-and-invites stop 6a: with the landing at "/", the account page is no longer the default, and the next person on this browser
+    // should not be sent back into the last one's page).
     const here = `${location.pathname}${location.search}`;
     const to =
-      here === DEFAULT_AFTER_LOGIN ? "/login" : `/login?returnTo=${encodeURIComponent(here)}`;
+      session.loggedOut !== undefined || here === DEFAULT_AFTER_LOGIN
+        ? "/login"
+        : `/login?returnTo=${encodeURIComponent(here)}`;
     return <Navigate to={to} replace />;
   }
   return children;

@@ -1,5 +1,5 @@
 import type { QueueRegistry } from "@saas/shared";
-import type { JobContext, JobHandlers, JobInput, JobLog, JobLogFields } from "../../src/index.js";
+import type { JobHandlers, JobInput, JobLog, JobLogFields } from "../../src/index.js";
 
 // Helpers of the worker tests (jobs-and-email sub-step 5a): a log that records every line, handlers that a test steers
 // one queue at a time, and a polling wait. Nothing here sleeps to wait for a TIME to pass: the clock tests move a
@@ -28,7 +28,8 @@ export function recordingLog() {
   };
 }
 
-export type Behavior = (job: JobInput<never>, context: JobContext<never>) => Promise<void>;
+/** The context is the system one ({ unscoped }) or the tenant one ({ organizationId, scoped }), by the queue (stop 4a). */
+export type Behavior = (job: JobInput<never>, context: never) => Promise<void>;
 
 /** One handler per queue of the registry, each calling the behavior the test set for it (a no-op by default). */
 export function handlersFor<R extends QueueRegistry>(registry: R) {
@@ -36,7 +37,7 @@ export function handlersFor<R extends QueueRegistry>(registry: R) {
   const handlers = Object.fromEntries(
     Object.keys(registry).map((name) => [
       name,
-      (job: JobInput<never>, context: JobContext<never>) =>
+      (job: JobInput<never>, context: never) =>
         (behaviors[name] ?? (async () => undefined))(job, context),
     ]),
   ) as unknown as JobHandlers<R>;

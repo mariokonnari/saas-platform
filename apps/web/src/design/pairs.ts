@@ -77,6 +77,19 @@ export const PAIRS: readonly Pair[] = [
     class: "decorative",
     use: "dialog edge on the scrim",
   },
+  // The visual identity (ADR 0009 amendments of 2026-11-20 and 2026-11-25). The wash is the tinted background behind the
+  // auth pages; the soft circle of an empty state and an avatar's disc are the selected tint on the surface.
+  { foreground: "text", background: "wash", class: "text", use: "wordmark and text on the wash" },
+  { foreground: "muted", background: "wash", class: "text", use: "secondary text on the wash" },
+  { foreground: "accent", background: "wash", class: "text", use: "a link on the wash" },
+  { foreground: "accent", background: "wash", class: "ui", use: "focus ring on the wash" },
+  { foreground: "hairline", background: "wash", class: "decorative", use: "card edge on the wash" },
+  {
+    foreground: "selected-tint",
+    background: "surface",
+    class: "decorative",
+    use: "avatar disc, empty-state circle",
+  },
 ];
 
 export interface PairResult extends Pair {
@@ -152,3 +165,7 @@ export function checkPairs(
   }
   return { results, problems };
 }
+
+/** A pair's identity in the table: foreground, background and class (a pair may appear once per class). */
+export const pairKey = (pair: Pick<Pair, "foreground" | "background" | "class">): string =>
+  `${pair.foreground}/${pair.background}/${pair.class}`;

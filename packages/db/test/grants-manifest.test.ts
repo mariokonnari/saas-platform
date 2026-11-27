@@ -110,7 +110,7 @@ describe("the manifest says what we intend (checked on the file, not on the data
     }
   });
 
-  it("the eight tables: exactly the grants of migrations 0002 and 0004, and no UPDATE on a whole table in public except rate_limits", () => {
+  it("the tables: exactly the grants of migrations 0002, 0004, 0007 and 0008, and no UPDATE on a whole table in public except rate_limits", () => {
     expect(lineFor("table public.users")).toContain(`grants: ${ROLE_NAMES.runtime}=INSERT,SELECT`);
     expect(lineFor("table public.user_credentials")).toContain(
       `grants: ${ROLE_NAMES.runtime}=INSERT,SELECT`,
@@ -124,8 +124,19 @@ describe("the manifest says what we intend (checked on the file, not on the data
     expect(lineFor("table public.rate_limits")).toContain(
       `grants: ${ROLE_NAMES.runtime}=DELETE,INSERT,SELECT,UPDATE`,
     );
-    expect(lineFor("table public.organizations")).toContain(`grants: ${ROLE_NAMES.runtime}=SELECT`);
-    expect(lineFor("table public.memberships")).toContain(`grants: ${ROLE_NAMES.runtime}=SELECT`);
+    // Orgs-and-invites stop 3 (migration 0008): memberships gains INSERT and DELETE, organizations INSERT (table-level, as projects:
+    // Drizzle's insert names every column, note N341); their UPDATEs are column-level (the column lines below). Organizations has
+    // no DELETE (ADR 0014 D11).
+    expect(lineFor("table public.organizations")).toContain(
+      `grants: ${ROLE_NAMES.runtime}=INSERT,SELECT`,
+    );
+    expect(lineFor("table public.organizations")).not.toMatch(/DELETE/);
+    expect(lineFor("table public.memberships")).toContain(
+      `grants: ${ROLE_NAMES.runtime}=DELETE,INSERT,SELECT`,
+    );
+    expect(lineFor("table public.invitations")).toContain(
+      `grants: ${ROLE_NAMES.runtime}=DELETE,SELECT`,
+    );
     expect(lineFor("table public.projects")).toContain(
       `grants: ${ROLE_NAMES.runtime}=DELETE,INSERT,SELECT`,
     );
@@ -144,6 +155,14 @@ describe("the manifest says what we intend (checked on the file, not on the data
     const columns = lines().filter((l) => l.startsWith("column public."));
     expect(columns.map((l) => l.split(" owner=")[0])).toEqual([
       "column public.auth_tokens.consumed_at",
+      "column public.invitations.email",
+      "column public.invitations.invited_by_user_id",
+      "column public.invitations.organization_id",
+      "column public.invitations.role",
+      "column public.invitations.token_hash",
+      "column public.memberships.role",
+      "column public.organizations.name",
+      "column public.organizations.updated_at",
       "column public.projects.name",
       "column public.projects.updated_at",
       "column public.sessions.idle_expires_at",
@@ -151,16 +170,38 @@ describe("the manifest says what we intend (checked on the file, not on the data
       "column public.user_credentials.password_changed_at",
       "column public.user_credentials.password_hash",
       "column public.users.email_verified_at",
+      // Migration 0009 (orgs-and-invites stop 4b): register adopts an unverified account and replaces its name (N324, the owner's decision).
+      "column public.users.name",
+      "column public.users.updated_at",
     ]);
-    for (const line of columns)
-      expect(line, line).toContain(`grants: ${ROLE_NAMES.runtime}=UPDATE`);
+    // Every column privilege, exactly. A column-level INSERT names the columns a new row is given, so the others come from
+    // their defaults: invitations (migration 0007). Every other column line is an UPDATE only (memberships.role and
+    // organizations' name and updated_at among them, migration 0008).
+    const EXACT: Record<string, string> = {
+      "column public.invitations.email": "INSERT",
+      "column public.invitations.invited_by_user_id": "INSERT",
+      "column public.invitations.organization_id": "INSERT",
+      "column public.invitations.role": "INSERT",
+    };
+    for (const line of columns) {
+      const column = line.split(" owner=")[0]!;
+      expect(line, line).toMatch(
+        new RegExp(`grants: ${ROLE_NAMES.runtime}=${EXACT[column] ?? "UPDATE"}$`),
+      );
+    }
     // The columns that must never change for the runtime role are absent from the list.
     const never: Record<string, string[]> = {
       projects: ["id", "organization_id", "created_by_user_id", "created_at"],
-      users: ["id", "email", "name", "created_at", "updated_at"],
+      // Never the address or the id: who an account belongs to cannot be rewritten (migrations 0004 and 0009).
+      users: ["id", "email", "created_at"],
       sessions: ["id_hash", "user_id", "csrf_token", "created_at", "absolute_expires_at"],
       auth_tokens: ["token_hash", "user_id", "purpose", "expires_at", "created_at"],
       user_credentials: ["user_id"],
+      // No privilege of its own at all: the id and both times are the database's (migration 0007).
+      invitations: ["id", "created_at", "expires_at"],
+      // A membership's role is its one changeable column (migration 0008): never its organization, its person or its dates.
+      memberships: ["id", "organization_id", "user_id", "created_at"],
+      organizations: ["id", "created_at"],
     };
     for (const [table, immutableColumns] of Object.entries(never)) {
       for (const immutable of immutableColumns) {
