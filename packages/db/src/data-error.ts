@@ -28,6 +28,21 @@ export function sqlState(error: unknown): string {
   return "UNKNOWN";
 }
 
+/**
+ * True when the error is a unique violation (23505) of exactly the named constraint, found through Drizzle's causes. A
+ * constraint name is a constant of the schema, never a value, so reading it lets no value out. Any other unique index
+ * is false here, so a refusal is mapped only for the one rule it names.
+ */
+export function isUniqueViolationOf(error: unknown, constraint: string): boolean {
+  let current = error as
+    { cause?: unknown; code?: unknown; constraint?: unknown } | null | undefined;
+  for (let depth = 0; current && depth < 5; depth++) {
+    if (current.code === "23505") return current.constraint === constraint;
+    current = current.cause as typeof current;
+  }
+  return false;
+}
+
 /** Runs one operation; any failure leaves as a DataError that holds no value. A DataError from inside passes through. */
 export async function dataGuarded<T>(operation: string, run: () => Promise<T>): Promise<T> {
   try {

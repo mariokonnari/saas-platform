@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { withOrganization, type OrganizationScope } from "../../src/index.js";
-import { refused } from "../support/failure.js";
 import { trackClones } from "../support/harness.js";
 import { assertOnlyOwnOrganization } from "../support/leak-detect.js";
 import { ROLES, startLeakWorld, type LeakWorld } from "../support/leak-world.js";
 import { AUDIT } from "../support/audit.js";
+import { project } from "../support/projects.js";
 
 // THE CROSS-TENANT LEAK SUITE, PROJECTS (data foundation sub-step 6; ADR 0001 "required tests", ADR 0008 rule 5).
 //
@@ -92,7 +92,7 @@ describe.each(ROLES)("projects: as the %s of organization A", (role) => {
           await asA((scope) =>
             scope.projects.rename(project.id, `Taken over by the ${role} of A`, AUDIT),
           ),
-        ).toBeNull();
+        ).toEqual({ ok: false, reason: "not_found" });
       }
       expect(await theirRows()).toEqual(before);
     },
@@ -103,14 +103,14 @@ describe.each(ROLES)("projects: as the %s of organization A", (role) => {
     "[projects.rename] control: A's own project is renamed, and B's rows are still unchanged",
     async () => {
       const before = await theirRows();
-      const made = await asA((scope) =>
-        scope.projects.create({ name: `Rename source (${role})` }, AUDIT),
+      const made = project(
+        await asA((scope) => scope.projects.create({ name: `Rename source (${role})` }, AUDIT)),
       );
-      const renamed = await asA((scope) =>
-        scope.projects.rename(made.id, `Renamed by the ${role}`, AUDIT),
+      const renamed = project(
+        await asA((scope) => scope.projects.rename(made.id, `Renamed by the ${role}`, AUDIT)),
       );
-      expect(renamed?.name).toBe(`Renamed by the ${role}`);
-      expect(renamed?.organizationId).toBe(organizationA());
+      expect(renamed.name).toBe(`Renamed by the ${role}`);
+      expect(renamed.organizationId).toBe(organizationA());
       expect(await theirRows()).toEqual(before);
     },
     SLOW,
@@ -134,8 +134,8 @@ describe.each(ROLES)("projects: as the %s of organization A", (role) => {
     "[projects.remove] control: A's own project is removed, and nothing of B's goes with it",
     async () => {
       const before = await theirRows();
-      const made = await asA((scope) =>
-        scope.projects.create({ name: `Remove me (${role})` }, AUDIT),
+      const made = project(
+        await asA((scope) => scope.projects.create({ name: `Remove me (${role})` }, AUDIT)),
       );
       expect(await asA((scope) => scope.projects.remove(made.id, AUDIT))).toBe(true);
       expect(await world.db.projectRow(made.id)).toBeUndefined();
@@ -154,8 +154,8 @@ describe.each(ROLES)("projects: as the %s of organization A", (role) => {
         name: `Hostile organization (${role})`,
         organizationId: world.fixture.b.organization.id,
       };
-      const created = await asA((scope) =>
-        scope.projects.create(hostile as unknown as { name: string }, AUDIT),
+      const created = project(
+        await asA((scope) => scope.projects.create(hostile as unknown as { name: string }, AUDIT)),
       );
       expect(created.organizationId).toBe(organizationA());
       expect((await world.db.projectRow(created.id))?.organization_id).toBe(organizationA());
@@ -175,8 +175,8 @@ describe.each(ROLES)("projects: as the %s of organization A", (role) => {
         name: `Hostile creator (${role})`,
         createdByUserId: world.fixture.b.members.owner.id,
       };
-      const created = await asA((scope) =>
-        scope.projects.create(hostile as unknown as { name: string }, AUDIT),
+      const created = project(
+        await asA((scope) => scope.projects.create(hostile as unknown as { name: string }, AUDIT)),
       );
       expect(created.createdByUserId).toBe(world.fixture.a.members[role].id);
       expect((await world.db.projectRow(created.id))?.created_by_user_id).toBe(
@@ -198,8 +198,8 @@ describe.each(ROLES)("projects: as the %s of organization A", (role) => {
         updatedAt: new Date(0),
       };
       const before = await theirRows();
-      const created = await asA((scope) =>
-        scope.projects.create(hostile as unknown as { name: string }, AUDIT),
+      const created = project(
+        await asA((scope) => scope.projects.create(hostile as unknown as { name: string }, AUDIT)),
       );
       expect(created.organizationId).toBe(organizationA());
       expect(created.createdByUserId).toBe(world.fixture.a.members[role].id);
@@ -213,40 +213,47 @@ describe.each(ROLES)("projects: as the %s of organization A", (role) => {
 
 describe("projects: across the two organizations", () => {
   it(
-    "[projects.unique] the same name is allowed in A and in B, and refused twice in A (23505), also by a rename",
+    "[projects.unique] the same name is allowed in A and in B, and refused twice in A (project_name_taken, from the database's 23505), also by a rename",
     async () => {
       const inA = <T>(
         role: (typeof ROLES)[number],
         use: (scope: OrganizationScope) => Promise<T>,
       ) => withOrganization(world.database, world.ctx.a[role], use);
       const name = "A name used in both organizations";
+      const TAKEN = { ok: false, reason: "project_name_taken" };
 
-      await inA("owner", (scope) => scope.projects.create({ name }, AUDIT));
-      await withOrganization(world.database, world.ctx.b.owner, (scope) =>
-        scope.projects.create({ name }, AUDIT),
+      project(await inA("owner", (scope) => scope.projects.create({ name }, AUDIT)));
+      project(
+        await withOrganization(world.database, world.ctx.b.owner, (scope) =>
+          scope.projects.create({ name }, AUDIT),
+        ),
       ); // allowed
-      // Three refusals in a row on a pool of two: if a failed transaction kept its connection, the third would hang.
-      const duplicate = await refused(() =>
-        inA("admin", (scope) => scope.projects.create({ name }, AUDIT)),
-      );
-      expect(duplicate.code).toBe("23505");
+      const bBefore = await world.db.projectIdsOf(world.fixture.b.organization.id);
+      // Three refusals in a row on a pool of two: each is a statement that failed inside its transaction (23505, which the
+      // repository answers as a result), so if a transaction that ended in ROLLBACK kept its connection, the third would hang.
+      expect(await inA("admin", (scope) => scope.projects.create({ name }, AUDIT))).toEqual(TAKEN);
 
-      const source = await inA("owner", (scope) =>
-        scope.projects.create({ name: "Rename onto a taken name" }, AUDIT),
+      const source = project(
+        await inA("owner", (scope) =>
+          scope.projects.create({ name: "Rename onto a taken name" }, AUDIT),
+        ),
       );
-      const collision = await refused(() =>
-        inA("owner", (scope) => scope.projects.rename(source.id, name, AUDIT)),
+      expect(await inA("owner", (scope) => scope.projects.rename(source.id, name, AUDIT))).toEqual(
+        TAKEN,
       );
-      expect(collision.code).toBe("23505");
-      const again = await refused(() =>
-        inA("viewer", (scope) => scope.projects.create({ name }, AUDIT)),
-      );
-      expect(again.code).toBe("23505");
+      expect(await inA("viewer", (scope) => scope.projects.create({ name }, AUDIT))).toEqual(TAKEN);
+      // Exactly one project of A holds the name, and B gained and lost nothing.
+      expect(
+        (await inA("owner", (scope) => scope.projects.list())).filter((p) => p.name === name),
+      ).toHaveLength(1);
+      expect(await world.db.projectIdsOf(world.fixture.b.organization.id)).toEqual(bBefore);
 
       // A name that only B uses is free for A to rename to: uniqueness is per organization, never global.
       const bOnly = world.fixture.b.projects[1].name;
-      const renamed = await inA("owner", (scope) => scope.projects.rename(source.id, bOnly, AUDIT));
-      expect(renamed?.name).toBe(bOnly);
+      const renamed = project(
+        await inA("owner", (scope) => scope.projects.rename(source.id, bOnly, AUDIT)),
+      );
+      expect(renamed.name).toBe(bOnly);
     },
     SLOW,
   );

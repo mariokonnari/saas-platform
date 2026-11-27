@@ -41,6 +41,7 @@ export type {
 } from "./repositories/invitations.js";
 export type { MembershipRefusal, MembershipWrite } from "./repositories/memberships.js";
 export type { OrganizationWrite } from "./repositories/organizations.js";
+export type { ProjectCreate, ProjectRename } from "./repositories/projects.js";
 export type {
   AuditEventView,
   AuditListOptions,

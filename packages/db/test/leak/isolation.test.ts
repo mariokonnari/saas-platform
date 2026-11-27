@@ -5,6 +5,7 @@ import { trackClones } from "../support/harness.js";
 import { assertOnlyOwnOrganization } from "../support/leak-detect.js";
 import { ROLES, startLeakWorld, type LeakWorld } from "../support/leak-world.js";
 import { AUDIT } from "../support/audit.js";
+import { project } from "../support/projects.js";
 
 // THE CROSS-TENANT LEAK SUITE, ISOLATION UNDER LOAD AND UNDER ATTACK (sub-step 6). Two properties that no single
 // call can show:
@@ -14,6 +15,7 @@ import { AUDIT } from "../support/audit.js";
 //     are still there.
 
 const SLOW = 120_000;
+const NOT_FOUND = { ok: false, reason: "not_found" };
 const template = inject("saasTemplate");
 const clones = trackClones(template);
 let world: LeakWorld; // a pool of THREE with a 2 s wait: the tests that prove a failed call gives its connection back
@@ -85,30 +87,41 @@ describe("isolation: a pool shared by both organizations", () => {
   it(
     "[isolation.pool] failed transactions of both organizations leave nothing behind: the next calls see only their own",
     async () => {
-      // Six failures in a row on a pool of three, alternating A and B and failing in two different ways: an error
-      // thrown by the caller's code, and a unique violation from the database. If a failed call kept its connection,
-      // or a scope outlived its call, the calls after them would hang or see the wrong organization.
+      // Six failures in a row on a pool of three, alternating A and B and failing in three different ways: an error
+      // thrown by the caller's code; a duplicate name, which the database refuses (23505) and the repository answers as
+      // the result project_name_taken, so the transaction ends in a ROLLBACK and its connection goes back to the pool
+      // (projects step, stop 2); and a blank name, which the database's CHECK refuses (23514) and which leaves as a thrown
+      // DataError, so the connection is destroyed. If a failed call kept its connection, or a scope outlived its call,
+      // the calls after them would hang or see the wrong organization.
       for (let call = 0; call < 6; call += 1) {
         const side: Side = call % 2 === 0 ? "a" : "b";
         const context = world.ctx[side].owner;
-        if (call < 3) {
+        if (call < 2) {
           await expect(
             withOrganization(world.database, context, async (scope) => {
               await scope.projects.list();
               throw new Error("the caller's code failed");
             }),
           ).rejects.toThrow(/caller's code failed/);
-        } else {
+        } else if (call < 4) {
           const name = `Pool test ${call}`;
-          await withOrganization(world.database, context, (scope) =>
-            scope.projects.create({ name }, AUDIT),
-          );
-          const failure = await refused(() =>
-            withOrganization(world.database, context, (scope) =>
+          project(
+            await withOrganization(world.database, context, (scope) =>
               scope.projects.create({ name }, AUDIT),
             ),
           );
-          expect(failure.code).toBe("23505");
+          expect(
+            await withOrganization(world.database, context, (scope) =>
+              scope.projects.create({ name }, AUDIT),
+            ),
+          ).toEqual({ ok: false, reason: "project_name_taken" });
+        } else {
+          const failure = await refused(() =>
+            withOrganization(world.database, context, (scope) =>
+              scope.projects.create({ name: "   " }, AUDIT),
+            ),
+          );
+          expect(failure.code).toBe("23514");
         }
       }
       for (const side of ["a", "b"] as const) {
@@ -141,8 +154,10 @@ describe("isolation: text that looks like SQL is data", () => {
       const theirBefore = await Promise.all(theirIds.map((id) => world.db.projectRow(id)));
       const countBefore = await world.db.projectCount();
 
-      const created = await withOrganization(world.database, world.ctx.a.owner, (scope) =>
-        scope.projects.create({ name }, AUDIT),
+      const created = project(
+        await withOrganization(world.database, world.ctx.a.owner, (scope) =>
+          scope.projects.create({ name }, AUDIT),
+        ),
       );
       expect(created.name).toBe(name); // returned as typed
       expect((await world.db.projectRow(created.id))?.name).toBe(name); // and stored as typed
@@ -174,10 +189,10 @@ describe("isolation: text that looks like SQL is data", () => {
       await withOrganization(world.database, world.ctx.a.admin, async (scope) => {
         expect(await scope.projects.get(hostile)).toBeNull(); // text in the place of an id
         expect(await scope.projects.remove(hostile, AUDIT)).toBe(false);
-        expect(await scope.projects.rename(hostile, "x", AUDIT)).toBeNull();
+        expect(await scope.projects.rename(hostile, "x", AUDIT)).toEqual(NOT_FOUND);
         // B's real ids, with a hostile new name: still B's, still untouched.
         for (const id of theirIds) {
-          expect(await scope.projects.rename(id, hostile, AUDIT)).toBeNull();
+          expect(await scope.projects.rename(id, hostile, AUDIT)).toEqual(NOT_FOUND);
           expect(await scope.projects.remove(id, AUDIT)).toBe(false);
         }
       });

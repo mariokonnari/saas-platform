@@ -25,9 +25,10 @@ import { addMember, newOrganization, newUser } from "./support/seed.js";
 // connection whose statements fail and looks at what comes out, so it holds the property. The scope objects are enumerated at run time, as
 // the leak registry does, so a new function with no entry in `CALLS` fails.
 //
-// THE PENDING LIST IS FROZEN. It names the functions that are still unguarded, each with the step that must empty it (a landing row of the
-// brief). It may only shrink: it fails if a function is added, if a listed function is wrapped and stays listed, and if any function is
-// unwrapped and unlisted. STATED LIMIT: until a listed function is wrapped, a database failure in it can write a project name or ids to a log.
+// THE PENDING LIST IS FROZEN, AND EMPTY. It named the functions that were still unguarded, each with the step that had to empty it (a
+// landing row of the brief); the last two, `projects.get` and `projects.list`, were wrapped in stop 2 of the projects step, and its ceiling
+// is pinned at 0. The test stays as the guard against new unwrapped functions: every function of every scope is enumerated from the real
+// objects and must fail guarded, and the list cannot take an entry back (the ceiling) or take one that was never in the snapshot.
 
 const SLOW = { timeout: 120_000 };
 const INJECTED_SQLSTATE = "58030";
@@ -48,17 +49,17 @@ const FROZEN_SNAPSHOT: readonly string[] = [
 ];
 
 /**
- * What is still unguarded. Remove an entry in the same commit that wraps its function. `projects.create`, `rename` and
+ * What is still unguarded: nothing. Remove an entry in the same commit that wraps its function. `projects.create`, `rename` and
  * `remove` left in audit foundation stop 4 (the owner's decision D4): they are audited and wrapped with the neutral
  * DataError, and `audit.record` was born guarded. `verifyMembership` left in the authorization foundation's stop 2,
  * wrapped with the same DataError (8 to 7). `organization.get`, `memberships.get` and `memberships.list` left in orgs-and-invites
  * stop 3, wrapped with the DataError when their writes arrived (7 to 4). Both `jobs.enqueue` left in stop 4a, when the first tenant
  * job arrived: the database part of an enqueue is wrapped with the DataError, its refusals stay JobEnqueueError (4 to 2).
+ * `projects.get` and `projects.list` left in stop 2 of the projects step, wrapped with the same DataError (2 to 0).
  */
-const PENDING_UNGUARDED: readonly string[] = [
-  "organization.projects.get",
-  "organization.projects.list",
-];
+const PENDING_UNGUARDED: readonly string[] = [];
+/** The ceiling: the list is empty, and a new entry, even one taken from the snapshot, fails. */
+const PENDING_CEILING = 0;
 
 type Arguments = () => unknown[];
 const email = () => `s${randomBytes(8).toString("hex")}@example.test`;
@@ -268,12 +269,13 @@ describe("the table is complete: a new function with no entry fails", () => {
 
 describe("the pending list is frozen", () => {
   it(
-    "it may only shrink: every entry is in the frozen snapshot, and none is repeated",
+    "it may only shrink, and it is empty: every entry is in the frozen snapshot, none is repeated, and the ceiling is 0",
     SLOW,
     () => {
       for (const entry of PENDING_UNGUARDED) expect(FROZEN_SNAPSHOT).toContain(entry);
       expect(new Set(PENDING_UNGUARDED).size).toBe(PENDING_UNGUARDED.length);
-      expect(PENDING_UNGUARDED.length).toBeLessThanOrEqual(2);
+      expect(PENDING_UNGUARDED.length).toBeLessThanOrEqual(PENDING_CEILING);
+      expect(PENDING_CEILING).toBe(0);
     },
   );
 });

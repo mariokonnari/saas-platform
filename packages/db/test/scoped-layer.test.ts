@@ -1,17 +1,23 @@
+import { randomUUID } from "node:crypto";
 import type pg from "pg";
-import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, inject, it, vi } from "vitest";
 import {
   verifyMembership,
   withOrganization,
   withUnscoped,
   type Database,
+  type OrganizationScope,
+  type ProjectCreate,
+  type ProjectRename,
   type VerifiedContext,
 } from "../src/index.js";
 import { TABLE_DECLARATIONS } from "../src/schema/classification.js";
-import { refused } from "./support/failure.js";
+import { isUniqueViolationOf } from "../src/data-error.js";
 import { trackClones, type CloneDatabase } from "./support/harness.js";
+import { untilSomeoneWaits } from "./support/locks.js";
 import { openDatabase, twoOrganizations } from "./support/seed.js";
 import { AUDIT } from "./support/audit.js";
+import { project } from "./support/projects.js";
 
 // The repositories of the scoped layer (data foundation sub-step 5), through the PUBLIC API and as the RUNTIME
 // role. Each repository is bound to the verified context when the scope is built, and nothing takes an
@@ -19,7 +25,8 @@ import { AUDIT } from "./support/audit.js";
 // which attacks every path as every role from the other organization, is sub-step 6.
 
 const SLOW = { timeout: 120_000 };
-const UNIQUE_VIOLATION = "23505";
+/** The unique constraint on (organization_id, name): the one 23505 the repository maps to project_name_taken. */
+const NAME = "projects_organization_id_name_unique";
 
 // Auth step, stop 1b (ADR 0013): the unscoped scope's keys against the classification's global tables, through ONE explicit
 // mapping (camelCase words for the snake_case names, and no `user_` prefix where the scope is already about users). The
@@ -88,8 +95,10 @@ describe("projects", SLOW, () => {
       organizationId: world.b.organization.id,
       createdByUserId: world.b.members.owner.id,
     } as unknown as { name: string };
-    const created = await withOrganization(database, asAdminOfA, (scope) =>
-      scope.projects.create(hostile, AUDIT),
+    const created = project(
+      await withOrganization(database, asAdminOfA, (scope) =>
+        scope.projects.create(hostile, AUDIT),
+      ),
     );
 
     expect(created.organizationId).toBe(world.a.organization.id);
@@ -126,30 +135,82 @@ describe("projects", SLOW, () => {
   it("an id that is not a uuid is 'no row', not an error that says something else", async () => {
     await withOrganization(database, asAdminOfA, async (scope) => {
       expect(await scope.projects.get("not-a-uuid")).toBeNull();
-      expect(await scope.projects.rename("not-a-uuid", "x", AUDIT)).toBeNull();
+      expect(await scope.projects.rename("not-a-uuid", "x", AUDIT)).toEqual({
+        ok: false,
+        reason: "not_found",
+      });
       expect(await scope.projects.remove("not-a-uuid", AUDIT)).toBe(false);
     });
   });
 
   it("rename changes the name and moves updated_at later, and leaves id, created_at, creator and organization alone", async () => {
-    const created = await withOrganization(database, asAdminOfA, (scope) =>
-      scope.projects.create({ name: "Before the rename" }, AUDIT),
+    const created = project(
+      await withOrganization(database, asAdminOfA, (scope) =>
+        scope.projects.create({ name: "Before the rename" }, AUDIT),
+      ),
     );
     await pause(30); // updated_at must be a later instant than the creation
-    const renamed = await withOrganization(database, asAdminOfA, (scope) =>
-      scope.projects.rename(created.id, "After the rename", AUDIT),
+    const renamed = project(
+      await withOrganization(database, asAdminOfA, (scope) =>
+        scope.projects.rename(created.id, "After the rename", AUDIT),
+      ),
     );
 
-    expect(renamed?.name).toBe("After the rename");
-    expect(renamed!.updatedAt.getTime()).toBeGreaterThan(created.updatedAt.getTime());
-    expect(renamed!.updatedAt.getTime()).toBeGreaterThan(renamed!.createdAt.getTime());
-    expect(renamed!.createdAt.getTime()).toBe(created.createdAt.getTime());
-    expect(renamed!.id).toBe(created.id);
-    expect(renamed!.createdByUserId).toBe(created.createdByUserId);
-    expect(renamed!.organizationId).toBe(created.organizationId);
+    expect(renamed.name).toBe("After the rename");
+    expect(renamed.updatedAt.getTime()).toBeGreaterThan(created.updatedAt.getTime());
+    expect(renamed.updatedAt.getTime()).toBeGreaterThan(renamed.createdAt.getTime());
+    expect(renamed.createdAt.getTime()).toBe(created.createdAt.getTime());
+    expect(renamed.id).toBe(created.id);
+    expect(renamed.createdByUserId).toBe(created.createdByUserId);
+    expect(renamed.organizationId).toBe(created.organizationId);
     const stored = await row(created.id);
     expect(stored?.name).toBe("After the rename");
   });
+
+  // ADR 0015 D2 = A (register row 33): the rename takes the DATABASE's clock. The process clock is moved ten years back and
+  // then ten years ahead (only Date is faked, so the driver's timers run as usual); each time the stored updated_at must lie
+  // between two reads of the database's clock taken around the rename, compared in SQL at full precision. A repository that
+  // passed `new Date()` would store 2016 or 2036 and fail both bounds.
+  it.each([
+    ["ten years back", -10],
+    ["ten years ahead", 10],
+  ] as const)(
+    "the application cannot choose updated_at: with the process clock %s, a rename stores the database's now()",
+    async (_label, years) => {
+      const created = project(
+        await withOrganization(database, asAdminOfA, (scope) =>
+          scope.projects.create({ name: `Clock ${years} ${Math.random()}` }, AUDIT),
+        ),
+      );
+      const databaseClock = async () =>
+        (await owner.query<{ now: string }>("SELECT clock_timestamp()::text AS now")).rows[0]!.now;
+      const before = await databaseClock();
+      const real = Date.now();
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(real + years * 365 * 24 * 3600 * 1000);
+        // The control: the process clock really is ten years away from the database's.
+        expect(Math.abs(new Date().getFullYear() - new Date(real).getFullYear())).toBe(10);
+        project(
+          await withOrganization(database, asAdminOfA, (scope) =>
+            scope.projects.rename(created.id, `Renamed ${years} ${Math.random()}`, AUDIT),
+          ),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+      const after = await databaseClock();
+      const { rows } = await owner.query<{ within: boolean; skew: string }>(
+        `SELECT updated_at >= $1::timestamptz AND updated_at <= $2::timestamptz AS within,
+                (updated_at - $1::timestamptz)::text AS skew
+           FROM projects WHERE id = $3`,
+        [before, after, created.id],
+      );
+      expect(rows[0], `updated_at - the database clock before = ${rows[0]?.skew}`).toMatchObject({
+        within: true,
+      });
+    },
+  );
 
   it("rename and remove of the other organization's project change nothing and say 'no row'", async () => {
     const theirs = world.b.projects[1];
@@ -159,7 +220,7 @@ describe("projects", SLOW, () => {
       await withOrganization(database, asAdminOfA, (scope) =>
         scope.projects.rename(theirs.id, "Hijacked", AUDIT),
       ),
-    ).toBeNull();
+    ).toEqual({ ok: false, reason: "not_found" });
     expect(
       await withOrganization(database, asAdminOfA, (scope) =>
         scope.projects.remove(theirs.id, AUDIT),
@@ -170,8 +231,10 @@ describe("projects", SLOW, () => {
   });
 
   it("remove deletes this organization's project and reports it", async () => {
-    const created = await withOrganization(database, asAdminOfA, (scope) =>
-      scope.projects.create({ name: "To be removed" }, AUDIT),
+    const created = project(
+      await withOrganization(database, asAdminOfA, (scope) =>
+        scope.projects.create({ name: "To be removed" }, AUDIT),
+      ),
     );
     expect(
       await withOrganization(database, asAdminOfA, (scope) =>
@@ -185,19 +248,243 @@ describe("projects", SLOW, () => {
       ),
     ).toBe(false);
   });
+});
 
-  it("a name is unique within one organization and free in another (ADR 0001 rule 4)", async () => {
-    const name = `Shared name ${Date.now()}`;
-    await withOrganization(database, asAdminOfA, (scope) => scope.projects.create({ name }, AUDIT));
-    // The same name in the other organization is fine.
-    await withOrganization(database, asOwnerOfB, (scope) => scope.projects.create({ name }, AUDIT));
-    // Twice in one organization is refused by the database.
-    const failure = await refused(() =>
-      withOrganization(database, asAdminOfA, (scope) => scope.projects.create({ name }, AUDIT)),
+// ADR 0015 (`409 project_name_taken`, which the route maps in stop 3): the database decides the name, and its refusal is a
+// RESULT, not an error. These tests read the rows and the log with the migration role, never through the layer.
+describe("projects: a name another project of this organization holds", SLOW, () => {
+  const TAKEN = { ok: false, reason: "project_name_taken" } as const;
+  const eventsOfA = async () =>
+    Number(
+      (
+        await owner.query<{ n: string }>(
+          "SELECT count(*) AS n FROM audit.audit_logs WHERE organization_id = $1",
+          [world.a.organization.id],
+        )
+      ).rows[0]!.n,
     );
-    expect(failure.code).toBe(UNIQUE_VIOLATION);
+  const namedInA = async (name: string) =>
+    (
+      await owner.query("SELECT id FROM projects WHERE organization_id = $1 AND name = $2", [
+        world.a.organization.id,
+        name,
+      ])
+    ).rowCount;
+  const eventsWith = async (correlationId: string) =>
+    (
+      await owner.query<{ action: string; target_id: string }>(
+        "SELECT action, target_id FROM audit.audit_logs WHERE correlation_id = $1 ORDER BY occurred_at",
+        [correlationId],
+      )
+    ).rows;
+
+  it("is project_name_taken by create and by rename, free in the other organization, and writes no row and no event", async () => {
+    const name = `Shared name ${Date.now()}`;
+    project(
+      await withOrganization(database, asAdminOfA, (scope) =>
+        scope.projects.create({ name }, AUDIT),
+      ),
+    );
+    // The same name in the other organization is fine (ADR 0001 rule 4: per organization, never global).
+    project(
+      await withOrganization(database, asOwnerOfB, (scope) =>
+        scope.projects.create({ name }, AUDIT),
+      ),
+    );
+    const source = project(
+      await withOrganization(database, asAdminOfA, (scope) =>
+        scope.projects.create({ name: `${name} source` }, AUDIT),
+      ),
+    );
+    const sourceBefore = await row(source.id);
+    const events = await eventsOfA();
+
+    expect(
+      await withOrganization(database, asAdminOfA, (scope) =>
+        scope.projects.create({ name }, AUDIT),
+      ),
+    ).toEqual(TAKEN);
+    expect(
+      await withOrganization(database, asAdminOfA, (scope) =>
+        scope.projects.rename(source.id, name, AUDIT),
+      ),
+    ).toEqual(TAKEN);
+
+    expect(await namedInA(name)).toBe(1);
+    expect(await row(source.id)).toEqual(sourceBefore); // the rename changed nothing, updated_at included
+    expect(await eventsOfA()).toBe(events); // no project.created, no project.renamed
   });
 
+  // The owner's test (1) at this stop: the refused statement runs in a savepoint, so the transaction is NOT aborted. Inside
+  // ONE transaction a duplicate name is refused twice (create and rename), and the statements after it still run and the
+  // COMMIT really commits. Without the savepoint, the refused statement aborts the transaction: the create after it fails
+  // with 25P02 (guarded), the call rejects, and neither project is saved.
+  it("(1) inside one transaction a duplicate name is project_name_taken, and the transaction stays usable: later statements run and COMMIT", async () => {
+    const taken = `Taken ${randomUUID()}`;
+    project(
+      await withOrganization(database, asAdminOfA, (scope) =>
+        scope.projects.create({ name: taken }, AUDIT),
+      ),
+    );
+    const earlier = `Written before the refusals ${randomUUID()}`;
+    const later = `Written after the refusals ${randomUUID()}`;
+
+    const outcome = await withOrganization(database, asAdminOfA, async (scope) => {
+      const first = project(await scope.projects.create({ name: earlier }, AUDIT));
+      const refusedCreate = await scope.projects.create({ name: taken }, AUDIT);
+      const refusedRename = await scope.projects.rename(first.id, taken, AUDIT);
+      const after = project(await scope.projects.create({ name: later }, AUDIT));
+      const listed = await scope.projects.list();
+      return { refusedCreate, refusedRename, first, after, listed };
+    });
+
+    expect(outcome.refusedCreate).toEqual(TAKEN);
+    expect(outcome.refusedRename).toEqual(TAKEN);
+    expect(outcome.listed.map((p) => p.id)).toEqual(
+      expect.arrayContaining([outcome.first.id, outcome.after.id]),
+    );
+    // Committed, read by another connection: both writes of the callback are there, and the refused rename changed nothing.
+    expect(await namedInA(earlier)).toBe(1);
+    expect(await namedInA(later)).toBe(1);
+    expect(await namedInA(taken)).toBe(1);
+    expect((await row(outcome.first.id))?.name).toBe(earlier);
+  });
+
+  // The owner's test (2): the event is recorded only after the savepoint succeeded, so a refused create or rename records
+  // nothing, also when other writes of the same transaction record theirs.
+  it("(2) a refused create or rename records no audit event; the successful writes of the same transaction record theirs", async () => {
+    const taken = `Taken ${randomUUID()}`;
+    const source = project(
+      await withOrganization(database, asAdminOfA, (scope) =>
+        scope.projects.create({ name: `Source ${randomUUID()}` }, AUDIT),
+      ),
+    );
+    project(
+      await withOrganization(database, asAdminOfA, (scope) =>
+        scope.projects.create({ name: taken }, AUDIT),
+      ),
+    );
+    const refusedCorrelation = { correlationId: randomUUID() };
+    const keptCorrelation = { correlationId: randomUUID() };
+    const events = await eventsOfA();
+
+    const kept = await withOrganization(database, asAdminOfA, async (scope) => {
+      expect(await scope.projects.create({ name: taken }, refusedCorrelation)).toEqual(TAKEN);
+      expect(await scope.projects.rename(source.id, taken, refusedCorrelation)).toEqual(TAKEN);
+      return project(
+        await scope.projects.create({ name: `Kept ${randomUUID()}` }, keptCorrelation),
+      );
+    });
+
+    expect(await eventsWith(refusedCorrelation.correlationId)).toEqual([]);
+    expect(await eventsWith(keptCorrelation.correlationId)).toEqual([
+      { action: "project.created", target_id: kept.id },
+    ]);
+    expect(await eventsOfA()).toBe(events + 1);
+  });
+
+  // The owner's test (3): two writes of one name at once. The first holds its transaction open after its write; the second
+  // is started and must WAIT on the unique index (seen in pg_locks), then the first commits. The database refuses the
+  // second, which is answered as project_name_taken: exactly one success and one refusal, never an error.
+  const race = async (
+    first: (scope: OrganizationScope) => Promise<ProjectCreate | ProjectRename>,
+    second: (scope: OrganizationScope) => Promise<ProjectCreate | ProjectRename>,
+  ) => {
+    let wrote!: () => void;
+    let release!: () => void;
+    const written = new Promise<void>((resolve) => (wrote = resolve));
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const one = withOrganization(database, asAdminOfA, async (scope) => {
+      const result = await first(scope);
+      wrote();
+      await gate; // the row is written and its index entry is held, uncommitted
+      return result;
+    });
+    await written;
+    const two = withOrganization(database, asAdminOfA, second);
+    try {
+      await untilSomeoneWaits(owner); // the second write is blocked on the first one's index entry
+    } finally {
+      release();
+    }
+    return Promise.allSettled([one, two]);
+  };
+
+  it("(3a) two concurrent creates of one name in one organization: exactly one success and one project_name_taken, never an error", async () => {
+    const name = `Raced ${randomUUID()}`;
+    const [one, two] = await race(
+      (scope) => scope.projects.create({ name }, AUDIT),
+      (scope) => scope.projects.create({ name }, AUDIT),
+    );
+    expect(one.status).toBe("fulfilled");
+    expect(two.status).toBe("fulfilled");
+    expect((one as PromiseFulfilledResult<ProjectCreate>).value).toMatchObject({ ok: true });
+    expect((two as PromiseFulfilledResult<ProjectCreate>).value).toEqual(TAKEN);
+    expect(await namedInA(name)).toBe(1);
+  });
+
+  it("(3b) two renames racing to one name: exactly one success and one project_name_taken, never an error, and the loser keeps its name", async () => {
+    const [left, right] = await Promise.all(
+      ["Left", "Right"].map(async (side) =>
+        project(
+          await withOrganization(database, asAdminOfA, (scope) =>
+            scope.projects.create({ name: `${side} ${randomUUID()}` }, AUDIT),
+          ),
+        ),
+      ),
+    );
+    const target = `Raced rename ${randomUUID()}`;
+    const rightBefore = await row(right!.id);
+    const [one, two] = await race(
+      (scope) => scope.projects.rename(left!.id, target, AUDIT),
+      (scope) => scope.projects.rename(right!.id, target, AUDIT),
+    );
+    expect(one.status).toBe("fulfilled");
+    expect(two.status).toBe("fulfilled");
+    expect((one as PromiseFulfilledResult<ProjectRename>).value).toMatchObject({ ok: true });
+    expect((two as PromiseFulfilledResult<ProjectRename>).value).toEqual(TAKEN);
+    expect(await namedInA(target)).toBe(1);
+    expect((await row(left!.id))?.name).toBe(target);
+    expect(await row(right!.id)).toEqual(rightBefore); // name and updated_at unchanged
+  });
+
+  it("names are compared case-sensitively (a stated limit, note N120): 'Alpha' and 'alpha' both exist", async () => {
+    const stem = `lpha ${Date.now()}`;
+    const upper = project(
+      await withOrganization(database, asAdminOfA, (scope) =>
+        scope.projects.create({ name: `A${stem}` }, AUDIT),
+      ),
+    );
+    const lower = project(
+      await withOrganization(database, asAdminOfA, (scope) =>
+        scope.projects.create({ name: `a${stem}` }, AUDIT),
+      ),
+    );
+    expect(upper.id).not.toBe(lower.id);
+    // The control: the exact name again is refused.
+    expect(
+      await withOrganization(database, asAdminOfA, (scope) =>
+        scope.projects.create({ name: `a${stem}` }, AUDIT),
+      ),
+    ).toEqual(TAKEN);
+  });
+
+  it("only the name constraint is mapped: another unique violation or another code is not project_name_taken", () => {
+    const driver = (code: string, constraint: string) =>
+      new Error("wrapped", { cause: Object.assign(new Error("driver"), { code, constraint }) });
+    expect(isUniqueViolationOf(driver("23505", "projects_organization_id_name_unique"), NAME)).toBe(
+      true,
+    );
+    expect(isUniqueViolationOf(driver("23505", "projects_pkey"), NAME)).toBe(false);
+    expect(isUniqueViolationOf(driver("23505", "projects_organization_id_id_unique"), NAME)).toBe(
+      false,
+    );
+    expect(isUniqueViolationOf(driver("23503", NAME), NAME)).toBe(false);
+    expect(isUniqueViolationOf(new Error("no code"), NAME)).toBe(false);
+  });
+});
+
+describe("projects: scoping", SLOW, () => {
   it.each(["owner", "admin", "member", "viewer"] as const)(
     "scoping does not depend on the role: the %s of organization A lists only A's projects",
     async (role) => {
