@@ -2,6 +2,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import {
   authorize,
   countOwners,
+  createProjectBodySchema,
+  holdsAtSomeScope,
   INVITATION_ROLES,
   invitationPreviewView,
   invitationView,
@@ -11,7 +13,9 @@ import {
   mayRevokeInvitation,
   memberListView,
   membershipView,
+  projectView,
   removesLastOwner,
+  renameProjectBodySchema,
   type Role,
 } from "@saas/shared";
 
@@ -34,6 +38,12 @@ import {
 // packages/shared build every body (the labels and the actions, N380), and every refusal is decided by the shared rules (403), the
 // last-owner rule (409 last_owner), and the invitation's own state (409 already_member, invitation_pending, log_in_to_accept; 400
 // invalid_or_expired_invitation; 403 invitation_for_another_account). The fake decides what the server would; the screen only shows it.
+//
+// Projects stop 4: the five project routes (ADR 0015), answered with the REAL request schemas and the REAL `projectView`, so every row's
+// `createdByYou`, `canRename` and `canDelete` are the shared rules'. The lesson of N394 (the fake was kinder than the server): the defaults
+// here are deliberately the UNKIND case. An organization has NO project until a test adds one; `addProject` makes a project created by
+// SOMEONE ELSE unless the test says the account made it, so a member sees rows without rename; a name already held in the organization is
+// a 409 project_name_taken on create and on rename, compared exactly as the database does (case-sensitive).
 
 export interface Recorded {
   method: string;
@@ -99,6 +109,16 @@ export interface FakeOrganization {
   /** The OTHER members (the account is the `role` above). */
   others: FakePerson[];
   invitations: FakeInvitation[];
+  /** Its projects, oldest first. None by default (the unkind case, N394). */
+  projects: FakeProject[];
+}
+
+export interface FakeProject {
+  id: string;
+  name: string;
+  createdByUserId: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface FakeApi {
@@ -132,6 +152,15 @@ export interface FakeApi {
       expired?: boolean;
     },
   ): FakeInvitation;
+  /**
+   * Adds a project. By default it was created by SOMEONE ELSE (a user id that is not the account's), the unkind case of N394: pass
+   * `{ byAccount: true }` for one the account created, or `{ by }` for a given member.
+   */
+  addProject(
+    organization: FakeOrganization,
+    name: string,
+    options?: { byAccount?: boolean; by?: FakePerson },
+  ): FakeProject;
   /** Replace the answer of one route, for example `override("POST /auth/login", () => json(503, ...))`. */
   override(route: string, handler: Handler): void;
   /** The requests to one route. */
@@ -163,6 +192,7 @@ export function createFakeApi(): FakeApi {
         role,
         others: [],
         invitations: [],
+        projects: [],
       };
       organizations.push(organization);
       return organization;
@@ -192,6 +222,19 @@ export function createFakeApi(): FakeApi {
       };
       organization.invitations.push(created);
       return created;
+    },
+    addProject: (organization, name, options = {}) => {
+      const at = new Date(Date.now() + organization.projects.length).toISOString();
+      const project: FakeProject = {
+        id: randomUUID(),
+        name,
+        createdByUserId:
+          options.byAccount === true ? account.id : (options.by?.userId ?? randomUUID()),
+        createdAt: at,
+        updatedAt: at,
+      };
+      organization.projects.push(project);
+      return project;
     },
     csrfToken: randomToken(),
     signedIn: false,
@@ -281,7 +324,7 @@ export function createFakeApi(): FakeApi {
   }
 
   const ORGANIZATION_ROUTE =
-    /^(GET|PATCH|DELETE|POST) \/organizations\/([^/]+)\/(membership|settings|members|invitations)(?:\/([^/]+))?$/;
+    /^(GET|PATCH|DELETE|POST) \/organizations\/([^/]+)\/(membership|settings|members|invitations|projects)(?:\/([^/]+))?$/;
   const notFound = () => json(404, errorBody("not_found"));
   const noContent = () => new Response(null, { status: 204 });
   const invalidInvitation = () => json(400, errorBody("invalid_or_expired_invitation"));
@@ -473,6 +516,7 @@ export function createFakeApi(): FakeApi {
         return noContent();
       }
     }
+    if (page === "projects") return projectRoute(organization, actor, method!, decodedItem, body);
     if (page === "invitations" && method === "GET" && decodedItem === undefined) {
       if (!authorize(actor, "invitation:read")) return json(403, errorBody("forbidden"));
       return json(200, {
@@ -505,6 +549,70 @@ export function createFakeApi(): FakeApi {
       if (!mayRevokeInvitation(actor.role, invitation.role))
         return json(403, errorBody("forbidden"));
       organization.invitations = organization.invitations.filter((i) => i !== invitation);
+      return noContent();
+    }
+    return notFound();
+  }
+
+  /** The project routes of stop 3, as the real group answers them: the hook's permission (403), then the row (404), then the rules. */
+  function projectRoute(
+    organization: FakeOrganization,
+    actor: { userId: string; role: Role },
+    method: string,
+    item: string | undefined,
+    body: Record<string, unknown>,
+  ): Response {
+    const view = (project: FakeProject) =>
+      projectView(
+        {
+          ...project,
+          createdAt: new Date(project.createdAt),
+          updatedAt: new Date(project.updatedAt),
+        },
+        actor,
+      );
+    const taken = (name: string, except?: FakeProject) =>
+      organization.projects.some((project) => project !== except && project.name === name);
+    if (item === undefined && method === "GET") {
+      if (!authorize(actor, "project:read")) return json(403, errorBody("forbidden"));
+      return json(200, { projects: organization.projects.map(view) });
+    }
+    if (item === undefined && method === "POST") {
+      if (!authorize(actor, "project:create")) return json(403, errorBody("forbidden"));
+      const parsed = createProjectBodySchema.safeParse(body);
+      if (!parsed.success) return json(400, errorBody("bad_request"));
+      if (taken(parsed.data.name)) return json(409, errorBody("project_name_taken"));
+      const created = api.addProject(organization, parsed.data.name, { byAccount: true });
+      return json(201, view(created));
+    }
+    if (item === undefined) return notFound();
+    const permission =
+      method === "GET"
+        ? "project:read"
+        : method === "PATCH"
+          ? "project:update:own"
+          : "project:delete";
+    // The hook: an own-scoped permission is asked at SOME scope (holdsAtSomeScope), the others with authorize.
+    const admitted =
+      method === "PATCH" ? holdsAtSomeScope(actor.role, permission) : authorize(actor, permission);
+    if (!admitted) return json(403, errorBody("forbidden"));
+    if (method === "PATCH") {
+      const parsed = renameProjectBodySchema.safeParse(body);
+      if (!parsed.success) return json(400, errorBody("bad_request"));
+      const project = organization.projects.find((p) => p.id === item);
+      if (project === undefined) return notFound();
+      if (!authorize(actor, permission, { createdByUserId: project.createdByUserId }))
+        return json(403, errorBody("forbidden"));
+      if (taken(parsed.data.name, project)) return json(409, errorBody("project_name_taken"));
+      project.name = parsed.data.name;
+      project.updatedAt = new Date(Date.now() + 1000).toISOString();
+      return json(200, view(project));
+    }
+    const project = organization.projects.find((p) => p.id === item);
+    if (project === undefined) return notFound();
+    if (method === "GET") return json(200, view(project));
+    if (method === "DELETE") {
+      organization.projects = organization.projects.filter((p) => p !== project);
       return noContent();
     }
     return notFound();

@@ -23,5 +23,9 @@ export type OrganizationSubpage = "settings" | "members" | "invitations";
 export const organizationPage = (organizationId: string, page?: OrganizationSubpage): string =>
   `${PATHS.organizations}/${encodeURIComponent(organizationId)}${page === undefined ? "" : `/${page}`}`;
 
+/** The page of one project of one organization (projects stop 4). */
+export const projectPage = (organizationId: string, projectId: string): string =>
+  `${organizationPage(organizationId)}/projects/${encodeURIComponent(projectId)}`;
+
 /** The router state the chooser reads when the query layer found a membership gone (src/start.tsx). */
 export const MEMBERSHIP_LOST_NOTICE = "membership_lost";

@@ -29,6 +29,16 @@ export const queryKeys = {
   /** Everything of one organization: what a lost membership or a leave removes (a prefix, stop 6b). */
   organization: (userId: string, organizationId: string) =>
     ["user", userId, "organization", organizationId] as const,
+  /** The organization's projects (`GET …/projects`, projects stop 4). */
+  projects: (userId: string, organizationId: string) =>
+    ["user", userId, "organization", organizationId, "projects"] as const,
+  /**
+   * One project of the organization (`GET …/projects/:projectId`). Its own segment, "project", and NOT below the list's key: TanStack
+   * matches keys by prefix, so a key below the list's would be invalidated by every change of the list, and "each change invalidates
+   * exactly the queries it affects" would not hold.
+   */
+  project: (userId: string, organizationId: string, projectId: string) =>
+    ["user", userId, "organization", organizationId, "project", projectId] as const,
   /** The organization's settings (`GET …/settings`). */
   settings: (userId: string, organizationId: string) =>
     ["user", userId, "organization", organizationId, "settings"] as const,

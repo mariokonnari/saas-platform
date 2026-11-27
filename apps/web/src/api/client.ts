@@ -12,6 +12,8 @@ import {
   myOrganizationsResponseSchema,
   registerByInvitationResponseSchema,
   organizationResponseSchema,
+  projectResponseSchema,
+  projectsResponseSchema,
   resetPasswordResponseSchema,
   settingsResponseSchema,
   signUpResponseSchema,
@@ -42,6 +44,7 @@ export type Settings = z.infer<typeof settingsResponseSchema>;
 export type MemberView = z.infer<typeof membersResponseSchema>["members"][number];
 export type InvitationView = z.infer<typeof invitationResponseSchema>;
 export type InvitationPreview = z.infer<typeof invitationPreviewResponseSchema>;
+export type ProjectView = z.infer<typeof projectResponseSchema>;
 
 export interface ApiClient {
   /** `GET /auth/me`: the signed-in user, or `null` when the API answers 401 (logged out). Any other failure throws an `ApiError`. */
@@ -105,6 +108,23 @@ export interface ApiClient {
   joinFromInvitation(input: { token: string }): Promise<{ organizationId: string }>;
   /** `POST /invitations/register` (public): an account and the membership; no session (the person logs in next). */
   registerFromInvitation(input: { token: string; name: string; password: string }): Promise<void>;
+  // ---- Projects (projects stop 4; the routes of stop 3, ADR 0015). Each project carries what the caller may do with it (`createdByYou`,
+  // `canRename`, `canDelete`), computed by the server with the row: the web shows those flags and never decides them. A project id is put
+  // into the path ENCODED, like an organization id. ------------------------------------------------------------------------------------
+  /** `GET …/projects`: every project of the organization, oldest first (unpaged, ADR 0015 D5). */
+  projects(organizationId: string): Promise<ProjectView[]>;
+  /** `POST …/projects` with `{ name }`: the new project (201), or 409 project_name_taken. */
+  createProject(organizationId: string, input: { name: string }): Promise<ProjectView>;
+  /** `GET …/projects/:projectId`: one project, or the one 404. */
+  project(organizationId: string, projectId: string): Promise<ProjectView>;
+  /** `PATCH …/projects/:projectId` with `{ name }`: the renamed project (200), 403, 404 or 409. */
+  renameProject(
+    organizationId: string,
+    projectId: string,
+    input: { name: string },
+  ): Promise<ProjectView>;
+  /** `DELETE …/projects/:projectId`: a 204, 403 or 404. */
+  deleteProject(organizationId: string, projectId: string): Promise<void>;
   /** Called after any 401 on a request that needs a session, so the session context can sign the page out. */
   onUnauthorized(listener: () => void): () => void;
 }
@@ -374,6 +394,46 @@ export function createApiClient(fetchImpl: typeof fetch = (...args) => fetch(...
         path: "/invitations/register",
         body: input,
         schema: registerByInvitationResponseSchema,
+      });
+    },
+    async projects(organizationId) {
+      const answer = await request({
+        method: "GET",
+        path: organizationPath(organizationId, "/projects"),
+        schema: projectsResponseSchema,
+      });
+      return (answer as z.infer<typeof projectsResponseSchema>).projects;
+    },
+    async createProject(organizationId, input) {
+      const answer = await request({
+        method: "POST",
+        path: organizationPath(organizationId, "/projects"),
+        body: input,
+        schema: projectResponseSchema,
+      });
+      return answer as ProjectView;
+    },
+    async project(organizationId, projectId) {
+      const answer = await request({
+        method: "GET",
+        path: organizationPath(organizationId, `/projects/${encodeURIComponent(projectId)}`),
+        schema: projectResponseSchema,
+      });
+      return answer as ProjectView;
+    },
+    async renameProject(organizationId, projectId, input) {
+      const answer = await request({
+        method: "PATCH",
+        path: organizationPath(organizationId, `/projects/${encodeURIComponent(projectId)}`),
+        body: input,
+        schema: projectResponseSchema,
+      });
+      return answer as ProjectView;
+    },
+    async deleteProject(organizationId, projectId) {
+      await request({
+        method: "DELETE",
+        path: organizationPath(organizationId, `/projects/${encodeURIComponent(projectId)}`),
       });
     },
     onUnauthorized(listener) {

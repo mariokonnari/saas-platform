@@ -22,7 +22,7 @@ export function Page({ title, children }: { title: string; children: ReactNode }
   const heading = usePageFrame(title);
   return (
     <main className="mx-auto flex w-full max-w-page flex-col gap-6 px-4 py-12">
-      <h1 ref={heading} tabIndex={-1} className="text-display">
+      <h1 ref={heading} tabIndex={-1} className="text-display wrap-anywhere">
         {title}
       </h1>
       {children}
@@ -44,7 +44,7 @@ export function AuthPage({ title, children }: { title: string; children: ReactNo
       <div className="mx-auto flex w-full max-w-page flex-col gap-6">
         <Wordmark name={APP_NAME} />
         <main className="flex flex-col gap-6 rounded-card border border-hairline bg-surface p-6">
-          <h1 ref={heading} tabIndex={-1} className="text-display">
+          <h1 ref={heading} tabIndex={-1} className="text-display wrap-anywhere">
             {title}
           </h1>
           {children}

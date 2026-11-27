@@ -20,7 +20,13 @@ const NO_CONTROL_CHARACTERS = /^\P{Cc}*$/u;
  * A project name: trimmed, 1 to 200 characters, no control character. The database CHECK (not blank, at most 200) is the backstop;
  * uniqueness per organization is the database's too, and it is CASE-SENSITIVE ("Alpha" and "alpha" may both exist, note N120).
  */
-const PROJECT_NAME = z.string().trim().min(1).max(200).regex(NO_CONTROL_CHARACTERS);
+export const PROJECT_NAME_MAX_LENGTH = 200;
+const PROJECT_NAME = z
+  .string()
+  .trim()
+  .min(1)
+  .max(PROJECT_NAME_MAX_LENGTH)
+  .regex(NO_CONTROL_CHARACTERS);
 
 /** 409: another project of this organization has this exact name (the data layer's `project_name_taken`). */
 export const PROJECT_NAME_TAKEN_CODE = "project_name_taken";

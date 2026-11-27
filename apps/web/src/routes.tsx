@@ -12,6 +12,7 @@ import { OrganizationOverviewPage } from "./screens/organization-overview.js";
 import { OrganizationInvitationsPage } from "./screens/organization-invitations.js";
 import { OrganizationMembersPage } from "./screens/organization-members.js";
 import { OrganizationSettingsPage } from "./screens/organization-settings.js";
+import { ProjectPage } from "./screens/project.js";
 import { AcceptInvitationPage } from "./screens/accept-invitation.js";
 import { ResetPage } from "./screens/reset.js";
 import { SignUpPage } from "./screens/sign-up.js";
@@ -73,6 +74,8 @@ export function appRoutes(): RouteObject[] {
         { path: "settings", element: <OrganizationSettingsPage /> },
         { path: "members", element: <OrganizationMembersPage /> },
         { path: "invitations", element: <OrganizationInvitationsPage /> },
+        // Projects stop 4: one project of the organization (ADR 0015).
+        { path: "projects/:projectId", element: <ProjectPage /> },
         { path: "*", element: <NotFoundPage /> },
       ],
     },
