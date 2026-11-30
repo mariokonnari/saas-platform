@@ -18,6 +18,9 @@ const organizationKeys = (id: string) => [
   // Projects stop 4: the list and one project.
   queryKeys.projects(USER, id),
   queryKeys.project(USER, id, PROJECT),
+  // Projects stop 5: the audit log, with and without filters.
+  queryKeys.auditEvents(USER, id, {}),
+  queryKeys.auditEvents(USER, id, { action: "project.renamed" }),
 ];
 
 describe("the keys name whose data they are", () => {
@@ -46,6 +49,22 @@ describe("the keys name whose data they are", () => {
     const list = queryKeys.projects(USER, A);
     const one = queryKeys.project(USER, A, PROJECT);
     expect(one.slice(0, list.length)).not.toEqual(list);
+  });
+
+  it("the audit log's key holds the organization and the FILTERS: another organization or another set of filters is another entry (projects stop 5)", () => {
+    const filters = {
+      action: "project.renamed" as const,
+      occurredFrom: "2026-11-29T22:00:00.000Z",
+    };
+    expect(queryKeys.auditEvents(USER, A, filters)).not.toEqual(
+      queryKeys.auditEvents(USER, B, filters),
+    );
+    expect(queryKeys.auditEvents(USER, A, filters)).not.toEqual(queryKeys.auditEvents(USER, A, {}));
+    expect(queryKeys.auditEvents(USER, A, filters).at(-1)).toEqual(filters);
+    // CONTROL: the same organization and filters is the same entry (so Load more adds to it).
+    expect(queryKeys.auditEvents(USER, A, { ...filters })).toEqual(
+      queryKeys.auditEvents(USER, A, filters),
+    );
   });
 
   it("the same organization for two people has two different keys (the user id is part of every key)", () => {

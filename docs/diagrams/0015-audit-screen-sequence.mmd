@@ -1,0 +1,39 @@
+%% Projects stop 5 (2026-11-30): the audit log's screen (ADR 0015 D4 = B; the route of N309; notes N409 and N410).
+%% Source of the diagram embedded in docs/project-brief.md ("The audit log's screen, as built"). Keep the two in sync.
+sequenceDiagram
+    autonumber
+    actor P as Person (browser)
+    participant S as Audit screen (organization-audit.tsx)
+    participant Q as Query cache (keys with user, organization and filters)
+    participant API as API (organization group)
+    P->>S: open /organizations/:id/audit?action=…&actor=…&from=…&before=…
+    Note over S: the layout already holds GET …/membership (permissions)
+    alt permissions do not hold audit:read (member, viewer)
+        S-->>P: "Audit log" and the no-access sentence; NO request<br/>(no nav entry either; the route itself answers 403)
+    else audit:read (owner, admin)
+        S->>S: read the filters from the address<br/>days: local midnight, sent as UTC
+        par
+            S->>Q: auditEvents(user, org, filters), first page (no cursor)
+            Q->>API: GET …/audit-events?action=…&actorUserId=…&occurredFrom=…&occurredBefore=…
+            API-->>Q: { events (newest first, 50), nextCursor }
+        and
+            S->>Q: projects(user, org)
+            Q->>API: GET …/projects (complete: unpaged, D5)
+        and
+            S->>Q: members(user, org), only with member:read
+            Q->>API: GET …/members (the actor filter's choices: current members only)
+        end
+        S-->>P: rows: when (local time), actor and target from the snapshots<br/>("Details expired" in words; a system actor by its label),<br/>a project by its CURRENT name in THIS organization's list, else "A deleted project"
+        opt Load more (nextCursor is not null)
+            P->>S: Load more
+            S->>Q: fetchNextPage: the same entry
+            Q->>API: GET …/audit-events?(the SAME filters)&cursor=nextCursor<br/>(the cursor is a position, not the filters)
+            API-->>Q: the next page, appended; earlier pages kept
+        end
+        opt Apply filters
+            P->>S: Apply filters
+            S->>S: write the filters to the address (a new history entry;<br/>focus stays on the button: same path, not a page change)
+            S->>Q: another key, so another entry: its FIRST page
+        end
+        Note over S,Q: no refetch when the tab regains focus:<br/>"Newer events appear when you refresh."
+    end

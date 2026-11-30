@@ -59,6 +59,32 @@ describe("focus after a page change", () => {
   });
 });
 
+describe("a change of the query string alone is not a page change (projects stop 5)", () => {
+  it("a new history entry on the SAME path keeps focus where it is; CONTROL: a new path from there moves focus to the heading", async () => {
+    const view = renderApp("/login");
+    await findPage("Log in");
+    await view.user.click(screen.getByRole("link", { name: "Create an account" }));
+    await findPage("Create your account");
+    await waitFor(() => expect(document.activeElement).toBe(heading("Create your account")));
+    const field = screen.getByLabelText(/^Email/);
+    field.focus();
+    await act(async () => {
+      await view.router.navigate("/sign-up?from=somewhere");
+    });
+    expect(view.router.state.location.search).toBe("?from=somewhere");
+    // Give the effect every chance to run.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(document.activeElement).toBe(field);
+    await act(async () => {
+      await view.router.navigate("/login");
+    });
+    await findPage("Log in");
+    await waitFor(() => expect(document.activeElement).toBe(heading("Log in")));
+  });
+});
+
 describe("focus after a page change, through the real start (StrictMode runs each effect twice on mount)", () => {
   let app: { stop(): void } | undefined;
   let container: HTMLElement | undefined;

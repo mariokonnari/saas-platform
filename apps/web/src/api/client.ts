@@ -4,6 +4,7 @@ import {
   checkEmailResponseSchema,
   CSRF_HEADER,
   acceptInvitationResponseSchema,
+  auditEventsResponseSchema,
   invitationPreviewResponseSchema,
   invitationResponseSchema,
   invitationsResponseSchema,
@@ -18,6 +19,8 @@ import {
   settingsResponseSchema,
   signUpResponseSchema,
   verifyResponseSchema,
+  type AuditEventsQuery,
+  type AuditEventsResponse,
   type AuthMeResponse,
   type MembershipResponse,
 } from "@saas/shared";
@@ -45,6 +48,9 @@ export type MemberView = z.infer<typeof membersResponseSchema>["members"][number
 export type InvitationView = z.infer<typeof invitationResponseSchema>;
 export type InvitationPreview = z.infer<typeof invitationPreviewResponseSchema>;
 export type ProjectView = z.infer<typeof projectResponseSchema>;
+export type AuditEvent = AuditEventsResponse["events"][number];
+/** What the audit screen sends: the query of the route without `limit` (the server's page size, 50, is used). */
+export type AuditEventsRequest = Omit<AuditEventsQuery, "limit">;
 
 export interface ApiClient {
   /** `GET /auth/me`: the signed-in user, or `null` when the API answers 401 (logged out). Any other failure throws an `ApiError`. */
@@ -125,6 +131,12 @@ export interface ApiClient {
   ): Promise<ProjectView>;
   /** `DELETE …/projects/:projectId`: a 204, 403 or 404. */
   deleteProject(organizationId: string, projectId: string): Promise<void>;
+  // ---- The audit log (projects stop 5; the route of the authorization foundation's stop 3, N309; ADR 0015 D4). ------------------------
+  /**
+   * `GET …/audit-events`: one page, newest first, and the cursor of the next (null on the last). The cursor is a POSITION only (the data
+   * layer's base64url of "time|id"): it does not carry the filters, so the next page is asked with the cursor AND the same filters.
+   */
+  auditEvents(organizationId: string, query: AuditEventsRequest): Promise<AuditEventsResponse>;
   /** Called after any 401 on a request that needs a session, so the session context can sign the page out. */
   onUnauthorized(listener: () => void): () => void;
 }
@@ -436,11 +448,39 @@ export function createApiClient(fetchImpl: typeof fetch = (...args) => fetch(...
         path: organizationPath(organizationId, `/projects/${encodeURIComponent(projectId)}`),
       });
     },
+    async auditEvents(organizationId, query) {
+      const answer = await request({
+        method: "GET",
+        path: organizationPath(organizationId, `/audit-events${auditQueryString(query)}`),
+        schema: auditEventsResponseSchema,
+      });
+      return answer as AuditEventsResponse;
+    },
     onUnauthorized(listener) {
       unauthorizedListeners.add(listener);
       return () => unauthorizedListeners.delete(listener);
     },
   };
+}
+
+/** The keys of the audit query, in the one order the query string is written in (so a request is the same text for the same filters). */
+const AUDIT_QUERY_KEYS = [
+  "action",
+  "actorUserId",
+  "occurredFrom",
+  "occurredBefore",
+  "cursor",
+] as const;
+
+/** `?action=…&…` with only the values given, or "" when none is. URLSearchParams encodes each value. */
+export function auditQueryString(query: AuditEventsRequest): string {
+  const params = new URLSearchParams();
+  for (const key of AUDIT_QUERY_KEYS) {
+    const value = query[key];
+    if (value !== undefined) params.set(key, value);
+  }
+  const text = params.toString();
+  return text === "" ? "" : `?${text}`;
 }
 
 const isJson = (response: Response): boolean =>

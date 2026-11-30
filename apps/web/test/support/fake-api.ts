@@ -1,5 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import {
+  AUDIT_EVENTS,
+  auditEventsQuerySchema,
   authorize,
   countOwners,
   createProjectBodySchema,
@@ -16,6 +18,8 @@ import {
   projectView,
   removesLastOwner,
   renameProjectBodySchema,
+  type AuditAction,
+  type AuditEventsResponse,
   type Role,
 } from "@saas/shared";
 
@@ -44,6 +48,15 @@ import {
 // here are deliberately the UNKIND case. An organization has NO project until a test adds one; `addProject` makes a project created by
 // SOMEONE ELSE unless the test says the account made it, so a member sees rows without rename; a name already held in the organization is
 // a 409 project_name_taken on create and on rename, compared exactly as the database does (case-sensitive).
+//
+// Projects stop 5: the audit log's read, `GET …/audit-events`, answered as the real route does: audit:read or the 403; the query string
+// checked by the REAL `auditEventsQuerySchema` (an unknown or repeated parameter is the one 400), the cursor checked as the data layer
+// checks it (base64url of "time|id", re-encoded equal, or the 400); newest first by (occurredAt, id); 50 a page unless `limit`; the
+// filters applied on EVERY page, because the cursor holds a position and not the filters (a client that drops them on "Load more" gets
+// the unfiltered next page, as from the real route). The defaults are the UNKIND case (N394): `addAuditEvent` makes an event whose actor
+// is a FORMER member whose snapshot has EXPIRED, and whose target is EXPIRED (a person or an invitation) or a project that is NOT in the
+// list (a deleted project), unless the test says otherwise. A system actor is one option away. The fake's own writes (a project created
+// through it) do NOT add events: a test adds the events it reads.
 
 export interface Recorded {
   method: string;
@@ -111,7 +124,16 @@ export interface FakeOrganization {
   invitations: FakeInvitation[];
   /** Its projects, oldest first. None by default (the unkind case, N394). */
   projects: FakeProject[];
+  /** Its audit events, in the order they were added (read newest first). None by default. */
+  auditEvents: FakeAuditEvent[];
 }
+
+export type FakeAuditEvent = AuditEventsResponse["events"][number];
+
+/** Who caused an event: a member, the account, the system (by its label), or the unkind default (a former member, details expired). */
+export type FakeAuditActor = FakePerson | "account" | { system: string } | "expired";
+/** What an event is about: a project of the list, a person, an invitation's address, or the unkind default for the action's target. */
+export type FakeAuditTarget = FakeProject | FakePerson | { invitationEmail: string } | "expired";
 
 export interface FakeProject {
   id: string;
@@ -161,6 +183,16 @@ export interface FakeApi {
     name: string,
     options?: { byAccount?: boolean; by?: FakePerson },
   ): FakeProject;
+  /**
+   * Adds an audit event (newest so far, a minute after the one before unless `at` is given). By default the actor is a FORMER member whose
+   * details have expired, and the target is the unkind case for the action: an expired person or invitation, or a project id that is not
+   * in the list (a deleted project). `at` is an ISO instant; it is stored with six fractional digits, as the database's text is.
+   */
+  addAuditEvent(
+    organization: FakeOrganization,
+    action: AuditAction,
+    options?: { actor?: FakeAuditActor; target?: FakeAuditTarget; at?: string },
+  ): FakeAuditEvent;
   /** Replace the answer of one route, for example `override("POST /auth/login", () => json(503, ...))`. */
   override(route: string, handler: Handler): void;
   /** The requests to one route. */
@@ -193,6 +225,7 @@ export function createFakeApi(): FakeApi {
         others: [],
         invitations: [],
         projects: [],
+        auditEvents: [],
       };
       organizations.push(organization);
       return organization;
@@ -236,6 +269,11 @@ export function createFakeApi(): FakeApi {
       organization.projects.push(project);
       return project;
     },
+    addAuditEvent: (organization, action, options = {}) => {
+      const event = buildAuditEvent(organization, action, options);
+      organization.auditEvents.push(event);
+      return event;
+    },
     csrfToken: randomToken(),
     signedIn: false,
     override: (route, handler) => void overrides.set(route, handler),
@@ -255,7 +293,8 @@ export function createFakeApi(): FakeApi {
       };
       requests.push(recorded);
       const route = `${recorded.method} ${recorded.path.replace(/^\/api/, "")}`;
-      const override = overrides.get(route);
+      // An override is found by the route as sent, or by its path without the query string.
+      const override = overrides.get(route) ?? overrides.get(route.split("?")[0]!);
       if (override !== undefined) return override(recorded);
       return answer(route, recorded);
     },
@@ -324,7 +363,7 @@ export function createFakeApi(): FakeApi {
   }
 
   const ORGANIZATION_ROUTE =
-    /^(GET|PATCH|DELETE|POST) \/organizations\/([^/]+)\/(membership|settings|members|invitations|projects)(?:\/([^/]+))?$/;
+    /^(GET|PATCH|DELETE|POST) \/organizations\/([^/]+)\/(membership|settings|members|invitations|projects|audit-events)(?:\/([^/]+))?$/;
   const notFound = () => json(404, errorBody("not_found"));
   const noContent = () => new Response(null, { status: 204 });
   const invalidInvitation = () => json(400, errorBody("invalid_or_expired_invitation"));
@@ -448,7 +487,10 @@ export function createFakeApi(): FakeApi {
       );
       return json(201, { status: "registered" });
     }
-    const match = ORGANIZATION_ROUTE.exec(route);
+    // The query string is read by the route that has one (the audit log); the others ignore it, as the real routes do.
+    const queryAt = route.indexOf("?");
+    const search = queryAt < 0 ? "" : route.slice(queryAt + 1);
+    const match = ORGANIZATION_ROUTE.exec(queryAt < 0 ? route : route.slice(0, queryAt));
     if (match === null) return notFound();
     const [, method, id, page, item] = match;
     if (!api.signedIn) return json(401, errorBody("unauthorized"));
@@ -517,6 +559,8 @@ export function createFakeApi(): FakeApi {
       }
     }
     if (page === "projects") return projectRoute(organization, actor, method!, decodedItem, body);
+    if (page === "audit-events" && method === "GET" && decodedItem === undefined)
+      return auditRoute(organization, actor, search);
     if (page === "invitations" && method === "GET" && decodedItem === undefined) {
       if (!authorize(actor, "invitation:read")) return json(403, errorBody("forbidden"));
       return json(200, {
@@ -616,6 +660,161 @@ export function createFakeApi(): FakeApi {
       return noContent();
     }
     return notFound();
+  }
+
+  // ---- The audit log (projects stop 5) ----------------------------------------------------------------------------------------------
+
+  let auditClock = Date.UTC(2026, 10, 2, 9, 0, 0);
+  /** An instant as the database's text: UTC with six fractional digits. */
+  const sixDigits = (iso: string) => {
+    const at = new Date(iso);
+    if (Number.isNaN(at.getTime())) throw new Error(`not an instant: ${iso}`);
+    return at.toISOString().replace(/\.(\d{3})Z$/, ".$1000Z");
+  };
+  const snapshot = (person: { name: string; email: string }) => ({
+    email: person.email,
+    displayName: person.name,
+  });
+
+  function buildAuditEvent(
+    organization: FakeOrganization,
+    action: AuditAction,
+    options: { actor?: FakeAuditActor; target?: FakeAuditTarget; at?: string },
+  ): FakeAuditEvent {
+    if (options.at === undefined) auditClock += 60_000;
+    const occurredAt = sixDigits(options.at ?? new Date(auditClock).toISOString());
+    const who = options.actor ?? "expired";
+    let actor: FakeAuditEvent["actor"];
+    if (who === "expired")
+      actor = {
+        type: "user",
+        userId: randomUUID(),
+        label: null,
+        role: "member",
+        details: "expired",
+      };
+    else if (who === "account")
+      actor = {
+        type: "user",
+        userId: account.id,
+        label: null,
+        role: organization.role,
+        details: snapshot(account),
+      };
+    else if ("system" in who)
+      actor = { type: "system", userId: null, label: who.system, role: null, details: null };
+    else
+      actor = {
+        type: "user",
+        userId: who.userId,
+        label: null,
+        role: who.role,
+        details: snapshot(who),
+      };
+    const kind = AUDIT_EVENTS[action].target;
+    const what = options.target ?? "expired";
+    let target: FakeAuditEvent["target"];
+    if (kind === "organization") target = { type: kind, id: organization.id, details: null };
+    else if (kind === "project")
+      // The unkind default: an id that is in no list, so the screen must say "a deleted project".
+      target = {
+        type: kind,
+        id: what !== "expired" && "createdByUserId" in what ? what.id : randomUUID(),
+        details: null,
+      };
+    else if (what === "expired") target = { type: kind, id: randomUUID(), details: "expired" };
+    else if ("invitationEmail" in what)
+      target = {
+        type: kind,
+        id: randomUUID(),
+        details: { email: what.invitationEmail, displayName: null },
+      };
+    else if ("userId" in what) target = { type: kind, id: what.userId, details: snapshot(what) };
+    else throw new Error(`a ${kind} target cannot be a project`);
+    return {
+      id: randomUUID(),
+      organizationId: organization.id,
+      occurredAt,
+      action,
+      actor,
+      target,
+      metadata: {},
+      correlationId: randomUUID(),
+    };
+  }
+
+  /** The cursor of an event's position, as the data layer makes it: base64url of "time|id". */
+  const encodeCursor = (event: FakeAuditEvent) =>
+    Buffer.from(`${event.occurredAt}|${event.id}`, "utf8").toString("base64url");
+  const decodeCursor = (cursor: string): { occurredAt: string; id: string } | null => {
+    const text = Buffer.from(cursor, "base64url").toString("utf8");
+    if (Buffer.from(text, "utf8").toString("base64url") !== cursor) return null;
+    const [occurredAt, id, extra] = text.split("|");
+    if (occurredAt === undefined || id === undefined || extra !== undefined) return null;
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(occurredAt)) return null;
+    return { occurredAt, id };
+  };
+  /** An instant's text as microseconds since the epoch, exactly (no rounding to the millisecond), or null when it is not a real instant. */
+  const micros = (text: string): bigint | null => {
+    const match = /^(.*T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?Z$/.exec(text);
+    if (match === null) return null;
+    const seconds = Date.parse(`${match[1]}Z`);
+    if (Number.isNaN(seconds) || new Date(seconds).toISOString().slice(0, 19) !== match[1])
+      return null;
+    return BigInt(seconds) * 1000n + BigInt((match[2] ?? "").padEnd(6, "0"));
+  };
+  const badRequest = () => json(400, errorBody("bad_request"));
+
+  function auditRoute(
+    organization: FakeOrganization,
+    actor: { userId: string; role: Role },
+    search: string,
+  ): Response {
+    if (!authorize(actor, "audit:read")) return json(403, errorBody("forbidden"));
+    const raw: Record<string, string> = {};
+    for (const [key, value] of new URLSearchParams(search)) {
+      // A repeated parameter arrives as a list at the real route, and the schema refuses it.
+      if (Object.hasOwn(raw, key)) return badRequest();
+      raw[key] = value;
+    }
+    const parsed = auditEventsQuerySchema.safeParse(raw);
+    if (!parsed.success) return badRequest();
+    const { limit = 50, cursor, action, actorUserId, occurredFrom, occurredBefore } = parsed.data;
+    const from = occurredFrom === undefined ? null : micros(occurredFrom);
+    const before = occurredBefore === undefined ? null : micros(occurredBefore);
+    if (
+      (occurredFrom !== undefined && from === null) ||
+      (occurredBefore !== undefined && before === null)
+    )
+      return badRequest();
+    const after = cursor === undefined ? null : decodeCursor(cursor);
+    if (cursor !== undefined && after === null) return badRequest();
+    const newestFirst = (x: FakeAuditEvent, y: FakeAuditEvent) =>
+      x.occurredAt === y.occurredAt
+        ? y.id.localeCompare(x.id)
+        : y.occurredAt.localeCompare(x.occurredAt);
+    const rows = organization.auditEvents
+      .filter((event) => action === undefined || event.action === action)
+      .filter(
+        (event) =>
+          actorUserId === undefined ||
+          (event.actor.type === "user" && event.actor.userId === actorUserId),
+      )
+      .filter((event) => from === null || micros(event.occurredAt)! >= from)
+      .filter((event) => before === null || micros(event.occurredAt)! < before)
+      .filter(
+        (event) =>
+          after === null ||
+          event.occurredAt < after.occurredAt ||
+          (event.occurredAt === after.occurredAt && event.id < after.id),
+      )
+      .sort(newestFirst);
+    const page = rows.slice(0, limit);
+    const last = page.at(-1);
+    return json(200, {
+      events: page,
+      nextCursor: rows.length > limit && last !== undefined ? encodeCursor(last) : null,
+    });
   }
 
   return api;

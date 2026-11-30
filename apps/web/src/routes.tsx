@@ -8,6 +8,7 @@ import { ForgotPasswordPage } from "./screens/forgot-password.js";
 import { LandingPage } from "./screens/landing.js";
 import { LoginPage } from "./screens/login.js";
 import { NotFoundPage } from "./screens/not-found.js";
+import { OrganizationAuditPage } from "./screens/organization-audit.js";
 import { OrganizationOverviewPage } from "./screens/organization-overview.js";
 import { OrganizationInvitationsPage } from "./screens/organization-invitations.js";
 import { OrganizationMembersPage } from "./screens/organization-members.js";
@@ -76,6 +77,8 @@ export function appRoutes(): RouteObject[] {
         { path: "invitations", element: <OrganizationInvitationsPage /> },
         // Projects stop 4: one project of the organization (ADR 0015).
         { path: "projects/:projectId", element: <ProjectPage /> },
+        // Projects stop 5: the audit log (audit:read; ADR 0015 D4 = B).
+        { path: "audit", element: <OrganizationAuditPage /> },
         { path: "*", element: <NotFoundPage /> },
       ],
     },

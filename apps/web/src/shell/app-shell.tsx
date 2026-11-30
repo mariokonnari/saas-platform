@@ -162,6 +162,11 @@ export function AppShell({
                   <NavLink to={organizationPage(organizationId, "settings")}>Settings</NavLink>
                 </li>
               ) : null}
+              {can(membership, "audit:read") ? (
+                <li>
+                  <NavLink to={organizationPage(organizationId, "audit")}>Audit log</NavLink>
+                </li>
+              ) : null}
             </ul>
           )}
         </nav>

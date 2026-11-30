@@ -17,7 +17,7 @@ export const PATHS = {
 } as const;
 
 /** The pages of one organization below its overview. */
-export type OrganizationSubpage = "settings" | "members" | "invitations";
+export type OrganizationSubpage = "settings" | "members" | "invitations" | "audit";
 
 /** The path of a page of one organization: the overview, or a page below it. */
 export const organizationPage = (organizationId: string, page?: OrganizationSubpage): string =>

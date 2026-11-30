@@ -323,6 +323,12 @@
       "minTests": 10
     },
     {
+      "name": "the audit log's screen: no entry and no request without audit:read, \"Details expired\" and \"A deleted project\" in words, a project named from this organization's list only, Load more with the cursor and the same filters keeping earlier pages, the filters in the address starting from the first page, no refetch on focus (projects stop 5, ADR 0015 D4 = B; protected at the owner's approval, N411)",
+      "workspace": "apps/web",
+      "files": ["test/screens/audit.test.tsx"],
+      "minTests": 23
+    },
+    {
       "name": "the invitations screen: hidden without invitation:read, revoke only where allowed, the invite dialog offering only the invitable roles and never owner, the 409s in words (orgs-and-invites stop 6b, N380 to N382; protected at the owner's approval, N386)",
       "workspace": "apps/web",
       "files": ["test/screens/invitations.test.tsx"],

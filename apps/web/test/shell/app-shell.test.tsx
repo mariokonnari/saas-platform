@@ -58,7 +58,7 @@ describe("the sidebar", () => {
       within(navigation)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Overview", "Members", "Invitations", "Settings"]);
+    ).toEqual(["Overview", "Members", "Invitations", "Settings", "Audit log"]);
     expect(
       within(navigation).getByRole("link", { name: "Settings" }).getAttribute("aria-current"),
     ).toBe("page");
