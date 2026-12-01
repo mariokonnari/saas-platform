@@ -23,6 +23,7 @@ import {
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const real = (file: string) => readFileSync(path.join(repoRoot, file), "utf8");
 const DATABASE = "packages/db/src/database.ts";
+const HANDLE = "packages/db/src/handle.ts";
 const lines = (findings: { line: number }[]) => findings.map((finding) => finding.line);
 
 describe("stripComments", () => {
@@ -43,7 +44,7 @@ describe("stripComments", () => {
   });
 });
 
-describe("transaction: `.transaction(` appears once, inside runInTransaction of database.ts (register row 22)", () => {
+describe("transaction: `.transaction(` appears once inside runInTransaction of database.ts (register row 22) and once inside inSavepoint of handle.ts", () => {
   it.each([
     "await db.transaction(async (tx) => 1);",
     "await tx.transaction(async (inner) => 1);",
@@ -87,6 +88,37 @@ describe("transaction: `.transaction(` appears once, inside runInTransaction of 
   it("flags every call of database.ts when the runner is missing (a rename cannot open a hole)", () => {
     expect(
       scanTransactions(DATABASE, "async function other(p) { return d.transaction(run); }"),
+    ).toHaveLength(1);
+  });
+
+  // Projects step, stop 2: the savepoint helper. handle.ts may call `.transaction(` once, inside `function inSavepoint`.
+  it("allows the ONE call inside inSavepoint of handle.ts, and flags a second one inside it", () => {
+    const one = "export function inSavepoint(tx, run) {\n  return tx.transaction(run);\n}";
+    expect(scanTransactions(HANDLE, one)).toEqual([]);
+    const two =
+      "export function inSavepoint(tx, run) {\n  tx.transaction(a);\n  return tx.transaction(run);\n}";
+    expect(lines(scanTransactions(HANDLE, two))).toEqual([3]);
+  });
+
+  it("flags a call in handle.ts outside inSavepoint, and each file allows only its own function's name", () => {
+    const outside = [
+      "export function inSavepoint(tx, run) {",
+      "  return tx.transaction(run);",
+      "}",
+      "export function other(tx) {",
+      "  return tx.transaction(run);",
+      "}",
+    ].join("\n");
+    expect(lines(scanTransactions(HANDLE, outside))).toEqual([5]);
+    // The runner's name in handle.ts, and the savepoint's name in database.ts, allow nothing.
+    const runnerInHandle = "async function runInTransaction(p) {\n  return d.transaction(run);\n}";
+    expect(scanTransactions(HANDLE, runnerInHandle)).toHaveLength(1);
+    const savepointInDatabase =
+      "export function inSavepoint(tx, run) {\n  return tx.transaction(run);\n}";
+    expect(scanTransactions(DATABASE, savepointInDatabase)).toHaveLength(1);
+    // And a function named inSavepoint in a repository allows nothing either.
+    expect(
+      scanTransactions("packages/db/src/repositories/projects.ts", savepointInDatabase),
     ).toHaveLength(1);
   });
 
@@ -302,6 +334,14 @@ describe("the real tree", () => {
     const code = stripComments(real(DATABASE));
     expect(code.match(/\.transaction\(/g)).toHaveLength(1);
     expect(code).toMatch(/function runInTransaction[\s\S]*\.transaction\(/);
+  });
+
+  it("handle.ts has exactly one `.transaction(` and it is inside inSavepoint (the control for the second allowance)", () => {
+    const code = stripComments(real(HANDLE));
+    expect(code.match(/\.transaction\(/g)).toHaveLength(1);
+    expect(code).toMatch(/function inSavepoint[\s\S]*\.transaction\(/);
+    const text = `${real(HANDLE)}\nexport const bypass = (tx: any) => tx.transaction(async () => 1);\n`;
+    expect(scanTransactions(HANDLE, text)).toHaveLength(1);
   });
 
   it("a real source file copied with a violation added is flagged: a second transaction in database.ts", () => {

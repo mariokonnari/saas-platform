@@ -323,6 +323,24 @@
       "minTests": 10
     },
     {
+      "name": "the audit log's screen: no entry and no request without audit:read, \"Details expired\" and \"A deleted project\" in words, a project named from this organization's list only, Load more with the cursor and the same filters keeping earlier pages, the filters in the address starting from the first page, no refetch on focus (projects stop 5, ADR 0015 D4 = B; protected at the owner's approval, N411)",
+      "workspace": "apps/web",
+      "files": ["test/screens/audit.test.tsx"],
+      "minTests": 23
+    },
+    {
+      "name": "the projects list and a project's page: New project, rename and delete shown only where the permissions and the server's row flags say, hidden and never disabled, each beside the server's refusal (projects stop 4, R23; protected at the close-out, N414)",
+      "workspace": "apps/web",
+      "files": ["test/screens/projects.test.tsx", "test/screens/project.test.tsx"],
+      "minTests": 29
+    },
+    {
+      "name": "projectView: createdByYou, canRename and canDelete decided by authorize with the row, for every role, creator or not, and the project schemas (projects stop 2, ADR 0015; protected at the close-out, N414)",
+      "workspace": "packages/shared",
+      "files": ["src/projects-api.test.ts"],
+      "minTests": 15
+    },
+    {
       "name": "the invitations screen: hidden without invitation:read, revoke only where allowed, the invite dialog offering only the invitable roles and never owner, the 409s in words (orgs-and-invites stop 6b, N380 to N382; protected at the owner's approval, N386)",
       "workspace": "apps/web",
       "files": ["test/screens/invitations.test.tsx"],
@@ -495,6 +513,12 @@
       "workspace": "packages/db",
       "files": ["test/invitee-erasure.test.ts"],
       "minTests": 4
+    },
+    {
+      "name": "the project routes over HTTP: every route as every role, the own-scoped rename asked with the loaded row before any write (a member on another member's project is 403 with nothing written, a failure forced after the check leaves no write and no event; N308's landing row), 409 project_name_taken, project-write-user at its limit, one event per write, CSRF and no-store, one path with three methods (ADR 0015; projects stop 3, N405; protected at the owner's approval of stop 3)",
+      "workspace": "packages/db",
+      "files": ["test/api-projects.test.ts"],
+      "minTests": 35
     }
   ]
 }

@@ -14,6 +14,7 @@ import { trackClones, type CloneDatabase } from "./support/harness.js";
 import { TEST_JOB_QUEUES, testScopes } from "./support/job-registry.js";
 import { openDatabase, twoOrganizations } from "./support/seed.js";
 import { AUDIT } from "./support/audit.js";
+import { project as projectOf } from "./support/projects.js";
 
 // Atomic enqueue through the scopes (jobs-and-email step, sub-step 3; ADR 0005 rule 1, design A, notes N143 and N152),
 // through the PUBLIC API and as the RUNTIME role. `scope.jobs.enqueue` runs on the scope's own transaction, so a job and
@@ -118,7 +119,7 @@ describe("atomic enqueue: a job and the business write commit or roll back toget
     async () => {
       const name = uniqueName("commit");
       const result = await testScopes.withOrganization(database, asAdminOfA, async (scope) => {
-        const project = await scope.projects.create({ name }, AUDIT);
+        const project = projectOf(await scope.projects.create({ name }, AUDIT));
         const queued = await scope.jobs.enqueue("test.tenant-touch", { projectId: project.id });
         return { project, queued };
       });
@@ -146,7 +147,7 @@ describe("atomic enqueue: a job and the business write commit or roll back toget
       let projectId = "";
       await expect(
         testScopes.withOrganization(database, asAdminOfA, async (scope) => {
-          const project = await scope.projects.create({ name }, AUDIT);
+          const project = projectOf(await scope.projects.create({ name }, AUDIT));
           projectId = project.id;
           await scope.jobs.enqueue("test.tenant-touch", { projectId });
           throw new Error("the request failed after the enqueue");
@@ -250,14 +251,27 @@ describe("atomic enqueue: a job and the business write commit or roll back toget
 });
 
 describe("a failed statement aborts the transaction, and a swallowed error cannot leave a job behind (the owner's test, note N143)", () => {
-  /** enqueue, then a statement that fails (a duplicate project name) and whose error is swallowed, then a second enqueue. */
+  // The statement that fails. Until stop 2 of the projects step it was a duplicate project name (23505); since then that
+  // statement runs in a SAVEPOINT and is answered as project_name_taken, so it no longer aborts the transaction (the
+  // owner's decision at that stop; scoped-layer.test.ts proves the transaction stays usable). The failing statement is now
+  // the audit event of a second create, which the repository writes AFTER its savepoint: a CHECK forced on this clone
+  // refuses the events of one correlation id (the technique of audit-writer.test.ts), 23514, outside any savepoint.
+  const forcedFailure = randomUUID();
+  beforeAll(async () => {
+    await owner.query(
+      `ALTER TABLE audit.audit_logs ADD CONSTRAINT forced_audit_failure CHECK (correlation_id IS DISTINCT FROM '${forcedFailure}')`,
+    );
+  }, SLOW.timeout);
+
+  /** enqueue, then a statement that fails (a forced audit failure) and whose error is swallowed, then a second enqueue. */
   const swallowThenEnqueue = async (name: string, firstProject: string, secondProject: string) => {
     let laterEnqueue = "";
     const outcome = await testScopes.withOrganization(database, asAdminOfA, async (scope) => {
-      const kept = await scope.projects.create({ name }, AUDIT);
+      const kept = projectOf(await scope.projects.create({ name }, AUDIT));
       await scope.jobs.enqueue("test.tenant-touch", { projectId: firstProject });
       try {
-        await scope.projects.create({ name }, AUDIT); // the same name in the same organization: 23505
+        // The second project's INSERT succeeds in its savepoint; its event is then refused: 23514, the transaction aborted.
+        await scope.projects.create({ name: `${name}-second` }, { correlationId: forcedFailure });
       } catch {
         /* swallowed on purpose: this is the case under test */
       }

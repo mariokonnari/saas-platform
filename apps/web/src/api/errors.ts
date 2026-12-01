@@ -5,6 +5,7 @@ import {
   INVITATION_PENDING_CODE,
   LAST_OWNER_CODE,
   LOG_IN_TO_ACCEPT_CODE,
+  PROJECT_NAME_TAKEN_CODE,
   INVALID_CREDENTIALS_CODE,
   INVALID_CURRENT_PASSWORD_CODE,
   INVALID_TOKEN_CODE,
@@ -54,6 +55,8 @@ export type ApiErrorKind =
   | "invitation_pending"
   /** 409 log_in_to_accept: register from a link whose address has a verified account. */
   | "log_in_to_accept"
+  /** 409 project_name_taken (projects stop 4): another project of this organization has exactly this name (case included, ADR 0015). */
+  | "project_name_taken"
   /** 400 invalid_or_expired_invitation: every bad, expired, revoked, used or malformed invitation link, one answer. */
   | "invalid_invitation"
   /** 403 invitation_for_another_account: accept with a session whose address is not the invited one; it never names that address. */
@@ -132,6 +135,8 @@ export async function apiErrorFrom(response: Response): Promise<ApiError> {
     if (code === INVITATION_PENDING_CODE)
       return new ApiError({ kind: "invitation_pending", status });
     if (code === LOG_IN_TO_ACCEPT_CODE) return new ApiError({ kind: "log_in_to_accept", status });
+    if (code === PROJECT_NAME_TAKEN_CODE)
+      return new ApiError({ kind: "project_name_taken", status });
     return new ApiError({ kind: "unexpected", status });
   }
   if (status === 400) {
@@ -168,6 +173,10 @@ export const PASSWORD_MESSAGES: Readonly<Record<PasswordRejectedCode, string>> =
   password_rejected:
     "This password cannot be used for this account. Do not use your email address.",
 };
+
+/** A project name another project of this organization holds. Names are compared exactly, so the sentence says so (ADR 0015's limit). */
+export const PROJECT_NAME_TAKEN_MESSAGE =
+  "Another project in this organization already has this name. Names are compared exactly, capital letters included.";
 
 /** Every bad, expired, revoked, used or malformed invitation link (ADR 0014: one 400 for all). Nothing else is said. */
 export const INVALID_INVITATION_MESSAGE = "This invitation link is not valid or has expired.";
@@ -212,6 +221,8 @@ export function messageFor(error: unknown): string {
       return "An invitation to this address is already waiting. Revoke it first to send a new one.";
     case "log_in_to_accept":
       return "An account already uses this address. Log in, then open the invitation link again.";
+    case "project_name_taken":
+      return PROJECT_NAME_TAKEN_MESSAGE;
     case "invalid_invitation":
       return INVALID_INVITATION_MESSAGE;
     case "invitation_for_another_account":

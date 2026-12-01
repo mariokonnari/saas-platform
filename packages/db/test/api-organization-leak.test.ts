@@ -38,10 +38,14 @@ import { seedProject } from "./support/audit-targets.js";
 //   2. a member of B on A's path: the one 404, the same body and headers as an unknown route, one membership statement and
 //      nothing else; a member of A on B's path: the same; a malformed id: the same 404 and no statement at all;
 //   3. A's members, every role, on A's path: whatever the answer is, it holds none of B's identifiers (B's organization id and
-//      name, its members' ids, addresses and names, its event ids, and since orgs-and-invites stop 5 its invitation's id and address).
+//      name, its members' ids, addresses and names, its event ids, since orgs-and-invites stop 5 its invitation's id and address,
+//      and since projects stop 3 its project's id and name).
 //      CONTROL: on B's path, B's owner's answers do hold B's identifiers, so the detector can see B's data where it belongs.
 //      Some routes WRITE (stop 5: a member leaving, a rename with a valid body would; the empty body of these calls refuses the rest),
 //      so A's memberships are restored before each call: every role attacks every route, and none is skipped because it left.
+//   4. ONE hand-written attack (projects stop 3, ADR 0015 "Required tests"): B's project id on A's path, for GET, PATCH and DELETE,
+//      by every role of A: the one 404 where the hook admits the role (the handler's lookup is restricted by A first), the hook's
+//      403 where it does not; never a 200 or a 204, and B's row and B's log unchanged.
 
 const SLOW = { timeout: 180_000 };
 const template = inject("saasTemplate");
@@ -58,6 +62,7 @@ let orgB: string;
 let inA: Record<Role, Person>;
 let inB: Record<"owner" | "admin", Person>;
 let invitationB: { id: string; email: string };
+let projectB: { id: string; name: string };
 let nameB: string;
 const ROLES: readonly Role[] = ["owner", "admin", "member", "viewer"];
 const PREFIX = "/organizations/:organizationId";
@@ -130,6 +135,13 @@ beforeAll(async () => {
   );
   if (!createdB.ok) throw new Error("the seed invitation of B was refused");
   invitationB = { id: createdB.invitation.id, email: emailB };
+  // A project of B (projects stop 3): its id and its name, made at run time, are identifiers of B.
+  const projectNameB = `project-b-${randomUUID()}`;
+  const projectOfB = await withOrganization(database, await contextOf(inB.owner, orgB), (scope) =>
+    scope.projects.create({ name: projectNameB }, AUDIT),
+  );
+  if (!projectOfB.ok) throw new Error("the seed project of B was refused");
+  projectB = { id: projectOfB.project.id, name: projectNameB };
   registry = JSON.parse((await call(null, "GET", "/test/routes")).body) as Entry[];
   underPrefix = registry.filter((entry) => isUnderPrefix(entry.url));
 }, SLOW.timeout);
@@ -194,10 +206,18 @@ describe("which routes are attacked: every route under the organization prefix, 
         `DELETE ${PREFIX}/invitations/:invitationId`,
         `GET ${PREFIX}/settings`,
         `PATCH ${PREFIX}/settings`,
+        // Projects stop 3's five routes (and the HEAD of each GET).
+        `GET ${PREFIX}/projects`,
+        `HEAD ${PREFIX}/projects`,
+        `POST ${PREFIX}/projects`,
+        `GET ${PREFIX}/projects/:projectId`,
+        `HEAD ${PREFIX}/projects/:projectId`,
+        `PATCH ${PREFIX}/projects/:projectId`,
+        `DELETE ${PREFIX}/projects/:projectId`,
       ]) {
         expect(keys).toContain(route);
       }
-      expect(underPrefix.length).toBeGreaterThanOrEqual(28);
+      expect(underPrefix.length).toBeGreaterThanOrEqual(35);
     },
   );
 });
@@ -283,6 +303,8 @@ describe("the attacks, generated for every route under the prefix", () => {
         ...bEvents,
         invitationB.id,
         invitationB.email,
+        projectB.id,
+        projectB.name,
       ];
       for (const entry of underPrefix) {
         for (const role of ROLES) {
@@ -320,6 +342,60 @@ describe("the attacks, generated for every route under the prefix", () => {
       expect(invitations.body).toContain(invitationB.email);
       expect((await call(inB.owner, "GET", at(orgB, "/members"))).body).toContain(inB.admin.email);
       expect((await call(inB.owner, "GET", at(orgB, "/settings"))).body).toContain(nameB);
+      // Projects stop 3: B's project, by id and name, in B's own list and at its own path.
+      const projects = await call(inB.owner, "GET", at(orgB, "/projects"));
+      expect(projects.body).toContain(projectB.id);
+      expect(projects.body).toContain(projectB.name);
+      expect((await call(inB.owner, "GET", at(orgB, `/projects/${projectB.id}`))).status).toBe(200);
+    },
+  );
+
+  it(
+    "B's project id on A's path, for GET, PATCH and DELETE, by every role of A: the one 404 where the hook admits the role, its 403 where it does not; B's row and B's log unchanged",
+    SLOW,
+    async () => {
+      const rowOfB = async () =>
+        (
+          await owner.query(
+            "SELECT organization_id, name, created_by_user_id, created_at, updated_at FROM projects WHERE id = $1",
+            [projectB.id],
+          )
+        ).rows;
+      const before = await rowOfB();
+      expect(before).toHaveLength(1);
+      const logB = await auditRowsOf(owner, orgB);
+      // Written by hand from ADR 0004's matrix: PATCH admits every role but the viewer (holdsAtSomeScope of project:update:own), DELETE
+      // admits the owner and the admin (project:delete), GET every role (project:read).
+      const expected: Record<string, Record<Role, number>> = {
+        GET: { owner: 404, admin: 404, member: 404, viewer: 404 },
+        PATCH: { owner: 404, admin: 404, member: 404, viewer: 403 },
+        DELETE: { owner: 404, admin: 404, member: 403, viewer: 403 },
+      };
+      for (const method of ["GET", "PATCH", "DELETE"] as const) {
+        for (const role of ROLES) {
+          const response = await call(
+            inA[role],
+            method,
+            at(orgA, `/projects/${projectB.id}`),
+            method === "PATCH" ? { body: JSON.stringify({ name: `taken-${randomUUID()}` }) } : {},
+          );
+          expect(response.status, `${role} ${method}`).toBe(expected[method]![role]);
+          if (response.status === 404) {
+            expect(response.comparable(), `${role} ${method}`).toEqual(NOT_FOUND);
+          }
+          expect(response.body, `${role} ${method}`).not.toContain(projectB.name);
+        }
+      }
+      expect(await rowOfB()).toEqual(before);
+      expect(await auditRowsOf(owner, orgB)).toEqual(logB);
+      // CONTROL: B's owner on B's path reaches the row, and the row check sees a change: the read is 200, and a rename is 200 and
+      // changes what `rowOfB` returns (the last test of the file, so nothing after it depends on B's row).
+      expect((await call(inB.owner, "GET", at(orgB, `/projects/${projectB.id}`))).status).toBe(200);
+      const renamed = await call(inB.owner, "PATCH", at(orgB, `/projects/${projectB.id}`), {
+        body: JSON.stringify({ name: `renamed-b-${randomUUID()}` }),
+      });
+      expect(renamed.status).toBe(200);
+      expect(await rowOfB()).not.toEqual(before);
     },
   );
 });

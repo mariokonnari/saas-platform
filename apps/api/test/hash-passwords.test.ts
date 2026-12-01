@@ -136,7 +136,11 @@ describe("the hasher is never part of a shipped build", () => {
       cwd: repoRoot,
       encoding: "utf8",
     });
-    expect(listed.status).toBe(0);
+    // A null status is a spawn error (no git: ENOENT) or a kill by a signal; the message names which (N415, N416).
+    expect(
+      listed.status,
+      `git ls-files: status ${String(listed.status)}, signal ${String(listed.signal)}, spawn error ${listed.error?.message ?? "none"}`,
+    ).toBe(0);
     const named = listed.stdout
       .split("\n")
       .filter((file) => /^(apps|packages|tools)\/.*\.tsx?$/.test(file))

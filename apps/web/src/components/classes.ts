@@ -46,7 +46,10 @@ export const tabClass =
   "rounded-control px-3 py-2 text-body font-medium text-muted data-hovered:bg-text/6 data-pressed:bg-text/10 data-selected:text-accent data-disabled:text-muted";
 export const tabPanelClass = "py-4 text-body";
 
-export const toastRegionClass = "fixed bottom-4 right-4 z-10 flex w-full max-w-page flex-col gap-2";
+// Both edges 16px from the window and pushed to the right (`ml-auto`), at most the page's width: the earlier `w-full` with `right-4` put a
+// toast 16px past the LEFT edge of a 390px window, cutting its first words (projects stop 4, the first screen that shows toasts).
+export const toastRegionClass =
+  "fixed inset-x-4 bottom-4 z-10 ml-auto flex max-w-page flex-col gap-2";
 export const toastClass =
   "flex items-start justify-between gap-4 rounded-card border border-hairline bg-surface p-4 shadow-float animate-enter";
 export const toastDismissClass =

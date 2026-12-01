@@ -146,3 +146,4 @@ export {
   type SettingProblem,
 } from "./auth-policy.js";
 export * from "./organizations-api.js";
+export * from "./projects-api.js";

@@ -16,6 +16,7 @@ import { refused } from "./support/failure.js";
 import { trackClones, type CloneDatabase } from "./support/harness.js";
 import { relationLocks, untilSomeoneWaits } from "./support/locks.js";
 import { packageRoot } from "./support/kit.js";
+import { project as projectOf } from "./support/projects.js";
 import { addMember, newOrganization, newUser, openDatabase } from "./support/seed.js";
 import { seedProject } from "./support/audit-targets.js";
 
@@ -117,8 +118,10 @@ describe("one write, one event: a commit leaves exactly the event and its subjec
     async () => {
       const correlationId = randomUUID();
       const name = `Project ${token()}`;
-      const project = await withOrganization(database, ctxA, (scope) =>
-        scope.projects.create({ name }, { correlationId }),
+      const project = projectOf(
+        await withOrganization(database, ctxA, (scope) =>
+          scope.projects.create({ name }, { correlationId }),
+        ),
       );
       const events = await eventsOf(correlationId);
       expect(events).toEqual([
@@ -152,17 +155,24 @@ describe("one write, one event: a commit leaves exactly the event and its subjec
     SLOW,
     async () => {
       const correlationId = randomUUID();
-      const mine = await withOrganization(database, ctxA, (scope) =>
-        scope.projects.create({ name: `Mine ${token()}` }, { correlationId }),
+      const mine = projectOf(
+        await withOrganization(database, ctxA, (scope) =>
+          scope.projects.create({ name: `Mine ${token()}` }, { correlationId }),
+        ),
       );
-      const theirs = await withOrganization(database, ctxB, (scope) =>
-        scope.projects.create({ name: `Theirs ${token()}` }, { correlationId: null }),
+      const theirs = projectOf(
+        await withOrganization(database, ctxB, (scope) =>
+          scope.projects.create({ name: `Theirs ${token()}` }, { correlationId: null }),
+        ),
       );
       await withOrganization(database, ctxA, async (scope) => {
         expect(
           await scope.projects.rename(mine.id, `Renamed ${token()}`, { correlationId }),
-        ).not.toBeNull();
-        expect(await scope.projects.rename(theirs.id, "Hijacked", { correlationId })).toBeNull();
+        ).toMatchObject({ ok: true });
+        expect(await scope.projects.rename(theirs.id, "Hijacked", { correlationId })).toEqual({
+          ok: false,
+          reason: "not_found",
+        });
         expect(await scope.projects.remove(theirs.id, { correlationId })).toBe(false);
         expect(await scope.projects.remove(mine.id, { correlationId })).toBe(true);
       });
@@ -530,7 +540,7 @@ describe("no secret, address or name in any event row (ADR 0010 rules 7 and 15)"
       const name = `Secret project ${secret}`;
       const correlationId = randomUUID();
       await withOrganization(database, ctxA, async (scope) => {
-        const project = await scope.projects.create({ name }, { correlationId });
+        const project = projectOf(await scope.projects.create({ name }, { correlationId }));
         await scope.projects.rename(project.id, `Renamed ${secret}`, { correlationId });
       });
       // A secret offered as metadata is refused, so it cannot be in a row either.

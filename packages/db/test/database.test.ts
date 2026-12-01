@@ -15,6 +15,7 @@ import { refused } from "./support/failure.js";
 import { trackClones, type CloneDatabase } from "./support/harness.js";
 import { addMember, newOrganization, newUser, openDatabase } from "./support/seed.js";
 import { AUDIT } from "./support/audit.js";
+import { project } from "./support/projects.js";
 
 // The one transaction path (data foundation sub-step 5; register row 22, Drizzle issue #6241, note N64). The
 // pool here has TWO connections and a short wait, so a client that is never given back shows within a few calls
@@ -114,16 +115,34 @@ describe("the connection is released when the work fails", SLOW, () => {
     await withUnscoped(database, (scope) => scope.users.findById(randomUUID()));
   });
 
-  it("an error from the database (a unique violation) is released too, and carries its SQLSTATE", async () => {
-    const name = `Twice ${randomUUID().slice(0, 8)}`;
-    await withOrganization(database, context, (scope) => scope.projects.create({ name }, AUDIT));
+  it("an error from the database (a CHECK violation, a blank name) is released too, and carries its SQLSTATE", async () => {
     for (let call = 0; call < CALLS; call += 1) {
       const failure = await refused(() =>
-        withOrganization(database, context, (scope) => scope.projects.create({ name }, AUDIT)),
+        withOrganization(database, context, (scope) =>
+          scope.projects.create({ name: "   " }, AUDIT),
+        ),
       );
-      expect(failure.code).toBe("23505");
+      expect(failure.code).toBe("23514");
     }
     expect(inUse()).toBe(0);
+  });
+
+  // Projects step, stop 2: a duplicate name (23505) is answered as the result project_name_taken. Its statement failed, so the
+  // transaction is aborted and its COMMIT becomes a ROLLBACK: the callback returns normally and the connection goes back.
+  it("a refused name (23505 answered as project_name_taken) releases its connection too, more times than the pool has connections", async () => {
+    const name = `Twice ${randomUUID().slice(0, 8)}`;
+    project(
+      await withOrganization(database, context, (scope) => scope.projects.create({ name }, AUDIT)),
+    );
+    for (let call = 0; call < CALLS; call += 1) {
+      expect(
+        await withOrganization(database, context, (scope) =>
+          scope.projects.create({ name }, AUDIT),
+        ),
+      ).toEqual({ ok: false, reason: "project_name_taken" });
+    }
+    expect(inUse()).toBe(0);
+    expect(await projectsNamed(name)).toBe(1);
   });
 });
 
@@ -144,8 +163,10 @@ describe("a failing BEGIN (Drizzle issue #6241, note N64)", SLOW, () => {
     }
     // Not poisoned: the same pool, healthy again, runs a transaction and a write.
     expect(await withUnscoped(database, (scope) => scope.users.findById(randomUUID()))).toBeNull();
-    const created = await withOrganization(database, context, (scope) =>
-      scope.projects.create({ name: `After the failures ${randomUUID().slice(0, 8)}` }, AUDIT),
+    const created = project(
+      await withOrganization(database, context, (scope) =>
+        scope.projects.create({ name: `After the failures ${randomUUID().slice(0, 8)}` }, AUDIT),
+      ),
     );
     expect(created.organizationId).toBe(organizationId);
     expect(inUse()).toBe(0);

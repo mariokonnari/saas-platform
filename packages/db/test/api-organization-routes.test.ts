@@ -603,7 +603,7 @@ describe("generated over the route table: CSRF on every non-GET, no-store on eve
     url.replace(":organizationId", organizationId).replace(/:[A-Za-z]+/g, () => randomUUID());
 
   it(
-    "every checked route refuses a request without the CSRF token (session and organization routes) or without the origin headers (every route); the routes of stop 5 are among them",
+    "every checked route refuses a request without the CSRF token (session and organization routes) or without the origin headers (every route); the routes of stop 5 and the project writes (projects stop 3) are among them",
     SLOW,
     async () => {
       const t = await team();
@@ -622,6 +622,9 @@ describe("generated over the route table: CSRF on every non-GET, no-store on eve
         "POST /organizations/:organizationId/invitations",
         "DELETE /organizations/:organizationId/invitations/:invitationId",
         "PATCH /organizations/:organizationId/settings",
+        "POST /organizations/:organizationId/projects",
+        "PATCH /organizations/:organizationId/projects/:projectId",
+        "DELETE /organizations/:organizationId/projects/:projectId",
       ]) {
         expect(keys).toContain(expected);
       }

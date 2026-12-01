@@ -54,6 +54,31 @@ export interface Account {
   password: string;
 }
 
+/**
+ * Claims one more account of the run's seeded pool for this test (projects stop 6: a journey of three people, each a pooled account, the
+ * team set up through the API). The same exclusive claim as the `account` fixture; `who` names the claim in the evidence.
+ */
+export function claimPooledAccount(
+  stack: Stack,
+  testInfo: { titlePath: string[] },
+  who?: string,
+): Account {
+  const runFolder = process.env[RUN_DIR_VARIABLE];
+  if (runFolder === undefined || runFolder === "") {
+    throw new Error(`${RUN_DIR_VARIABLE} is not set: run the suite with \`pnpm e2e\``);
+  }
+  const claimed = claimAccount(
+    decodePool(process.env[POOL_VARIABLE]),
+    path.join(runFolder, CLAIMS_FOLDER),
+    [...testInfo.titlePath, ...(who === undefined ? [] : [who])].join(" > "),
+  );
+  // The pool's addresses carry the run's tag, so the teardown deletes their emails: one without it is not this run's pool.
+  if (!claimed.email.startsWith(`e2e-${stack.runTag}-`)) {
+    throw new Error("a pooled account's address does not carry this run's tag");
+  }
+  return { name: POOL_ACCOUNT_NAME, ...claimed };
+}
+
 export const test = base.extend<{ stack: Stack; account: Account }>({
   stack: async ({ baseURL }, use) => {
     await use(stackFromEnv(baseURL));
@@ -61,20 +86,7 @@ export const test = base.extend<{ stack: Stack; account: Account }>({
   // One account of the seeded pool, verified, with its own password, claimed for this test alone (an exclusive file create in the run's
   // folder, account-pool.ts). Set up only for a test that asks for it; an empty pool fails the test with a message that says so.
   account: async ({ stack }, use, testInfo) => {
-    const runFolder = process.env[RUN_DIR_VARIABLE];
-    if (runFolder === undefined || runFolder === "") {
-      throw new Error(`${RUN_DIR_VARIABLE} is not set: run the suite with \`pnpm e2e\``);
-    }
-    const claimed = claimAccount(
-      decodePool(process.env[POOL_VARIABLE]),
-      path.join(runFolder, CLAIMS_FOLDER),
-      testInfo.titlePath.join(" > "),
-    );
-    // The pool's addresses carry the run's tag, so the teardown deletes their emails: one without it is not this run's pool.
-    if (!claimed.email.startsWith(`e2e-${stack.runTag}-`)) {
-      throw new Error("a pooled account's address does not carry this run's tag");
-    }
-    await use({ name: POOL_ACCOUNT_NAME, ...claimed });
+    await use(claimPooledAccount(stack, testInfo));
   },
   // Every test's page counts its requests in flight from its first one, for the stillness wait of support/checks.ts (note N395).
   // E2E_CPU_THROTTLE (opt-in, unset in CI and by default): Chromium's CPU throttling rate for the test's page, to run a spec at roughly the
@@ -186,6 +198,23 @@ export async function logInThroughApi(
   return request.post(`${stack.origin}/api/auth/login`, {
     data: credentials,
     headers: writeHeaders(stack),
+  });
+}
+
+/**
+ * POST /api/invitations/accept through the API with the session of `request` and its CSRF token, after declaring it
+ * (invitation-link-address). The team setup of the projects journey (projects stop 6): only the steps under test are on screen.
+ */
+export async function acceptInvitationThroughApi(
+  stack: Stack,
+  request: APIRequestContext,
+  token: string,
+  csrfToken: string,
+) {
+  spend("invitation-link-address", "POST /api/invitations/accept");
+  return request.post(`${stack.origin}/api/invitations/accept`, {
+    data: { token },
+    headers: { ...writeHeaders(stack), "x-csrf-token": csrfToken },
   });
 }
 

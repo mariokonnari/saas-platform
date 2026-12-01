@@ -22,6 +22,12 @@ export interface AppSelectProps {
   name?: string;
   placeholder?: string;
   defaultSelectedKey?: string;
+  /**
+   * The selected option, CONTROLLED by the caller (projects stop 5: the audit filters, whose values live in the address). Give either this
+   * or `defaultSelectedKey`, not both: with this, the Select shows what the caller says, so a value changed elsewhere (Back, "Clear
+   * filters") is shown without remounting the Select and losing focus.
+   */
+  selectedKey?: string;
   onSelectionChange?: (id: string) => void;
 }
 
@@ -32,14 +38,20 @@ export function AppSelect({
   name,
   placeholder,
   defaultSelectedKey,
+  selectedKey,
   onSelectionChange,
 }: AppSelectProps) {
+  if (selectedKey !== undefined && defaultSelectedKey !== undefined)
+    throw new Error(
+      "An AppSelect is controlled (selectedKey) or not (defaultSelectedKey), not both.",
+    );
   return (
     <Select
       className="flex flex-col gap-1"
       {...(name === undefined ? {} : { name })}
       {...(placeholder === undefined ? {} : { placeholder })}
       {...(defaultSelectedKey === undefined ? {} : { defaultSelectedKey })}
+      {...(selectedKey === undefined ? {} : { selectedKey })}
       {...(onSelectionChange === undefined
         ? {}
         : { onSelectionChange: (key) => onSelectionChange(String(key)) })}

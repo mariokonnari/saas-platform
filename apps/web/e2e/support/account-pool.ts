@@ -15,8 +15,8 @@ import { newAddress } from "./mail.js";
 // the file exists), so two tests can never get the same account, whichever worker and in whatever order. A test that finds every account
 // claimed fails with the message of `PoolEmpty`, never with a 429.
 
-/** How many accounts the global setup seeds. The suite claims 10 today (N401); the rest is headroom, and each costs one hash at setup. */
-export const ACCOUNT_POOL_SIZE = 16;
+/** How many accounts the global setup seeds. The suite claims 15 today (projects stop 6: 10 before it, N401, and five more: three in the projects journey, one per width in its accessibility walk); the rest is headroom, grown from 16 rather than any limit (N412), and each costs one hash at setup. */
+export const ACCOUNT_POOL_SIZE = 20;
 /** The display name of every pooled account (a worker does not need it from the setup: it is the same for all). */
 export const POOL_ACCOUNT_NAME = "E2E Person";
 export const POOL_VARIABLE = "E2E_ACCOUNT_POOL";

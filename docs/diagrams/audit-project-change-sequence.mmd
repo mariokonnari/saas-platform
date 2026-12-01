@@ -1,24 +1,32 @@
-%% A project change and its audit event AS BUILT in audit foundation stop 4 (notes N270 to N272): projects.create (rename and
-%% remove follow the same path) in the caller's transaction, with the event and its subjects written by ONE statement.
-%% packages/db/src/repositories/projects.ts and audit.ts; ADR 0010 rules 3 to 8, ADR 0002 rule 8, decisions D4 and D5.
+%% A project change and its audit event AS BUILT: audit foundation stop 4 (notes N270 to N272), and the projects step's stop 2 (N403):
+%% the one statement that can collide on the name runs in a SAVEPOINT, a taken name is a RESULT, and the event is written only after it.
+%% projects.create shown (rename follows the same path with updated_at = now(); remove has no savepoint).
+%% packages/db/src/repositories/projects.ts, handle.ts and audit.ts; ADR 0010 rules 3 to 8, ADR 0002 rule 8, ADR 0015, decisions D4 and D5.
 sequenceDiagram
     autonumber
-    participant Caller as API route (later) or test
+    participant Caller as API route (stop 3) or test
     participant Scope as withOrganization scope (runtime role)
     participant DB as PostgreSQL
 
     Caller->>Scope: projects.create({ name }, { correlationId })
     Note over Caller,Scope: the audit argument is required: leaving it out is a type error
     Scope->>DB: BEGIN (withOrganization, the VerifiedContext of one member)
-    Scope->>DB: INSERT INTO projects (organization from the context) RETURNING id
-    Scope->>Scope: check the event against the registry: project.created, ids only, no name
-    Scope->>DB: WITH event AS (INSERT INTO audit.audit_logs ... RETURNING id, occurred_at)<br/>INSERT INTO audit.audit_subjects SELECT ... FROM event JOIN users
-    Note over Scope,DB: one statement: locks audit_logs, then audit_subjects (the maintenance order)<br/>the time never leaves the database, the snapshot is read from users
-    alt any statement fails, the event included (rule 3)
-        DB-->>Scope: error (a SQLSTATE)
+    Scope->>DB: SAVEPOINT sp1 (inSavepoint, handle.ts)
+    Scope->>DB: INSERT INTO projects (organization from the context) RETURNING id<br/>(rename: UPDATE ... SET name, updated_at = now() WHERE organization, id)
+    alt 23505 on projects_organization_id_name_unique (the name is taken in this organization, case-sensitively)
+        Scope->>DB: ROLLBACK TO SAVEPOINT sp1: the transaction is NOT aborted
+        Scope-->>Caller: { ok: false, reason: "project_name_taken" }, and no event
+        Note over Caller,DB: the callback may go on, and its COMMIT is a real commit (the route answers 409, stop 3)
+    else the row is written
+        Scope->>DB: RELEASE SAVEPOINT sp1
+        Scope->>Scope: check the event against the registry: project.created, ids only, no name
+        Scope->>DB: WITH event AS (INSERT INTO audit.audit_logs ... RETURNING id, occurred_at)<br/>INSERT INTO audit.audit_subjects SELECT ... FROM event JOIN users
+        Note over Scope,DB: one statement: locks audit_logs, then audit_subjects (the maintenance order)<br/>the time never leaves the database, the snapshot is read from users
+        Scope-->>Caller: { ok: true, project }
+    end
+    alt any other failure: the statement (rolled back to the savepoint, then rethrown) or the event (rule 3)
         Scope->>DB: ROLLBACK, neither the project nor the event
         Scope-->>Caller: DataError with the operation and the SQLSTATE only
-    else
-        Scope->>DB: COMMIT, the project and exactly one event with its subject
-        Scope-->>Caller: the project
+    else the callback returns
+        Scope->>DB: COMMIT: the project and exactly one event with its subject (nothing for a refusal)
     end

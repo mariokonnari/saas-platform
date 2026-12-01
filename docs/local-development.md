@@ -349,7 +349,7 @@ The hand check of stop 6a: the identity in indigo, the app shell, creating and r
 |---|---|---|
 | 1 | Sign up with a new address, open the link from Mailpit (`http://127.0.0.1:8025`), choose a password (steps 1 to 5 of the section above). | Every auth page now stands on a **faint indigo wash** that fills the window, with the wordmark (an indigo square with a white S, and "SaaS platform") above a white panel holding the page. The buttons and links are **indigo**, not blue. |
 | 2 | Log in. | One `POST /api/auth/login` (`200`) and one `GET /api/organizations` (`200`, `{"organizations":[]}`). You land on **"Create an organization"** at `/organizations/new`, with a sentence that an invitation arrives as an email link, and links to "Your organizations" and "Your account". Focus is on the heading (press Tab once: the field is next). |
-| 3 | Press **Create organization** with the field empty; then type a name (for example `Ada's team`) and press it again. | Empty: "Enter a name for the organization." under the field, focus on the field, **no request**. With a name: one `POST /api/organizations` answering `201`, then the organization's page at `/organizations/<its id>`: the heading is the name, with an empty state "No projects yet". |
+| 3 | Press **Create organization** with the field empty; then type a name (for example `Ada's team`) and press it again. | Empty: "Enter a name for the organization." under the field, focus on the field, **no request**. With a name: one `POST /api/organizations` answering `201`, then the organization's page at `/organizations/<its id>`: the heading is the name, with an empty state "No projects yet", "Create the first project of this organization." and a **New project** button (projects stop 4). |
 | 4 | Look at the page around it (the shell). | On the left (above, on a narrow window): the wordmark; **Organization**, a select showing `Ada's team`; **Overview** (marked as the current page: indigo text on a light indigo tint) and **Settings**; a "Create an organization" link; and at the bottom your initials in an indigo circle beside a button with your name. In the Network tab: `GET /api/organizations/<id>/membership` answered `200` with your `permissions`, **before** the page appeared. |
 | 5 | Application tab, Local storage for `http://127.0.0.1:5180`. | **One** key, `saas.lastOrganization`, holding `{"userId":"…","organizationId":"<the id>"}` and nothing else (no name, no role, no token). Session storage is empty. |
 | 6 | Press **Settings**. | "Settings", a card "Name" with the field holding the name, and **Save name greyed out** with "Change the name to save it." beside it. One `GET /api/organizations/<id>/settings` (`200`). |
@@ -382,11 +382,39 @@ Go on from the table above, signed in as the owner of `Ada's studio`, with Mailp
 | 26 | Invite another address, then **Revoke** it (Cancel first, then confirm). Open its Mailpit link in the private window. | Revoke: a dialog starting on Cancel, then `DELETE …/invitations/<id>` answering `204` and "The invitation to ... is revoked. Its link no longer works." The link opens "This invitation cannot be used" with "This invitation link is not valid or has expired." and nothing else. |
 | 27 | Narrow the window to **390 px** and walk steps 15, 18 and 20 again. | Nothing scrolls sideways; each member row and invitation row wraps; the invite dialog fits the width; the focus ring is visible on every field, select and button. |
 
+### Projects (projects stop 4)
+
+Go on from the table above: the first window is you, the owner of `Ada's studio`; the private window is still signed in as the person you removed in step 25. *Written on 2026-11-27 from what the automated tests show (`apps/web/test/screens/projects.test.tsx` and `project.test.tsx`, against the fake API; `packages/db/test/api-projects.test.ts` for the real routes); not yet walked by hand. If a step does not answer as written, the step is wrong: say so.*
+
+| # | Do | You should see |
+|---|---|---|
+| 28 | As the owner, press **Overview**. Press **New project**, press **Create project** with the field empty, then type `Harbour plan` and create it. | `GET /api/organizations/<id>/projects` (`200`, `{"projects":[]}`) and "No projects yet". Empty: "Enter a name for the project." under the field, **no request**. Created: one `POST …/projects` answering `201`, the dialog closes, a green "The project Harbour plan is created.", and a table "Projects" with one row: the name as a link, an indigo **Created by you**, and the created and updated dates. The list is asked again (`GET …/projects`); the membership and your organizations are **not**. |
+| 29 | **New project** again with `Harbour plan`; then with `harbour plan`. | The first: the dialog stays open and the field says "Another project in this organization already has this name. Names are compared exactly, capital letters included." (`409 project_name_taken`). The second is created: names are case-sensitive (ADR 0015, a stated limit). |
+| 30 | Press **Harbour plan** in the table. | Its page at `/organizations/<id>/projects/<project id>`, focus on the heading "Harbour plan", an **All projects** link, the dates and the badge; a card "Name" with the field and **Save name greyed out** with "Change the name to save it."; a card "Delete" with a red **Delete this project** button. One `GET …/projects/<project id>` (`200`) carrying `canRename: true` and `canDelete: true`. |
+| 31 | Rename it to `Harbour plan, phase two` and press **Save name**. | One `PATCH …/projects/<project id>` (`200`, with `x-csrf-token`), a green "The project is renamed.", and the heading changes. **All projects**: the row shows the new name and a later "Updated" date only if the day changed. |
+| 32 | Invite the private window's address again as **Member** (Invitations), open the new Mailpit link in the private window and press **Accept invitation**. | The private window lands in `Ada's studio`, on its projects: both rows, **no** "Created by you" on either, and a **New project** button (a member may create). |
+| 33 | In the private window, create `Member project`; then open **Harbour plan, phase two**; then open **Member project**. | `Member project` has the badge. On `Harbour plan, phase two` the name is **plain text**: no field, no Save, no Delete (`canRename: false`, `canDelete: false` in its `GET`). On `Member project`: the rename field and Save, and still **no** Delete card (deleting is for admins and owners). |
+| 34 | Back as the owner, open **Harbour plan, phase two** and press **Delete this project**: first **Cancel** (or Escape), then again and confirm with the red **Delete project**. | A dialog "Delete this project?" with **focus on Cancel**; Cancel sends nothing. Confirmed: one `DELETE …/projects/<project id>` answering `204`, the projects list, and a toast at the bottom of the window: "The project Harbour plan, phase two is deleted.", which closes by itself after about five seconds (hover or focus keeps it). The row is gone; **no** `GET` of the deleted project follows. In the private window, opening its old address says "This project is not available. It may have been deleted." with **All projects**. |
+| 35 | Narrow the window to **390 px** and walk steps 28, 30 and 34 again; create a project with a very long name. | Nothing scrolls the page sideways (the table scrolls inside its own box), the long name wraps in the table and in the heading, the dialogs fit the width, the toast stays inside the window, and the focus ring is visible on every link, field and button. |
+
+### The audit log (projects stop 5)
+
+Go on from the table above: the first window is you, the owner of `Ada's studio`, who created, renamed and deleted a project and invited the private window's person (steps 28 to 34); the private window is that person, now a **member**. *Written on 2026-11-30 from what the automated tests show (`apps/web/test/screens/audit.test.tsx` against the fake API; `packages/db/test/api-audit-events.test.ts` for the real route); not yet walked by hand. If a step does not answer as written, the step is wrong: say so.*
+
+| # | Do | You should see |
+|---|---|---|
+| 36 | As the owner, look at the shell, then press **Audit log**. | **Audit log** is the last entry of the navigation. The page "Audit log", focus on its heading, the sentence "Who changed what in this organization, newest first. Newer events appear when you refresh.", the filters (Action, Actor, From, Before, **Apply filters**) with "Days and times on this page are in your browser's time zone (…)" naming your zone, and a table "Audit events, newest first" with When, Actor, Action and Target. In the Network tab: one `GET /api/organizations/<id>/audit-events` (no query string), one `GET …/projects` and one `GET …/members`, each `200`. |
+| 37 | Read the rows from the top. | Newest first, among others (steps 18 to 21 add more invitation rows): **Project deleted**, **Project renamed** and **Project created** of `Harbour plan, phase two`, all three with the target "A deleted project": it was deleted in step 34 and the log keeps ids only, so its names are gone (ADR 0015 D4 = B). **Project created** of `harbour plan` (yours) and of `Member project` (by the member), each with its CURRENT name. **Invitation accepted** (step 32), **Invitation created** and **Invitation revoked** (step 26), **Member removed** (step 25), **Role changed** (step 24: the screen does not show the roles, a stated limit), **Settings changed** (step 7, target "This organization"), and at the bottom **Member added** with you as actor and target (creating the organization made you its owner). A person shows their name with the address under it; an invitation shows the invited address. No cell is empty. |
+| 38 | Open **Action**, choose **Project renamed**, press **Apply filters**. | The address ends with `?action=project.renamed`, focus stays on **Apply filters**, one `GET …/audit-events?action=project.renamed`, and only "Project renamed" rows. Press the browser's **Back**: the previous list, and the Action field shows "Any action" again. Choose **Plan changed** and apply: "No matching events" and **Clear filters**, which brings every row back and empties the address. |
+| 39 | Choose a **From** day after today and apply; then clear it. Open **Actor**. | Nothing matches (the request carries `occurredFrom=` your local midnight in UTC, for example `…T22:00:00.000Z` in Athens in winter). The Actor list is "Anyone" and the current members with their addresses, with the sentence that only current members are listed (the person removed in step 25 and invited again is listed once, as a member now). |
+| 40 | **Load more:** this needs more than 50 events. Create projects until the log holds more than 50 (each create is one event), then reload the audit log. | Fifty rows and **Load more**. Press it: one more `GET …/audit-events?cursor=…`, the first fifty rows stay where they were and the older ones follow; at the end the button is gone and focus is on "That is the oldest event." With a filter applied, the request of Load more carries the filter AND the cursor. |
+| 41 | In the private window (the member), look at the shell; then type `http://127.0.0.1:5180/organizations/<the id>/audit`. Then narrow the owner's window to **390 px** and walk steps 36 and 38 again. | The member has **no Audit log** entry. The typed address shows "Audit log" with "Your role in this organization does not include its audit log. …" and **no** `GET …/audit-events`, `…/projects` or `…/members` request. At 390 px: the filters are one column, the table scrolls inside its own box (the page never scrolls sideways), every name wraps, and the focus ring is visible on every field, select and button. |
+
 **What the tests prove instead of a person:** an admin's view (no controls on the owner's and other admins' rows, only Member and Viewer offered), and a viewer's view (no addresses, no controls), in `apps/web/test/screens/members.test.tsx` and `invitations.test.tsx`; another account opening an invitation link (one sentence that never shows the invited address) and the log-in-and-come-back path of a verified address, in `test/screens/accept-invitation.test.tsx`.
 
 ## Run the browser tests (auth stop 8a)
 
-The real-browser suite (Playwright with Chromium, `apps/web/e2e`) walks the whole auth journey of the table above by itself, and since orgs-and-invites stop 7 the organizations journey too (`e2e/organizations.spec.ts`: an owner invites, the invitee registers from the emailed link in a second browser and joins, the owner changes their role and removes them, and their next request lands on the chooser), runs axe with colour contrast on every auth screen and every organization screen at 390 and 760 px, checks for a horizontal scroll and for a visible focus ring, and checks that focus moves to the new page's heading after a page change. It drives the **real** API, worker, database and Mailpit, and the **production build** of the web app (served by `vite preview` with the same `/api` proxy as the dev server); only the dev-only `/design` page is checked on a dev server, because it is not in the build. Nothing is faked.
+The real-browser suite (Playwright with Chromium, `apps/web/e2e`) walks the whole auth journey of the table above by itself, and since orgs-and-invites stop 7 the organizations journey too (and since projects stop 6 the projects journey, `e2e/projects.spec.ts`: a member, an admin and the owner, the team set up through the API, the audit log read, filtered and paged) (`e2e/organizations.spec.ts`: an owner invites, the invitee registers from the emailed link in a second browser and joins, the owner changes their role and removes them, and their next request lands on the chooser), runs axe with colour contrast on every auth screen and every organization screen at 390 and 760 px, checks for a horizontal scroll and for a visible focus ring, and checks that focus moves to the new page's heading after a page change. It drives the **real** API, worker, database and Mailpit, and the **production build** of the web app (served by `vite preview` with the same `/api` proxy as the dev server); only the dev-only `/design` page is checked on a dev server, because it is not in the build. Nothing is faked.
 
 **It is not part of `pnpm test`,** on purpose: it needs a browser binary, two free ports and Mailpit, it takes about two minutes, and ADR 0008 rule 4 keeps it in a job of its own in CI (the `e2e` job, auth stop 8b; see Continuous integration below), so a flaky browser cannot hide a red security suite. Its own support code (what each process receives, the link reader, the "no fixed sleeps" scan) is tested by `apps/web/test/e2e-support.test.ts`, and its database CLI by `packages/db/test/e2e-database.test.ts`, which are part of `pnpm test`.
 
@@ -408,15 +436,15 @@ The suite reads `ADMIN_DATABASE_URL` and the three role URLs from your environme
 **What you see.** No window opens (headless). After about 20 seconds of setup, one line per test, for example:
 
 ```text
-Running 43 tests using 1 worker
+Running 46 tests using 1 worker
   ok  1 [chromium] › e2e\accessibility.spec.ts:141:9 › at 390 px › sign-up: axe with colour contrast, no horizontal scroll, a focus ring on every Tab stop (2.6s)
   ...
-  ok 43 [chromium] › e2e\organizations.spec.ts:30:1 › the organizations journey: create, invite, the link in a second browser, register, join, change the role, remove, and the chooser (8.0s)
+  ok 46 [chromium] › e2e\projects.spec.ts:26:1 › the projects journey: a member creates, the admin renames and deletes, the owner reads the audit log, filters and loads more; a member has no audit log (12.2s)
 
 rate-limit budget of this run (from 127.0.0.1; D1 = A, N398):
   ... (the table of "The rate-limit budget" below)
 
-  43 passed (2.6m)
+  46 passed (2.9m)
 ```
 
 and exit code 0. A failure prints the step and the assertion, and keeps a **trace and a screenshot of that test only**. **Every run has an evidence folder of its own**, `reports/e2e/runs/<UTC time>-<random>/` (git-ignored, like all of `reports/`): `artifacts/` (the trace, the screenshot and `error-context.md` of each failed test), `logs/` (`api.log`, `worker.log` and `web.log` of that run) and `results.json`. A run that does not pass ends with "This run did not pass ... Its evidence is kept in <the folder>"; `reports/e2e/last-run.txt` names the latest folder whatever the result. No later run writes to or deletes an earlier run's folder, so delete old ones yourself when you no longer need them. Open a trace with `pnpm --filter "@saas/web" exec playwright show-trace <the trace.zip path it prints>`. (Before this, every run emptied one shared folder, and one failure of this stop lost its trace that way: brief, note N247.)
@@ -432,17 +460,17 @@ and exit code 0. A failure prints the step and the assertion, and keeps a **trac
 
 Each process starts from an empty environment plus `PATH` and the Windows system variables, so nothing else in your shell reaches it. The ports are not the development ones, so the suite runs beside `pnpm dev`; other free ports are set with `E2E_API_PORT`, `E2E_WEB_PORT` and `E2E_DESIGN_PORT`. At the end, **also when a test fails**, the teardown stops the four processes (on Windows `kill()` ends them at once; on Linux they get SIGTERM first), prints the rate-limit budget (below), drops the database and its template, and deletes from Mailpit the messages sent to this run's addresses (`e2e-<run>-...@e2e.example.test`) and no others. If the run is killed outright (the terminal closed), a process may be left holding its port (the next run then fails at once, naming the port: end it in Task Manager), and the database is swept by the next run once it is an hour old and unused.
 
-**The accounts: a seeded pool, one per test** (the projects step's housekeeping pull request; brief, notes N396 to N401). Every request of the suite comes from `127.0.0.1`, and the API allows 10 sign-ups an hour from one address, so the suite does not sign up an account for each test any more. Right after step 1 below, the setup seeds 16 verified accounts into the run's database with `e2e-database.js seed <run id>`: the addresses (with the run's tag) and run-time passwords go to its **standard input**, never on the command line; it hashes them with the API's own hasher (`apps/api/dist/test/support/hash-passwords.js`, run as its child, with no database URL) and stores each through the data layer's sign-up and verify functions. The test workers get only the addresses and passwords (`E2E_ACCOUNT_POOL`). A test that needs an account asks for the `account` fixture and gets one nobody else has (a claim file created exclusively in the run's folder); if all 16 are claimed, the test fails with "the account pool is empty ... Raise ACCOUNT_POOL_SIZE", never with a 429. Only the auth journey signs up through the form, and the production limits are unchanged.
+**The accounts: a seeded pool, one per test** (the projects step's housekeeping pull request; brief, notes N396 to N401). Every request of the suite comes from `127.0.0.1`, and the API allows 10 sign-ups an hour from one address, so the suite does not sign up an account for each test any more. Right after step 1 below, the setup seeds 20 verified accounts into the run's database with `e2e-database.js seed <run id>`: the addresses (with the run's tag) and run-time passwords go to its **standard input**, never on the command line; it hashes them with the API's own hasher (`apps/api/dist/test/support/hash-passwords.js`, run as its child, with no database URL) and stores each through the data layer's sign-up and verify functions. The test workers get only the addresses and passwords (`E2E_ACCOUNT_POOL`). A test that needs an account asks for the `account` fixture and gets one nobody else has (a claim file created exclusively in the run's folder); if all 16 are claimed, the test fails with "the account pool is empty ... Raise ACCOUNT_POOL_SIZE", never with a 429. Only the auth journey signs up through the form, and the production limits are unchanged.
 
 **The rate-limit budget.** Every call of the suite that uses up a per-address limit (log in, sign up, verify, forgot password, resend, reset, and the invitation link's preview and register) is made by a helper in `e2e/support/fixtures.ts` that first records it in the run's ledger. The call that would go past a limit is refused before it is sent, with a message that names the limit. At the end, the teardown reads what the API itself counted (the run's `rate_limits` rows), prints this table, and fails the run if any line's `ledger` and `measured` differ:
 
 ```text
 rate-limit budget of this run (from 127.0.0.1; D1 = A, N398):
 bucket                   limit  window  ledger  measured  headroom
-login-address            30     15 min  17      17        13
+login-address            30     15 min  22      22        8
 sign-up-address          10     60 min  1       1         9
 ...
-account pool: 10 of 16 claimed
+account pool: 15 of 20 claimed
 ```
 
 `headroom` is how many more calls of that kind one run may make. The table is also saved as `rate-budget.txt` in the run's folder. **When you add a test**, take the `account` fixture instead of signing up, and log in with `logInThroughScreen` or `submitLogin` (never a click on "Log in" yourself: `apps/web/test/e2e-pool-and-ledger.test.ts` finds that). If the teardown says a bucket's rows differ from the ledger, the message names the bucket: a call is being made that no helper declares.
@@ -727,6 +755,78 @@ Call Get "/organizations/$org/membership" $null $session2 $csrf2          # 404 
 | No email in Mailpit | The worker is not running, or ran before `ops migrate` created the `invitation.send` queue (its log says so). |
 | `400 invalid_or_expired_invitation` on the first preview | The token was not copied whole, or the invitation was revoked or has expired (7 days). |
 | `429 rate_limited` | A limit of ADR 0014: 20 invitations an hour per person, 50 a day per organization, 10 organizations a day per person, 30 link requests per 15 minutes per address. |
+
+## Try projects
+
+This walks the project routes ([ADR 0015](adr/0015-projects-and-audit-screen.md)) from **Windows PowerShell 5.1**: create, list, rename as the creator and as another member, and delete as an admin. *Written on 2026-11-27 from what the automated tests show (`packages/db/test/api-projects.test.ts`); not yet run by hand from start to end. If a step does not answer as written, the step is wrong: say so.*
+
+**Before you start.** Do "Try organizations and invitations" above up to and including step 7, and **stop before its step 8**, in the same PowerShell window: you need `Call`, `$org`, `$session` (you, the owner), and `$session2`, `$csrf2` and `$newId` (the invited person). The worker is not needed here.
+
+**1. Make the invited person a member again** (step 7 made them an admin). Should print `204`.
+
+```powershell
+Call Patch "/organizations/$org/members/$newId" @{ role = 'member' }
+```
+
+**2. As the owner, create a project, and see the list.** Should print `201` with `"createdByYou":true,"canRename":true,"canDelete":true`, then `200 {"projects":[...]}`. The same name again is `409 project_name_taken`; names are case-sensitive, so `'try project'` would be a different name.
+
+```powershell
+$created = Call Post "/organizations/$org/projects" @{ name = 'Try project' }; $created
+$projectId = ($created.Substring(4) | ConvertFrom-Json).id
+Call Get "/organizations/$org/projects"
+Call Post "/organizations/$org/projects" @{ name = 'Try project' }        # 409 project_name_taken
+```
+
+**3. As the member, list it.** Should print your project with `"createdByYou":false,"canRename":false,"canDelete":false`: a member sees every project, and the server says what they may do with each one.
+
+```powershell
+Call Get "/organizations/$org/projects" $null $session2 $csrf2
+```
+
+**4. As the member, rename the owner's project: refused.** Should print `403 {"error":{"code":"forbidden",...}}`, and the list still shows `Try project`. The member may rename only the projects they created.
+
+```powershell
+Call Patch "/organizations/$org/projects/$projectId" @{ name = 'Taken over' } $session2 $csrf2   # 403
+Call Get "/organizations/$org/projects/$projectId"                                           # still "Try project"
+```
+
+**5. As the member, create and rename their own project.** Should print `201`, then `200` with the new name and `"createdByYou":true`. The member cannot delete it (`403`): deleting is for admins and owners.
+
+```powershell
+$mine = Call Post "/organizations/$org/projects" @{ name = 'Member project' } $session2 $csrf2; $mine
+$mineId = ($mine.Substring(4) | ConvertFrom-Json).id
+Call Patch "/organizations/$org/projects/$mineId" @{ name = 'Member project, renamed' } $session2 $csrf2   # 200
+Call Delete "/organizations/$org/projects/$mineId" $null $session2 $csrf2                                 # 403
+```
+
+**6. As the owner, rename the member's project** (an owner or an admin renames any). Should print `200` with `"createdByYou":false`.
+
+```powershell
+Call Patch "/organizations/$org/projects/$mineId" @{ name = 'Renamed by the owner' }
+```
+
+**7. Make the member an admin, and delete as the admin.** Should print `204`, `204`, then `404` for the deleted project: the same `404` as an id that never existed or a project of another organization.
+
+```powershell
+Call Patch "/organizations/$org/members/$newId" @{ role = 'admin' }                          # 204
+Call Delete "/organizations/$org/projects/$projectId" $null $session2 $csrf2                 # 204
+Call Get "/organizations/$org/projects/$projectId"                                           # 404
+```
+
+**8. See the events.** As the owner, the audit log shows `project.created`, `project.renamed` and `project.deleted`, each with the project's id and never its name (ADR 0010 rule 14). The refused rename of step 4 and the 409 of step 2 recorded nothing.
+
+```powershell
+Call Get "/organizations/$org/audit-events"
+```
+
+You can now go back to step 8 of the section above (removing the invited person).
+
+| What you see | What it means |
+|---|---|
+| `403 forbidden` on a rename | A member renaming a project someone else created; a viewer gets it on every write. |
+| `404 not_found` | The id is not a project of this organization: it never existed, it was deleted, or it belongs to another organization. All three look the same. |
+| `409 project_name_taken` | Another project of this organization has exactly that name. |
+| `429 rate_limited` | ADR 0015 D3: 120 project writes (create, rename and delete together) an hour per person. |
 
 ## Checks
 

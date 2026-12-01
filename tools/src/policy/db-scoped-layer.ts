@@ -5,11 +5,14 @@ import path from "node:path";
 // style of db-sql-rules.ts. Neither can be a lint rule: lint has no types (note N23), and both are about WHERE a
 // call may appear, which is a property of the whole package.
 //
-//   transaction   `.transaction(` appears once in the package, as the one call inside `function runInTransaction` of database.ts
-//                 (register row 22). Drizzle's own transaction() leaks the pooled client when BEGIN fails
-//                 (issue #6241, note N64); `runInTransaction` checks the client out itself and releases it in
-//                 `finally`, so any other transaction would bring the leak back. The computed spelling
-//                 `["transaction"](` is the same call and is scanned too.
+//   transaction   `.transaction(` appears twice in the package: as the one call inside `function runInTransaction` of
+//                 database.ts (register row 22), and as the one call inside `function inSavepoint` of handle.ts (projects
+//                 step, stop 2). Drizzle's own transaction() on a pool leaks the client when BEGIN fails (issue #6241,
+//                 note N64); `runInTransaction` checks the client out itself and releases it in `finally`, so any other
+//                 top-level transaction would bring the leak back. `inSavepoint` is Drizzle's NESTED transaction on a
+//                 transaction it is given (a SAVEPOINT on the same client, no client taken), the one way to let a
+//                 statement fail without aborting the caller's transaction. A function of either name in any other file
+//                 allows nothing. The computed spelling `["transaction"](` is the same call and is scanned too.
 //   read-door     `readOnce` (handle.ts) is the one way to run a statement with no organization and outside a
 //                 transaction. It is imported by `verifyMembership` in context.ts and by nothing else
 //                 (register row 23): a second user would be a second unscoped read of tenant tables.
@@ -40,6 +43,11 @@ export interface ScopedFinding {
 }
 
 const DATABASE_FILE = "packages/db/src/database.ts";
+/** The files that may call `.transaction(` once, and the one function of each where that call must be. */
+const TRANSACTION_RUNNERS: ReadonlyMap<string, string> = new Map([
+  [DATABASE_FILE, "runInTransaction"],
+  ["packages/db/src/handle.ts", "inSavepoint"],
+]);
 /** The files that may mention readOnce: where it is defined and the one place that calls it. */
 const READ_DOOR_FILES = new Set(["packages/db/src/handle.ts", "packages/db/src/context.ts"]);
 
@@ -81,9 +89,9 @@ export function stripComments(source: string): string {
   return out;
 }
 
-/** The index range of the body of `function runInTransaction`, braces included, or undefined when it is absent. */
-function runnerBody(code: string): [number, number] | undefined {
-  const declaration = /\bfunction\s+runInTransaction\b/.exec(code);
+/** The index range of the body of `function <name>`, braces included, or undefined when it is absent. */
+function runnerBody(code: string, name: string): [number, number] | undefined {
+  const declaration = new RegExp(String.raw`\bfunction\s+${name}\b`).exec(code);
   if (!declaration) return undefined;
   const open = code.indexOf("{", declaration.index);
   if (open === -1) return undefined;
@@ -99,7 +107,8 @@ const TRANSACTION_CALL = /\.\s*transaction\s*\(|\[\s*["'`]transaction["'`]\s*\]\
 
 export function scanTransactions(file: string, text: string): ScopedFinding[] {
   const code = stripComments(text);
-  const runner = file === DATABASE_FILE ? runnerBody(code) : undefined;
+  const runnerName = TRANSACTION_RUNNERS.get(file);
+  const runner = runnerName === undefined ? undefined : runnerBody(code, runnerName);
   // The runner may make ONE call. A second one inside it is flagged like any other.
   let allowedLeft = runner ? 1 : 0;
   return [...code.matchAll(TRANSACTION_CALL)]

@@ -857,6 +857,13 @@ export const DB_EXCEPTIONS = [
       "The invitations repository inserts a new invitation with ONE raw statement that names only the four columns the runtime role may insert (organization_id, email, role, invited_by_user_id; migration 0007), with the sql tag and .execute(): Drizzle's insert names every column and sends DEFAULT, which the column grant refuses (42501). Its address comparisons are lower() on both sides, as the unique index is.",
   },
   {
+    file: "packages/db/src/repositories/projects.ts",
+    lifts: [RAW_SQL.tag],
+    register: 33,
+    reason:
+      "The projects repository sets updated_at to the database's now() in the rename with the sql tag (ADR 0015 D2 = A): the clock created_at defaults to, so one row never holds two clocks. Every statement is the query builder; the tag is used for that one fragment.",
+  },
+  {
     file: "packages/db/src/audit-maintenance.ts",
     lifts: [DB_CONNECTION.tag, RAW_CALL.tag],
     register: 29,

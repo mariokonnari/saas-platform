@@ -6,6 +6,7 @@ import {
   INVITATION_PENDING_CODE,
   LAST_OWNER_CODE,
   LOG_IN_TO_ACCEPT_CODE,
+  PROJECT_NAME_TAKEN_CODE,
 } from "@saas/shared";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { errorBody, type ErrorBody } from "../errors.js";
@@ -23,6 +24,8 @@ import { errorBody, type ErrorBody } from "../errors.js";
 //   log_in_to_accept               409 log_in_to_accept
 //   invalid_invitation             400 invalid_or_expired_invitation: every bad, expired, revoked, used or malformed token, one body
 //   invitation_for_another_account 403 invitation_for_another_account (D3), which never names the invited address
+//   project_name_taken             409 project_name_taken (ADR 0015): another project of this organization has the exact name; the body
+//                                  never repeats the name
 //   DataError INVALID_INPUT        400, the generic body (a value only the data layer refuses)
 
 export type Refusal =
@@ -35,7 +38,8 @@ export type Refusal =
   | "invitation_pending"
   | "log_in_to_accept"
   | "invalid_invitation"
-  | "invitation_for_another_account";
+  | "invitation_for_another_account"
+  | "project_name_taken";
 
 const fixed =
   (code: string, message: string) =>
@@ -71,6 +75,10 @@ const ANSWERS: Readonly<
   invitation_for_another_account: {
     status: 403,
     body: fixed(INVITATION_FOR_ANOTHER_ACCOUNT_CODE, "This invitation is for another account"),
+  },
+  project_name_taken: {
+    status: 409,
+    body: fixed(PROJECT_NAME_TAKEN_CODE, "A project with this name already exists"),
   },
 };
 

@@ -52,9 +52,10 @@ export async function expectCleanScreen(
   const axe = await axeFindings(page);
   expect(axe.colorContrastRan, "axe ran color-contrast").toBe(true);
   expect(axe.findings).toEqual([]);
-  expect(undecidedReasons(axe.undecided).filter((reason) => !accepted.includes(reason))).toEqual(
-    [],
-  );
+  expect(
+    undecidedReasons(axe.undecided).filter((reason) => !accepted.includes(reason)),
+    `undecided elements: ${axe.undecided.join(" | ")}`,
+  ).toEqual([]);
   expect(await overflowFindings(page)).toEqual([]);
   if (options.focusRing !== false) {
     const focus = await focusRingFindings(page);

@@ -25,32 +25,52 @@ import { useLocation } from "react-router";
 // shown at another key, or at any key after the first change, moves focus. React StrictMode runs an effect twice on mount in development,
 // with the same key, so the second run does not count as a change. The record lives in a provider (App.tsx), so each app, and each test,
 // starts with a first load of its own.
+//
+// A change of the QUERY STRING ALONE is not a page change (projects stop 5): the audit screen keeps its filters in the address, and applying
+// a filter makes a new history entry (a new key) on the same path. Focus then stays where the person is (the filter's button), instead of
+// jumping to the heading of a page that did not change. A change of the path, with or without a query string, still moves focus.
 
 interface PageChanges {
   firstKey: string | null;
   changed: boolean;
+  /** The history entry, and its path, that a page was last shown at. */
+  lastKey: string | null;
+  pathname: string | null;
 }
 
 const PageChangesContext = createContext<RefObject<PageChanges> | null>(null);
 
 export function PageFocusProvider({ children }: { children: ReactNode }) {
-  const changes = useRef<PageChanges>({ firstKey: null, changed: false });
+  const changes = useRef<PageChanges>({
+    firstKey: null,
+    changed: false,
+    lastKey: null,
+    pathname: null,
+  });
   return <PageChangesContext value={changes}>{children}</PageChangesContext>;
 }
 
 /** Moves focus to `heading` when this page is shown after a client-side page change. Outside a PageFocusProvider it does nothing. */
 export function useFocusOnPageChange(heading: RefObject<HTMLElement | null>): void {
   const changes = useContext(PageChangesContext);
-  const { key } = useLocation();
+  const { key, pathname } = useLocation();
   useEffect(() => {
     if (changes === null) return;
     const record = changes.current;
     if (record.firstKey === null) {
       record.firstKey = key;
+      record.lastKey = key;
+      record.pathname = pathname;
       return;
     }
     if (!record.changed && key === record.firstKey) return;
     record.changed = true;
+    // A NEW history entry on the SAME path is a change of the query string only: not a page change. (A page shown again at the same
+    // entry, as after "Try again", still gets focus, as before.)
+    const queryOnly = key !== record.lastKey && pathname === record.pathname;
+    record.lastKey = key;
+    record.pathname = pathname;
+    if (queryOnly) return;
     heading.current?.focus();
-  }, [changes, key, heading]);
+  }, [changes, key, pathname, heading]);
 }

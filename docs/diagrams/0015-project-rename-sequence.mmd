@@ -1,5 +1,7 @@
 %% ADR 0015 (2026-11-27): renaming a project, the first own-scoped route (project:update:own; ADR 0004 rules 3 and 8; decision D5 of the authorization foundation, N297).
-%% Source of the diagram embedded in docs/adr/0015-projects-and-audit-screen.md. Keep the two in sync.
+%% Source of the diagram embedded in docs/adr/0015-projects-and-audit-screen.md. The ADR's copy is the dated snapshot of 2026-11-27 (rule 10);
+%% this source is current: projects stop 3 (N404 R1) put the rate limit before the handler's parsing, where the limiter's preValidation hook
+%% runs, and stop 2 (N403) made a taken name roll back to its savepoint only.
 sequenceDiagram
     autonumber
     actor P as Person (browser)
@@ -18,8 +20,9 @@ sequenceDiagram
             H-->>P: 403, one fixed body
         else member, admin or owner
             H->>R: request.organization = the context, for this request only
+            Note over H,R: the limiter (preValidation, its own transaction): project-write-user, 429 over 120 an hour,<br/>counted after the hook admitted the caller, before the handler, so a refused body counts too
             R->>R: parse the body (400) and the id (404)
-            R->>DB: rate limit project-write-user (429), then withOrganization
+            R->>DB: withOrganization
             DB->>DB: projects.get(id), restricted by organization first
             alt no such project in this organization (another tenant's id included)
                 R-->>P: 404
@@ -30,7 +33,7 @@ sequenceDiagram
                 else allowed
                     R->>DB: projects.rename(id, name, audit)<br/>updated_at = now(), event project.renamed (ids only)
                     alt the name is taken in this organization (23505)
-                        R-->>P: 409 project_name_taken, the transaction rolled back
+                        R-->>P: 409 project_name_taken: rolled back to the savepoint, no event
                     else renamed
                         DB-->>R: the row, committed
                         R->>G: 200 with projectView(row, context)
