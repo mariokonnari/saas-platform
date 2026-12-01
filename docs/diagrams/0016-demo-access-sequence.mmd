@@ -1,0 +1,27 @@
+%% ADR 0016: trying the demo without signing up (the owner's decision D3 with its three guards, note N418). Planned for stop 6, not built.
+sequenceDiagram
+    autonumber
+    participant V as Visitor
+    participant W as Web app
+    participant A as API
+    participant DB as PostgreSQL
+    participant WK as Worker (pg-boss cron)
+    V->>W: Try as Owner, Admin, Member or Viewer
+    W->>A: POST /auth/demo-session with the role
+    alt the production setting does not enable the demo
+        A-->>W: 404, the route is not registered
+    else enabled
+        A->>A: CSRF layer 1, the per-address rate limit
+        A->>DB: find the demo user for that role, demo-flagged AND a member of the demo organization
+        alt not found or not flagged
+            A-->>W: one refusal, nothing created
+        else found
+            A->>DB: create a session (the same cookie and lifetimes as a login)
+            A-->>W: Set-Cookie __Host-sid, the demo organization
+        end
+    end
+    W-->>V: the demo organization, with "This demo resets every hour"
+    V->>A: change password or log out everywhere
+    A-->>V: refused for a demo user (tested), a plain log out still works
+    Note over WK,DB: Every hour, a job bound to the demo organization<br/>restores its seeded projects, members and invitations.<br/>The audit log is append-only, so the resets stay in it<br/>(note N417 R6, decided in stop 6)
+    Note over A,DB: Demo users have no password, so the login lockout and a password change cannot be used against them. Sign-up stays off behind its own setting (D4)

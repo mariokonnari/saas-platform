@@ -1,0 +1,13 @@
+%% ADR 0016: which host runs the public demo (the owner's decisions D1 and D2, 2026-12-01, note N418).
+flowchart TD
+    need["What the host must run<br/>an always-on worker (pg-boss polls, its cron needs a schedule true worker),<br/>the API with Caddy, managed PostgreSQL 17 or 18 (N10),<br/>two scheduled or one-off jobs under the migration role, backups"]
+    need --> free{"Free tier that runs<br/>all of it without sleeping?"}
+    free -->|"Render: web sleeps after 15 min, no free worker,<br/>free database deleted after 30 days"| no1["Rejected"]
+    free -->|"Koyeb: one web service, sleeps after 1 h"| no1
+    free -->|"Neon free as the database: 100 CU-hours,<br/>scale to zero cannot be disabled,<br/>a polling worker uses up the month"| no1
+    free -->|"Oracle Always Free VM: idle reclaim,<br/>limits halved in August 2026"| no1
+    free -->|"Northflank Sandbox: 2 services, 2 jobs,<br/>1 database, always on, backups included"| gate{"Stop 1, the gate:<br/>PostgreSQL version, CREATEROLE,<br/>cron counts as a job, cost against the allowance,<br/>max_connections"}
+    gate -->|"every check passes"| nf["Chosen: Northflank Sandbox (D1)"]
+    gate -->|"any check fails"| stop["Stop, and bring the owner<br/>the Railway Hobby fallback<br/>before anything depends on the host"]
+    nf --> topo["One origin: Caddy in the API container<br/>serves the SPA and strips /api (D6)"]
+    topo --> dom["A custom domain, bought by the owner (D2)<br/>needed for SPF, DKIM and DMARC"]

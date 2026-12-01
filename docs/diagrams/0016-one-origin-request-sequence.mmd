@@ -1,0 +1,21 @@
+%% ADR 0016: one request on the public site, as planned (D6, note N418). The hop count is measured in stop 4, not assumed.
+sequenceDiagram
+    autonumber
+    participant B as Browser
+    participant I as Host ingress
+    participant C as Caddy (API container)
+    participant A as API (Node)
+    participant DB as PostgreSQL
+    B->>I: GET /projects (a page of the SPA)
+    I->>C: same request, X-Forwarded-For client
+    C-->>B: index.html with CSP, HSTS, Referrer-Policy no-referrer, no-cache
+    B->>I: POST /api/organizations/:id/projects with Origin, Sec-Fetch-Site same-origin, X-CSRF-Token, cookie __Host-sid
+    I->>C: X-Forwarded-For client
+    Note over C: trusted_proxies keeps the ingress's X-Forwarded-For and appends the ingress address
+    C->>A: POST /organizations/:id/projects (the /api prefix stripped)
+    Note over A: socket is Caddy (hop 0), the ingress is hop 1, so request.ip is the client with TRUSTED_PROXY_HOPS 2
+    A->>A: CSRF layer 1 (same-origin only), session, layer 2 token, membership and permission
+    A->>DB: the write as saas_runtime, in one transaction with its audit event
+    DB-->>A: committed
+    A-->>B: 201 through Caddy and the ingress
+    Note over B,A: Separate app and api subdomains were rejected: the browser would send Sec-Fetch-Site same-site, which layer 1 refuses (ADR 0013 D3, note N417 R1)

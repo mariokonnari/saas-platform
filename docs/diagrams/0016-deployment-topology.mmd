@@ -1,0 +1,29 @@
+%% ADR 0016: the deployment, as planned (note N418). Not built yet: stops 1 to 9 of the going-public step build it.
+flowchart LR
+    browser["Browser<br/>one origin: https://app.domain"]
+    subgraph NF["Northflank project (Sandbox)"]
+        direction TB
+        ingress["Host ingress<br/>TLS, appends X-Forwarded-For"]
+        subgraph APIC["Service 1: the API container (one image)"]
+            direction TB
+            caddy["Caddy<br/>serves apps/web/dist<br/>sets CSP, HSTS, Referrer-Policy<br/>strips /api (N34)"]
+            api["Node: apps/api<br/>trusts 2 proxy hops<br/>runtime role only"]
+            caddy -->|"/api/* as /*"| api
+        end
+        worker["Service 2: apps/worker<br/>schedule true, runtime role<br/>SMTP verified at start"]
+        migrate["Job 1: ops migrate<br/>migration role<br/>before every rollout"]
+        partitions["Job 2: ops audit-partitions<br/>migration role, on a schedule<br/>exit 1 is an alarm"]
+        db[("Database add-on: PostgreSQL<br/>private, backups by the host<br/>roles made once by ops bootstrap")]
+        ingress --> caddy
+        api --> db
+        worker --> db
+        migrate --> db
+        partitions --> db
+    end
+    browser --> ingress
+    worker -->|"SMTP over TLS"| mail["Email provider<br/>sender domain with SPF, DKIM, DMARC"]
+    gh["GitHub Actions<br/>CI, then the deploy workflow"] -->|"image by commit SHA, then the host API"| NF
+    hc["Healthchecks.io<br/>pinged on success only"] -.->|"no ping in 26 h: email"| owner["The owner"]
+    partitions -.->|"ping on success"| hc
+    up["Uptime monitor<br/>/api/health and the page"] -.->|"down: email"| owner
+    operator["Operator machine<br/>ADMIN and ERASURE URLs,<br/>never stored on the host"] -.->|"temporary port-forward"| db

@@ -9,11 +9,11 @@ flowchart LR
     end
     subgraph P3["3. Teams"]
         direction TB
-        C0["Audit foundation, DONE<br/>(merged, 2e48204)<br/>S11, tables, partitions,<br/>writer, read and erasure"] --> C1["Authorization foundation, DONE<br/>(merged, d1ede4d)<br/>matrix, authorize function,<br/>route registry, audit read route"] --> C2["Orgs and invites, DONE<br/>(merged, b624c1d)<br/>identity, last owner,<br/>invitations, JobContext,<br/>shell and screens"] --> C3["Projects and audit UI, DONE<br/>(pending merge, ADR 0015)<br/>projectView, the five routes,<br/>the project and audit screens,<br/>the browser journey"]
+        C0["Audit foundation, DONE<br/>(merged, 2e48204)<br/>S11, tables, partitions,<br/>writer, read and erasure"] --> C1["Authorization foundation, DONE<br/>(merged, d1ede4d)<br/>matrix, authorize function,<br/>route registry, audit read route"] --> C2["Orgs and invites, DONE<br/>(merged, b624c1d)<br/>identity, last owner,<br/>invitations, JobContext,<br/>shell and screens"] --> C3["Projects and audit UI, DONE<br/>(merged, 18d04b3)<br/>projectView, the five routes,<br/>the project and audit screens,<br/>the browser journey"]
     end
     subgraph P4["4. Money and ship"]
         direction TB
-        D1["Stripe"] --> D2["Usage limits"] --> D3["Security hardening"] --> D4["Polish and deploy"]
+        D0["Going public, PLANNED<br/>(ADR 0016)<br/>host, one origin, CD,<br/>demo, email, operations"] --> D1["Stripe"] --> D2["Usage limits"] --> D3["Security hardening"] --> D4["Polish"]
     end
     P1 --> P2 --> P3 --> P4
     S[/"Optional stretch items<br/>(see the stretch list)"/]:::stretch -.-> P2
@@ -21,5 +21,5 @@ flowchart LR
     classDef stretch stroke-dasharray: 5 5
     classDef done fill:#d1fae5,stroke:#047857,color:#1f2937
     classDef pending fill:#fde68a,stroke:#b45309,color:#1f2937
-    class A1,A2,A3,A3b,A4,B1,B2,B3,C0,C1,C2 done
-    class C3 pending
+    class A1,A2,A3,A3b,A4,B1,B2,B3,C0,C1,C2,C3 done
+    class D0 pending

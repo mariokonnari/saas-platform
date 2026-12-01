@@ -1,0 +1,38 @@
+%% ADR 0016: continuous deployment from main, as planned (stop 5, note N418). Migrations run before the rollout and are never rolled back.
+sequenceDiagram
+    autonumber
+    participant M as main (a merged pull request)
+    participant CI as GitHub Actions CI
+    participant D as Deploy workflow (one at a time)
+    participant R as Image registry
+    participant H as Northflank
+    participant J as Job ops migrate
+    participant S as Smoke test
+    M->>CI: push to main
+    CI->>CI: check, guard, signals, e2e
+    alt any job red
+        CI-->>D: not started, nothing deployed
+    else all green
+        CI->>D: start with the commit SHA
+        D->>D: build the image (dist/src only, no dev or tests, checked)
+        D->>R: push the image tagged with the SHA
+        D->>H: run job ops migrate on the new image
+        H->>J: start, migration role
+        J-->>H: pg-boss schema, queues and cron, audit months ahead, exit code
+        alt migrate failed
+            H-->>D: failed, the running version is untouched
+            D-->>M: deploy failed, GitHub emails the owner
+        else migrate succeeded
+            D->>H: roll the API and the worker to the SHA
+            H->>H: health checks, the startup identity check, SMTP verify
+            D->>S: run against the public URL
+            S->>S: health, the headers, a foreign Origin gets 403, a demo session reads, a forged X-Forwarded-For moves no bucket
+            alt smoke failed
+                D->>H: roll the API and the worker back to the previous SHA
+                D-->>M: deploy failed and rolled back, GitHub emails the owner
+            else smoke passed
+                D-->>M: deployed
+            end
+        end
+    end
+    Note over J,H: Expand, then contract: each migration must work with the previous app version, so an app rollback is always safe
