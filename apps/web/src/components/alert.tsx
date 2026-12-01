@@ -47,7 +47,9 @@ export function Alert({ tone, title, children, ref }: AlertProps) {
       ) : tone === "success" ? (
         <Icon name="check" />
       ) : null}
-      <div className="flex flex-col gap-1">
+      {/* min-w-0 and wrap-anywhere: a long word (a project's name with no space) wraps inside the box instead of running past its
+          edge, found by the real-browser pass at 390 px (projects stop 6). */}
+      <div className="flex min-w-0 flex-col gap-1 wrap-anywhere">
         {title === undefined ? null : <p className="font-medium">{title}</p>}
         <p>{children}</p>
       </div>

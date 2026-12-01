@@ -20,7 +20,7 @@ sequenceDiagram
             H-->>P: 403, one fixed body
         else member, admin or owner
             H->>R: request.organization = the context, for this request only
-            Note over H,R: the limiter (preValidation, its own transaction): project-write-user, 429 over 120 an hour;<br/>counted after the hook admitted the caller, before the handler, so a refused body counts too
+            Note over H,R: the limiter (preValidation, its own transaction): project-write-user, 429 over 120 an hour,<br/>counted after the hook admitted the caller, before the handler, so a refused body counts too
             R->>R: parse the body (400) and the id (404)
             R->>DB: withOrganization
             DB->>DB: projects.get(id), restricted by organization first

@@ -414,7 +414,7 @@ Go on from the table above: the first window is you, the owner of `Ada's studio`
 
 ## Run the browser tests (auth stop 8a)
 
-The real-browser suite (Playwright with Chromium, `apps/web/e2e`) walks the whole auth journey of the table above by itself, and since orgs-and-invites stop 7 the organizations journey too (`e2e/organizations.spec.ts`: an owner invites, the invitee registers from the emailed link in a second browser and joins, the owner changes their role and removes them, and their next request lands on the chooser), runs axe with colour contrast on every auth screen and every organization screen at 390 and 760 px, checks for a horizontal scroll and for a visible focus ring, and checks that focus moves to the new page's heading after a page change. It drives the **real** API, worker, database and Mailpit, and the **production build** of the web app (served by `vite preview` with the same `/api` proxy as the dev server); only the dev-only `/design` page is checked on a dev server, because it is not in the build. Nothing is faked.
+The real-browser suite (Playwright with Chromium, `apps/web/e2e`) walks the whole auth journey of the table above by itself, and since orgs-and-invites stop 7 the organizations journey too (and since projects stop 6 the projects journey, `e2e/projects.spec.ts`: a member, an admin and the owner, the team set up through the API, the audit log read, filtered and paged) (`e2e/organizations.spec.ts`: an owner invites, the invitee registers from the emailed link in a second browser and joins, the owner changes their role and removes them, and their next request lands on the chooser), runs axe with colour contrast on every auth screen and every organization screen at 390 and 760 px, checks for a horizontal scroll and for a visible focus ring, and checks that focus moves to the new page's heading after a page change. It drives the **real** API, worker, database and Mailpit, and the **production build** of the web app (served by `vite preview` with the same `/api` proxy as the dev server); only the dev-only `/design` page is checked on a dev server, because it is not in the build. Nothing is faked.
 
 **It is not part of `pnpm test`,** on purpose: it needs a browser binary, two free ports and Mailpit, it takes about two minutes, and ADR 0008 rule 4 keeps it in a job of its own in CI (the `e2e` job, auth stop 8b; see Continuous integration below), so a flaky browser cannot hide a red security suite. Its own support code (what each process receives, the link reader, the "no fixed sleeps" scan) is tested by `apps/web/test/e2e-support.test.ts`, and its database CLI by `packages/db/test/e2e-database.test.ts`, which are part of `pnpm test`.
 
@@ -436,15 +436,15 @@ The suite reads `ADMIN_DATABASE_URL` and the three role URLs from your environme
 **What you see.** No window opens (headless). After about 20 seconds of setup, one line per test, for example:
 
 ```text
-Running 43 tests using 1 worker
+Running 46 tests using 1 worker
   ok  1 [chromium] › e2e\accessibility.spec.ts:141:9 › at 390 px › sign-up: axe with colour contrast, no horizontal scroll, a focus ring on every Tab stop (2.6s)
   ...
-  ok 43 [chromium] › e2e\organizations.spec.ts:30:1 › the organizations journey: create, invite, the link in a second browser, register, join, change the role, remove, and the chooser (8.0s)
+  ok 46 [chromium] › e2e\projects.spec.ts:26:1 › the projects journey: a member creates, the admin renames and deletes, the owner reads the audit log, filters and loads more; a member has no audit log (12.2s)
 
 rate-limit budget of this run (from 127.0.0.1; D1 = A, N398):
   ... (the table of "The rate-limit budget" below)
 
-  43 passed (2.6m)
+  46 passed (2.9m)
 ```
 
 and exit code 0. A failure prints the step and the assertion, and keeps a **trace and a screenshot of that test only**. **Every run has an evidence folder of its own**, `reports/e2e/runs/<UTC time>-<random>/` (git-ignored, like all of `reports/`): `artifacts/` (the trace, the screenshot and `error-context.md` of each failed test), `logs/` (`api.log`, `worker.log` and `web.log` of that run) and `results.json`. A run that does not pass ends with "This run did not pass ... Its evidence is kept in <the folder>"; `reports/e2e/last-run.txt` names the latest folder whatever the result. No later run writes to or deletes an earlier run's folder, so delete old ones yourself when you no longer need them. Open a trace with `pnpm --filter "@saas/web" exec playwright show-trace <the trace.zip path it prints>`. (Before this, every run emptied one shared folder, and one failure of this stop lost its trace that way: brief, note N247.)
@@ -460,17 +460,17 @@ and exit code 0. A failure prints the step and the assertion, and keeps a **trac
 
 Each process starts from an empty environment plus `PATH` and the Windows system variables, so nothing else in your shell reaches it. The ports are not the development ones, so the suite runs beside `pnpm dev`; other free ports are set with `E2E_API_PORT`, `E2E_WEB_PORT` and `E2E_DESIGN_PORT`. At the end, **also when a test fails**, the teardown stops the four processes (on Windows `kill()` ends them at once; on Linux they get SIGTERM first), prints the rate-limit budget (below), drops the database and its template, and deletes from Mailpit the messages sent to this run's addresses (`e2e-<run>-...@e2e.example.test`) and no others. If the run is killed outright (the terminal closed), a process may be left holding its port (the next run then fails at once, naming the port: end it in Task Manager), and the database is swept by the next run once it is an hour old and unused.
 
-**The accounts: a seeded pool, one per test** (the projects step's housekeeping pull request; brief, notes N396 to N401). Every request of the suite comes from `127.0.0.1`, and the API allows 10 sign-ups an hour from one address, so the suite does not sign up an account for each test any more. Right after step 1 below, the setup seeds 16 verified accounts into the run's database with `e2e-database.js seed <run id>`: the addresses (with the run's tag) and run-time passwords go to its **standard input**, never on the command line; it hashes them with the API's own hasher (`apps/api/dist/test/support/hash-passwords.js`, run as its child, with no database URL) and stores each through the data layer's sign-up and verify functions. The test workers get only the addresses and passwords (`E2E_ACCOUNT_POOL`). A test that needs an account asks for the `account` fixture and gets one nobody else has (a claim file created exclusively in the run's folder); if all 16 are claimed, the test fails with "the account pool is empty ... Raise ACCOUNT_POOL_SIZE", never with a 429. Only the auth journey signs up through the form, and the production limits are unchanged.
+**The accounts: a seeded pool, one per test** (the projects step's housekeeping pull request; brief, notes N396 to N401). Every request of the suite comes from `127.0.0.1`, and the API allows 10 sign-ups an hour from one address, so the suite does not sign up an account for each test any more. Right after step 1 below, the setup seeds 20 verified accounts into the run's database with `e2e-database.js seed <run id>`: the addresses (with the run's tag) and run-time passwords go to its **standard input**, never on the command line; it hashes them with the API's own hasher (`apps/api/dist/test/support/hash-passwords.js`, run as its child, with no database URL) and stores each through the data layer's sign-up and verify functions. The test workers get only the addresses and passwords (`E2E_ACCOUNT_POOL`). A test that needs an account asks for the `account` fixture and gets one nobody else has (a claim file created exclusively in the run's folder); if all 16 are claimed, the test fails with "the account pool is empty ... Raise ACCOUNT_POOL_SIZE", never with a 429. Only the auth journey signs up through the form, and the production limits are unchanged.
 
 **The rate-limit budget.** Every call of the suite that uses up a per-address limit (log in, sign up, verify, forgot password, resend, reset, and the invitation link's preview and register) is made by a helper in `e2e/support/fixtures.ts` that first records it in the run's ledger. The call that would go past a limit is refused before it is sent, with a message that names the limit. At the end, the teardown reads what the API itself counted (the run's `rate_limits` rows), prints this table, and fails the run if any line's `ledger` and `measured` differ:
 
 ```text
 rate-limit budget of this run (from 127.0.0.1; D1 = A, N398):
 bucket                   limit  window  ledger  measured  headroom
-login-address            30     15 min  17      17        13
+login-address            30     15 min  22      22        8
 sign-up-address          10     60 min  1       1         9
 ...
-account pool: 10 of 16 claimed
+account pool: 15 of 20 claimed
 ```
 
 `headroom` is how many more calls of that kind one run may make. The table is also saved as `rate-budget.txt` in the run's folder. **When you add a test**, take the `account` fixture instead of signing up, and log in with `logInThroughScreen` or `submitLogin` (never a click on "Log in" yourself: `apps/web/test/e2e-pool-and-ledger.test.ts` finds that). If the teardown says a bucket's rows differ from the ledger, the message names the bucket: a call is being made that no helper declares.

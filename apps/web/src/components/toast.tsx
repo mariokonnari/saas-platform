@@ -96,7 +96,8 @@ function ToastView({
         if (event.key === "Escape") close();
       }}
     >
-      <div className="flex flex-col">
+      {/* A long word wraps inside the toast (projects stop 6, as the Alert). */}
+      <div className="flex min-w-0 flex-col wrap-anywhere">
         <p className="text-body font-medium">{toast.title}</p>
         {toast.description === undefined ? null : (
           <p className="text-small text-muted">{toast.description}</p>

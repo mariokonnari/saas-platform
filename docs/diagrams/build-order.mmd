@@ -9,7 +9,7 @@ flowchart LR
     end
     subgraph P3["3. Teams"]
         direction TB
-        C0["Audit foundation, DONE<br/>(merged, 2e48204)<br/>S11, tables, partitions,<br/>writer, read and erasure"] --> C1["Authorization foundation, DONE<br/>(merged, d1ede4d)<br/>matrix, authorize function,<br/>route registry, audit read route"] --> C2["Orgs and invites, DONE<br/>(merged, b624c1d)<br/>identity, last owner,<br/>invitations, JobContext,<br/>shell and screens"] --> C3["Projects and audit UI,<br/>IN PROGRESS<br/>(plan approved, ADR 0015)<br/>stops 2 to 4 built: the data layer,<br/>projectView, the five routes,<br/>the project screens;<br/>next: the audit log screen"]
+        C0["Audit foundation, DONE<br/>(merged, 2e48204)<br/>S11, tables, partitions,<br/>writer, read and erasure"] --> C1["Authorization foundation, DONE<br/>(merged, d1ede4d)<br/>matrix, authorize function,<br/>route registry, audit read route"] --> C2["Orgs and invites, DONE<br/>(merged, b624c1d)<br/>identity, last owner,<br/>invitations, JobContext,<br/>shell and screens"] --> C3["Projects and audit UI, DONE<br/>(pending merge, ADR 0015)<br/>projectView, the five routes,<br/>the project and audit screens,<br/>the browser journey"]
     end
     subgraph P4["4. Money and ship"]
         direction TB

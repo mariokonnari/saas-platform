@@ -329,6 +329,85 @@ for (const width of WIDTHS) {
   });
 }
 
+// Projects stop 6: the screens of projects and the audit log (ADR 0015), at 390 and 760 px, with the same checks: axe INCLUDING colour
+// contrast, the horizontal scroll, and the focus ring (not inside an open modal). One walk per width, as a person moves through them: the
+// empty list, the create dialog, the list, a project's page, the delete dialog, the audit log with a filter applied, and the list with
+// the delete toast on screen.
+for (const width of WIDTHS) {
+  test.describe(`at ${width} px, the project screens and the audit log`, () => {
+    test.use({ viewport: { width, height: HEIGHT } });
+
+    test("the empty list, the create dialog, the list, a project's page, the delete dialog, and the audit log filtered", async ({
+      page,
+      stack,
+      account,
+    }) => {
+      test.setTimeout(180_000);
+      const SELECT = ["nonBmp"];
+      const MODAL = ["nonBmp", "bgOverlap", "elmPartiallyObscuring"];
+      await signIn(page, account);
+      const name = `A11y projects ${stack.runTag} ${width}`;
+      await createOrganization(page, name);
+      await expect(page.getByRole("heading", { name: "No projects yet" })).toBeVisible();
+      await expectCleanScreen(page, SELECT);
+
+      await page.getByRole("button", { name: "New project" }).click();
+      const dialog = page.getByRole("dialog", { name: "New project" });
+      await expect(dialog).toBeVisible();
+      await expectCleanScreen(page, MODAL, { focusRing: false });
+      // A long name with no space: the list and the heading must wrap it, not scroll sideways.
+      const project = `Harbour-${"x".repeat(60)}`;
+      await dialog.getByLabel(/^Project name/).fill(project);
+      await dialog.getByRole("button", { name: "Create project" }).click();
+      await expect(page.getByText(`The project ${project} is created.`)).toBeVisible();
+      await expectCleanScreen(page, SELECT);
+
+      await page.getByRole("link", { name: project, exact: true }).click();
+      await expect(title(page, project)).toBeVisible();
+      await expectCleanScreen(page, SELECT);
+
+      await page.getByRole("button", { name: "Delete this project" }).click();
+      await expect(page.getByRole("alertdialog", { name: "Delete this project?" })).toBeVisible();
+      await expectCleanScreen(page, MODAL, { focusRing: false });
+      await page.getByRole("button", { name: "Cancel" }).click();
+
+      await page
+        .getByRole("navigation", { name: "Organization" })
+        .getByRole("link", { name: "Audit log" })
+        .click();
+      await expect(title(page, "Audit log")).toBeVisible();
+      const form = page.getByRole("form", { name: "Filters" });
+      await form.getByRole("button", { name: /Action$/ }).click();
+      await page.getByRole("option", { name: "Project created", exact: true }).click();
+      await page.getByRole("button", { name: "Apply filters" }).click();
+      await expect(page).toHaveURL(/\/audit\?action=project\.created$/);
+      await expect(
+        page.getByRole("table", { name: "Audit events, newest first" }).locator("tbody tr"),
+      ).toHaveCount(1);
+      await expectCleanScreen(page, SELECT);
+
+      // Deleting the long-named project: the list with the toast on screen (a long word wraps inside the toast too).
+      await page
+        .getByRole("navigation", { name: "Organization" })
+        .getByRole("link", { name: "Overview" })
+        .click();
+      await page.getByRole("link", { name: project, exact: true }).click();
+      await expect(title(page, project)).toBeVisible();
+      await page.getByRole("button", { name: "Delete this project" }).click();
+      await page
+        .getByRole("alertdialog", { name: "Delete this project?" })
+        .getByRole("button", { name: "Delete project" })
+        .click();
+      await expect(page.getByText(`The project ${project} is deleted.`)).toBeVisible();
+      await expect(page.getByRole("heading", { name: "No projects yet" })).toBeVisible();
+      // Stated limit, the one more reason accepted here: the toast floats over the page, so axe cannot decide its text's background
+      // ("elmPartiallyObscuring", as for a modal). Its pair (text on surface) is held by the contrast test and the rendered-pair check of
+      // the toast's own tests; the wrap is held by test/components/long-words.test.tsx and seen in this run's screenshot.
+      await expectCleanScreen(page, [...SELECT, "elmPartiallyObscuring"]);
+    });
+  });
+}
+
 test.describe("the controls, on an organization screen", () => {
   test.use({ viewport: { width: 390, height: HEIGHT } });
 

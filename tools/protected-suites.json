@@ -329,6 +329,18 @@
       "minTests": 23
     },
     {
+      "name": "the projects list and a project's page: New project, rename and delete shown only where the permissions and the server's row flags say, hidden and never disabled, each beside the server's refusal (projects stop 4, R23; protected at the close-out, N414)",
+      "workspace": "apps/web",
+      "files": ["test/screens/projects.test.tsx", "test/screens/project.test.tsx"],
+      "minTests": 29
+    },
+    {
+      "name": "projectView: createdByYou, canRename and canDelete decided by authorize with the row, for every role, creator or not, and the project schemas (projects stop 2, ADR 0015; protected at the close-out, N414)",
+      "workspace": "packages/shared",
+      "files": ["src/projects-api.test.ts"],
+      "minTests": 15
+    },
+    {
       "name": "the invitations screen: hidden without invitation:read, revoke only where allowed, the invite dialog offering only the invitable roles and never owner, the 409s in words (orgs-and-invites stop 6b, N380 to N382; protected at the owner's approval, N386)",
       "workspace": "apps/web",
       "files": ["test/screens/invitations.test.tsx"],
