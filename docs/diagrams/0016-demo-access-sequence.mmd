@@ -1,11 +1,12 @@
 %% ADR 0016: trying the demo without signing up (the owner's decision D3 with its three guards, note N418). Planned for stop 6, not built.
+%% Amended 2026-12-04 (notes N425 and N427): the reset runs on wake and hourly while awake (the owner's choice O3 B). Living source; ADR 0016 keeps the 2026-12-01 version.
 sequenceDiagram
     autonumber
     participant V as Visitor
     participant W as Web app
     participant A as API
     participant DB as PostgreSQL
-    participant WK as Worker (pg-boss cron)
+    participant WK as Worker
     V->>W: Try as Owner, Admin, Member or Viewer
     W->>A: POST /auth/demo-session with the role
     alt the production setting does not enable the demo
@@ -20,8 +21,8 @@ sequenceDiagram
             A-->>W: Set-Cookie __Host-sid, the demo organization
         end
     end
-    W-->>V: the demo organization, with "This demo resets every hour"
+    W-->>V: the demo organization, with a sentence saying it resets when the demo wakes and every hour
     V->>A: change password or log out everywhere
     A-->>V: refused for a demo user (tested), a plain log out still works
-    Note over WK,DB: Every hour, a job bound to the demo organization<br/>restores its seeded projects, members and invitations.<br/>The audit log is append-only, so the resets stay in it<br/>(note N417 R6, decided in stop 6)
+    Note over A,WK: When the app wakes (the worker starts),<br/>and every hour while it stays awake (O3 B),<br/>a job bound to the demo organization restores<br/>its seeded projects, members and invitations.<br/>The audit log is append-only, so the resets stay in it<br/>(note N417 R6, decided in stop 6)
     Note over A,DB: Demo users have no password, so the login lockout and a password change cannot be used against them. Sign-up stays off behind its own setting (D4)

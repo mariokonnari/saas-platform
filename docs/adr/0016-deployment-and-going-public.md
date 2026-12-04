@@ -255,3 +255,137 @@ These five diagrams are this ADR's dated snapshot (CLAUDE.md rule 10); the livin
 "The demo runs on a free plan that gives me two always-on services, two jobs and a managed Postgres. The API container runs Caddy in front of Node: Caddy serves the React build and passes `/api` to the API with the prefix removed, so the browser sees one origin. That matters because my session cookie is a host-only `__Host-` cookie and my CSRF check accepts only same-origin requests; with separate `app.` and `api.` subdomains I would have had to weaken it. Every merge to main that passes CI builds an image, runs migrations as a separate, more privileged role, rolls out the API and the worker, and runs a smoke test against the live site; a failed smoke test rolls the app back, never the schema. At start-up the API refuses to run if it is connected as anything but its own least-privileged role. The demo lets you sign in as any of the four roles without a password, but only for flagged demo users in the demo organization; those users cannot change a password or log everyone out, and the organization resets every hour. What I gave up: a free plan can change its terms, so I checked its limits before depending on it and kept a paid fallback ready."
 
 **Περίληψη (Greek summary):** Το demo ανεβαίνει δωρεάν στο Northflank, με ένα origin: ο Caddy μέσα στο container του API σερβίρει την εφαρμογή και περνά το `/api` στο API, ώστε το cookie και ο έλεγχος CSRF να μείνουν όπως είναι. Κάθε merge στο main που περνά το CI κάνει migrate και μετά deploy, με smoke test και rollback της εφαρμογής (ποτέ του σχήματος). Το demo δίνει σύνδεση χωρίς κωδικό μόνο σε demo χρήστες του demo οργανισμού, το sign-up μένει κλειστό, και το κόστος είναι η εξάρτηση από ένα δωρεάν πλάνο, που ελέγχεται στο stop 1 με το Railway ως εναλλακτική.
+
+## Amendments
+
+### 2026-12-04: Render free, Neon free and GitHub Actions replace Northflank (D1 revised), and a landing page (D8)
+
+**Status of this amendment:** accepted by the owner on 2026-12-04, with the four choices answered: O1 A, O2 A, O3 B, O4 A (brief, note N427); the diagrams show the chosen options. No resource exists on any host. A Northflank account does exist: the owner signed up and added a card before this decision, and created no resource on it; the owner removes the card and logs the Northflank CLI out (N427). A first draft of this line said that no account existed; that was wrong.
+
+- **What it revises:** D1 (Northflank Sandbox behind the stop 1 gate, Railway as the fallback); D3's guard (3), "the demo resets every hour"; the topology, the deploy sequence and the hosting decision as drawn above; the database described as "private"; the required test "the worker's SMTP check at start". **Unchanged:** D2 (a custom domain, still needed to send email from our own domain), D4 (sign-up off), D6 (one origin, Caddy in the container), D7 (the history scan before the repository goes public), and every other required test.
+- **Why it was revisited:** the owner's decision of 2026-12-04 (brief, note N425). The record holds one fact that bears on it: the Options table above says Northflank's Sandbox needs a payment method, and the new stack is chosen so that none is needed (checked at sign-up, see below). The owner's full reasoning is not written in the record, so this sentence is a pointer, not the owner's words.
+
+Everyday analogy: the shop no longer rents a building that is always open. It now uses a free pop-up stand that folds itself away when nobody has passed for a quarter of an hour, and unfolds when the next visitor knocks, which takes about a minute. A poster on the street (the landing page) tells people what the shop is and starts unfolding the stand as soon as someone stops to read it. The jobs that must happen at fixed times (the stock-taking) no longer rely on someone being inside the stand: an outside service (GitHub Actions) comes round on a timetable with its own key.
+
+**The decision (the owner, 2026-12-04):**
+
+1. **Hosts:** Render free (one web service) for the app, Neon free for PostgreSQL, through Neon's **direct** endpoint (no pooler), and GitHub Actions for CI, the deploy and **every schedule**.
+2. **Schedules out of the container:** `ops migrate` (before each deploy) and `ops audit-partitions` (on a schedule) run in Actions, with the migration URL as an Actions secret; the migration URL is never in the app container. The demo reset runs on wake. `auth.cleanup` moves to wake or Actions (O2).
+3. **No uptime monitor.** A `robots.txt` on the app that disallows crawlers.
+4. **Email** through a provider's HTTP API, behind the existing mail interface (`Mailer` in `packages/core/src/mail/message.ts`; checked: it exists and its contract names no SMTP command, only a doc comment on `responseCode`).
+5. **D8, a landing page** on a free static host, as the link on the owner's CV: what the project is, screenshots or a short video, the key design points, links to the repository and the ADRs, and a "Try the live demo" button; the page starts waking the app on load and shows progress until it answers.
+6. **The card gate:** before anything depends on Render, confirm at sign-up that Render needs no card for a free web service; if it does, stop and tell the owner.
+
+**What each reason for the 2026-12-01 rejection becomes:**
+
+| Rejected on 2026-12-01 because | Now |
+|---|---|
+| Render: free web services sleep after 15 minutes | Accepted by the owner. The landing page wakes the app before the visitor clicks; nothing scheduled depends on the app being awake |
+| Render: no free background worker | The worker lives in the web service's container, under a supervisor (O1 A) |
+| Render: the free database is deleted after 30 days | Not used: the database is Neon |
+| Neon: 100 compute-hours a month, scale-to-zero cannot be disabled, a polling worker keeps it awake | The worker sleeps with the app, so Neon sleeps too. The risk moves: anything that keeps the app awake (a bot, a monitor) spends Neon's hours. That is why there is no uptime monitor, and why stop 1 caps Neon's compute at its smallest size |
+
+**Rule 16 findings on this decision** (brief, note N424, in full): (F1) the decision overrides D1's written rejections of Render and Neon, which is the owner's to do; this amendment is the record of it. (F2) ADR 0005 assumes a long-lived worker and note N229 has every worker run pg-boss's cron; on Render free the worker exists only while the app is awake, so jobs and crons run only then (O1, O2). (F3) "The demo reset runs on wake" contradicts D3's guard (3) as approved (N418): under steady traffic the app never sleeps, so a visitor's damage would last until 15 quiet minutes, not an hour; O3 restores the hour. (F4) The database is no longer private: Neon's endpoint is reachable from the internet and Neon's free plan is not known to offer an IP allow list (checked in stop 1), so TLS (`sslmode=verify-full`) and long random passwords are the barrier, and the migration URL sits in a GitHub environment limited to `main`. (F5) The worker's start check (exit 69) and the landing row "a wrong SMTP login (535) is a permanent failure" are written for SMTP; both are restated for an HTTP API (an authentication refusal at the start check). (F6) GitHub disables scheduled workflows in a public repository after 60 days without activity, so `ops audit-partitions` could stop silently once the repository is public: the Healthchecks.io dead-man ping stays (it is not an uptime monitor and does not wake the app), and the partitions are made six months ahead (`packages/db/src/audit-maintenance.ts`), so a missed run has months of slack. (F7) With the worker in the web container, a worker exit (69 at start, or a crash) takes the site down with it, and two Node processes, Caddy and argon2 share one small free instance; memory and one login's time are measured in stop 4. (F8) The landing page's wake request is cross-origin; `GET /health` is public and CSRF layer 1 skips GET (`apps/api/src/auth/guards.ts`), so a `no-cors` request needs no API change and no CORS header. (F9) The landing page links to the repository and its ADRs, which work only once the repository is public (D7), so it comes after the history scan. (F10) No fallback is named for Render or Neon; a failed check other than the card stops work and brings the owner options. (F11) The free plans' limits quoted here were not re-read on the web for this amendment (only those of 2026-12-01 in Sources above); every number the plan depends on is a check of stop 1.
+
+**The choices put to the owner** (rule 2), as they were presented; the answers follow the list:
+
+- **O1, where the worker runs on a free web service.** **A.** In the same container as Caddy and the API, as a third process under a small supervisor that stops the container when any child exits (D6 already puts two processes in it). **B.** Inside the API's Node process, started by a setting: one process and less memory, but it joins two lifecycles that ADR 0005 and `packages/core` keep apart, and it changes code. **C.** No worker on Render: Actions drains the queue on a schedule; emails (invitations, resets) would wait minutes to hours. **Recommendation: A. Strongest argument against:** a process supervisor in a container is what "one process per container" warns about; a half-dead container (the API up, the worker gone) is possible unless the supervisor really exits on any child's exit, which stop 3 must prove.
+- **O2, `auth.cleanup`.** **A.** Keep its pg-boss cron (every 10 minutes, note N229): it fires within 10 minutes of each wake and every 10 minutes while awake, with no code change and no new secret. **B.** An Actions schedule: it would need either the runtime URL in Actions as a second secret, or the cleanup run as the migration role, which owns the tables (`packages/db/grants-manifest.txt`) and so could do it, but which the brief's "Database roles" keeps for `ops migrate` and `ops audit-partitions` only; and it wakes Neon for rows nobody can use while the app sleeps. **Recommendation: A. Strongest argument against:** if the app is never woken, expired sessions stay in the table; they are refused anyway, so the cost is storage only.
+- **O3, the demo reset.** **A.** On wake only, as the owner wrote. **B.** On wake, and also hourly while awake (a pg-boss cron), which keeps D3's guard (3) and its sentence on the screen. **Recommendation: B. Strongest argument against:** an hourly reset can land in the middle of a visitor's session (already accepted in D3), and every reset adds audit events to the append-only log (N417 R6), more of them on a busy day.
+- **O4, the landing page's host.** **A.** GitHub Pages from this repository, deployed by Actions, after the repository is public (free Pages on a private repository is not available on a free account; checked in stop 9b). **B.** Cloudflare Pages or Netlify: works while the repository is private, but adds a vendor and an account. **Recommendation: A**, on the custom domain (D2) so the URL does not name a vendor. **Strongest argument against:** the landing page cannot go live before the repository is public.
+
+**The owner's answers (2026-12-04, brief, note N427):**
+
+- **O1 = A:** the worker runs in the web container, under a supervisor that stops the container when a process exits. The owner wrote "either process"; the container holds three (Caddy, the API, the worker), and O1 A as presented says "any child", so the supervisor and its test cover all three.
+- **O2 = A:** `auth.cleanup` keeps its pg-boss cron.
+- **O3 = B:** the demo resets on wake and hourly while awake, which keeps D3's guard (3) as approved (N418) and resolves F3.
+- **O4 = A:** GitHub Pages from this repository, on the custom domain, after the repository is public.
+- **F4, the database's barrier:** TLS with certificate verification (`sslmode=verify-full`), long random passwords, and an IP allow list if Neon's free plan offers one (a stop 1 check). Two limits, recorded and not acted on: from memory and not re-read, Neon has offered its IP allow list on paid plans only, so the check may find none; and even where one exists, the deploy and the partition workflow run on GitHub-hosted runners whose addresses come from large, changing ranges, and Render's outbound addresses are shared by its customers in a region, so a list that admits them also admits many others. TLS and the passwords stay the real barrier.
+
+**Required tests, changed** (the others above are unchanged): the worker's mail check at start: a wrong API key exits 69 and takes no job (replaces the SMTP check); `robots.txt` disallows every path and the app's responses carry `X-Robots-Tag: noindex`; with O1 A, killing any of the container's three processes (Caddy, the API, the worker) stops the container, and SIGTERM to the container drains both Node processes within `SHUTDOWN_TIMEOUT_MS`; the demo reset runs when the worker starts and on its hourly cron, and touches only the demo organization (O3 B); in production, a database URL without `sslmode=verify-full` is refused at start (F4); the deploy workflow runs `ops migrate` only on `main` and no pull-request workflow can read the environment secret (shown with a pull request from a branch); `ops audit-partitions` in Actions: a held read makes the run fail and the dead-man alarm reaches the owner (a documented dry run).
+
+**The revised stops** are in the brief (note N426): the card and the other host checks first, email before the first deploy (the worker cannot start without a working mailer, and with O1 A the site cannot start without the worker), and the landing page after the history scan.
+
+**Diagrams** of this amendment, a dated snapshot (CLAUDE.md rule 10); the living copies are the `.mmd` sources and the brief. The earlier diagrams above are not edited.
+
+The deployment as revised (source: [docs/diagrams/0016-deployment-topology.mmd](../diagrams/0016-deployment-topology.mmd)):
+
+```mermaid
+%% ADR 0016, amended 2026-12-04 (D1 revised, D8, notes N425 and N427): the deployment on Render free, Neon free and GitHub Actions, as planned. Not built yet.
+%% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's 2026-12-04 amendment.
+%% The 2026-12-01 version (Northflank) stays only in ADR 0016's Diagram section. The owner's answers (N427): O1 A, O2 A, O3 B, O4 A.
+flowchart LR
+    visitor["Visitor, from the CV link"]
+    subgraph PAGES["GitHub Pages from this repository, on the custom domain, once the repository is public (O4 A)"]
+        landing["Landing page (D8)<br/>what the project is, screenshots or a video,<br/>the key design points, links to the repository and ADRs,<br/>Try the live demo: starts waking the app on load"]
+    end
+    subgraph RENDER["Render free web service: one instance, sleeps after 15 min without requests"]
+        direction TB
+        ingress["Render ingress<br/>TLS, X-Forwarded-For (hop count measured, never assumed)"]
+        subgraph C["One container, one image: a supervisor stops it when any process exits (O1 A)"]
+            direction TB
+            caddy["Caddy<br/>serves apps/web/dist, CSP, HSTS, Referrer-Policy<br/>robots.txt disallows every crawler<br/>strips /api (N34)"]
+            api["Node: apps/api<br/>runtime role only, exit 78 otherwise"]
+            worker["Node: apps/worker (O1 A)<br/>runtime role, pg-boss polls only while awake<br/>the demo reset on wake and hourly while awake (D3, O3 B)<br/>auth.cleanup on its pg-boss cron, every 10 min while awake (O2 A)<br/>the mail API key checked at start"]
+            caddy -->|"/api/* as /*"| api
+        end
+        ingress --> caddy
+    end
+    subgraph NEON["Neon free project, direct endpoint, no pooler"]
+        db[("PostgreSQL 17 or 18 (N10)<br/>scales to zero when idle<br/>reachable from the internet: TLS with verify-full,<br/>long random passwords, an IP allow list<br/>only if the free plan offers one (N427)")]
+    end
+    subgraph GHA["GitHub Actions: every schedule lives here"]
+        ci["CI on main"]
+        deploy["Deploy workflow<br/>ops migrate, then the Render deploy,<br/>the smoke test, the rollback"]
+        partitions["Scheduled workflow<br/>ops audit-partitions, exit 1 is an alarm"]
+        secret[["Environment secret, main only:<br/>the migration URL, never in the container"]]
+    end
+    visitor --> landing
+    landing -->|"GET /api/health, no-cors, polled until it answers"| ingress
+    api --> db
+    worker --> db
+    ci --> deploy
+    secret -.-> deploy
+    secret -.-> partitions
+    deploy -->|"migration role"| db
+    partitions -->|"migration role"| db
+    deploy -->|"image by commit SHA, Render API"| ingress
+    worker -->|"HTTPS API behind the Mailer interface"| mail["Email provider<br/>our domain: SPF, DKIM, DMARC (D2)"]
+    partitions -.->|"ping on success"| hc["Healthchecks.io<br/>no ping in 26 h: email"]
+    hc -.-> owner["The owner"]
+    operator["Operator machine<br/>ADMIN and ERASURE URLs,<br/>never on Render or in Actions"] -.->|"direct endpoint, TLS"| db
+```
+
+The landing page wakes the demo (source: [docs/diagrams/0016-landing-wake-sequence.mmd](../diagrams/0016-landing-wake-sequence.mmd)):
+
+```mermaid
+%% ADR 0016, amended 2026-12-04 (D8, notes N425 and N427): the landing page wakes the sleeping demo. Planned for stop 9b, not built.
+%% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's 2026-12-04 amendment.
+sequenceDiagram
+    autonumber
+    participant V as Visitor
+    participant L as Landing page (GitHub Pages, O4 A)
+    participant R as Render ingress
+    participant C as Container (Caddy, API, worker)
+    participant N as Neon
+    V->>L: opens the link from the CV
+    L-->>V: the page, with "Waking the live demo" and a progress bar
+    loop every few seconds, until an answer or a time limit
+        L->>R: GET app origin /api/health, mode no-cors, no cookies
+        alt the service is asleep
+            R->>C: start the instance (the cold start, measured in stop 4)
+            C->>N: the startup identity check wakes the database
+            N-->>C: connected as the runtime role
+            Note over C: the worker starts: the demo reset (D3, O3 B), then hourly while awake, and auth.cleanup's cron within 10 min (O2 A)
+        end
+        R-->>L: an opaque answer (status unreadable) or a network error
+    end
+    L-->>V: "Try the live demo" enabled
+    V->>R: the button opens the app on its own origin
+    Note over L,R: No API change: GET /health is public and CSRF layer 1 skips GET (apps/api/src/auth/guards.ts), so no CORS header is added. An opaque answer proves only that something answered. Stop 4 measures whether Render answers before the app is up
+    Note over L,V: Past the time limit the page says the demo is still starting and offers the link anyway
+```
+
+**How I'd explain this in an interview:** "The demo costs nothing and needs no card: one Render free web service runs a single container with Caddy, the API and the worker, and the database is Neon's free Postgres. Both sleep when nobody is using them, so the link on my CV goes to a static landing page that explains the project and starts waking the app the moment it loads. Nothing that has to happen on time depends on the app being awake: migrations run from GitHub Actions before each deploy, and the audit log's partition maintenance runs there on a schedule, both with the migration role's URL as an Actions secret that the running app never holds. A dead-man ping tells me if that schedule stops, because GitHub disables schedules in quiet public repositories. The cost of free: a cold start of up to a minute, a database reachable from the internet behind TLS and passwords, and one small instance shared by everything."
+
+**Περίληψη (Greek summary):** Το Northflank αντικαθίσταται από Render free (ένα container με Caddy, API και worker), Neon free (direct endpoint) και GitHub Actions για CI, deploy και κάθε προγραμματισμένη εργασία, με το migration URL μόνο ως secret στο Actions. Η εφαρμογή κοιμάται όταν δεν χρησιμοποιείται, γι' αυτό ένα στατικό landing page (ο σύνδεσμος του CV) την ξυπνά μόλις φορτώσει. Δεν υπάρχει uptime monitor, το `robots.txt` απαγορεύει τους crawlers και το email πάει μέσω HTTP API πίσω από το υπάρχον `Mailer`. Ο owner επέλεξε O1 A (ο worker στο ίδιο container, με supervisor που το σταματά όταν πέσει οποιαδήποτε διεργασία), O2 A, O3 B (reset στο ξύπνημα και κάθε ώρα) και O4 A (GitHub Pages), και για τη βάση TLS με έλεγχο πιστοποιητικού, μεγάλους τυχαίους κωδικούς και IP allow list αν το δωρεάν πλάνο το προσφέρει. Υπάρχει λογαριασμός στο Northflank με κάρτα, χωρίς κανένα resource· ο owner αφαιρεί την κάρτα. Πριν εξαρτηθεί οτιδήποτε από το Render, ελέγχεται ότι δεν ζητά κάρτα.

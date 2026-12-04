@@ -1,29 +1,43 @@
-%% ADR 0016: the deployment, as planned (note N418). Not built yet: stops 1 to 9 of the going-public step build it.
+%% ADR 0016, amended 2026-12-04 (D1 revised, D8, notes N425 and N427): the deployment on Render free, Neon free and GitHub Actions, as planned. Not built yet.
+%% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's 2026-12-04 amendment.
+%% The 2026-12-01 version (Northflank) stays only in ADR 0016's Diagram section. The owner's answers (N427): O1 A, O2 A, O3 B, O4 A.
 flowchart LR
-    browser["Browser<br/>one origin: https://app.domain"]
-    subgraph NF["Northflank project (Sandbox)"]
+    visitor["Visitor, from the CV link"]
+    subgraph PAGES["GitHub Pages from this repository, on the custom domain, once the repository is public (O4 A)"]
+        landing["Landing page (D8)<br/>what the project is, screenshots or a video,<br/>the key design points, links to the repository and ADRs,<br/>Try the live demo: starts waking the app on load"]
+    end
+    subgraph RENDER["Render free web service: one instance, sleeps after 15 min without requests"]
         direction TB
-        ingress["Host ingress<br/>TLS, appends X-Forwarded-For"]
-        subgraph APIC["Service 1: the API container (one image)"]
+        ingress["Render ingress<br/>TLS, X-Forwarded-For (hop count measured, never assumed)"]
+        subgraph C["One container, one image: a supervisor stops it when any process exits (O1 A)"]
             direction TB
-            caddy["Caddy<br/>serves apps/web/dist<br/>sets CSP, HSTS, Referrer-Policy<br/>strips /api (N34)"]
-            api["Node: apps/api<br/>trusts 2 proxy hops<br/>runtime role only"]
+            caddy["Caddy<br/>serves apps/web/dist, CSP, HSTS, Referrer-Policy<br/>robots.txt disallows every crawler<br/>strips /api (N34)"]
+            api["Node: apps/api<br/>runtime role only, exit 78 otherwise"]
+            worker["Node: apps/worker (O1 A)<br/>runtime role, pg-boss polls only while awake<br/>the demo reset on wake and hourly while awake (D3, O3 B)<br/>auth.cleanup on its pg-boss cron, every 10 min while awake (O2 A)<br/>the mail API key checked at start"]
             caddy -->|"/api/* as /*"| api
         end
-        worker["Service 2: apps/worker<br/>schedule true, runtime role<br/>SMTP verified at start"]
-        migrate["Job 1: ops migrate<br/>migration role<br/>before every rollout"]
-        partitions["Job 2: ops audit-partitions<br/>migration role, on a schedule<br/>exit 1 is an alarm"]
-        db[("Database add-on: PostgreSQL<br/>private, backups by the host<br/>roles made once by ops bootstrap")]
         ingress --> caddy
-        api --> db
-        worker --> db
-        migrate --> db
-        partitions --> db
     end
-    browser --> ingress
-    worker -->|"SMTP over TLS"| mail["Email provider<br/>sender domain with SPF, DKIM, DMARC"]
-    gh["GitHub Actions<br/>CI, then the deploy workflow"] -->|"image by commit SHA, then the host API"| NF
-    hc["Healthchecks.io<br/>pinged on success only"] -.->|"no ping in 26 h: email"| owner["The owner"]
-    partitions -.->|"ping on success"| hc
-    up["Uptime monitor<br/>/api/health and the page"] -.->|"down: email"| owner
-    operator["Operator machine<br/>ADMIN and ERASURE URLs,<br/>never stored on the host"] -.->|"temporary port-forward"| db
+    subgraph NEON["Neon free project, direct endpoint, no pooler"]
+        db[("PostgreSQL 17 or 18 (N10)<br/>scales to zero when idle<br/>reachable from the internet: TLS with verify-full,<br/>long random passwords, an IP allow list<br/>only if the free plan offers one (N427)")]
+    end
+    subgraph GHA["GitHub Actions: every schedule lives here"]
+        ci["CI on main"]
+        deploy["Deploy workflow<br/>ops migrate, then the Render deploy,<br/>the smoke test, the rollback"]
+        partitions["Scheduled workflow<br/>ops audit-partitions, exit 1 is an alarm"]
+        secret[["Environment secret, main only:<br/>the migration URL, never in the container"]]
+    end
+    visitor --> landing
+    landing -->|"GET /api/health, no-cors, polled until it answers"| ingress
+    api --> db
+    worker --> db
+    ci --> deploy
+    secret -.-> deploy
+    secret -.-> partitions
+    deploy -->|"migration role"| db
+    partitions -->|"migration role"| db
+    deploy -->|"image by commit SHA, Render API"| ingress
+    worker -->|"HTTPS API behind the Mailer interface"| mail["Email provider<br/>our domain: SPF, DKIM, DMARC (D2)"]
+    partitions -.->|"ping on success"| hc["Healthchecks.io<br/>no ping in 26 h: email"]
+    hc -.-> owner["The owner"]
+    operator["Operator machine<br/>ADMIN and ERASURE URLs,<br/>never on Render or in Actions"] -.->|"direct endpoint, TLS"| db

@@ -76,7 +76,7 @@ Four phases, each step is one reviewable unit of work. The decisions (ADRs 0001 
    - **Jobs and email: done and merged** (`97cbed7`; plan approved 2026-11-02; all seven sub-steps built on `feat/jobs-and-email`; "Jobs and email decision notes (step f)" below): production use of pg-boss behind a facade inside `packages/db`, the worker with retries and a dead-letter queue, and a `Mailer` interface with an SMTP adapter and a local mail catcher (Mailpit). **The recurring session cleanup moves to the auth step** (it needs the `sessions` table; note N148), and the production email provider is decided at the deploy step (note N147).
    - **Auth: done and merged** (`2ec2085`; every stop, 1a to 8b, built; stop 7 checked by hand in a browser. *This line said "stop 8 next" after the merge; corrected at the audit foundation's stop 0, note N255 R7*) (plan approved 2026-11-06; decisions D1 to D10 in [ADR 0013](adr/0013-auth-mechanics.md); notes N188 to N243). Stop 3 is split: **3a** the guards that need no session (the 14-day dependency rule as policy, the route policy, the headers, the logging rules, the caller rule, the password warm-up, the session settings), **3b** the cookies, sessions and CSRF. Nine stops on `feat/auth`: **0** the documents; **1** the data model (`user_credentials`, `sessions`, `auth_tokens`, `rate_limits`, the grants, the scope repositories); **2** passwords (argon2id, built into Node); **3** the API spine (cookies, sessions, CSRF, the route-policy minimum, the `.child(` lint rule); **4** rate limiting in Postgres; **5** the flows and emails; **6** the first real cron (expired sessions, tokens and rate-limit windows, registered by `ensureQueues`); **7** the web screens and the router; **8** Playwright, the `e2e` job and the real-browser accessibility pass. "Verification" is email-address verification, and the password is set when the emailed link is used. Out of scope: organization and membership writes, invitations, role enforcement beyond "authenticated", projects, audit tables, Stripe, OAuth, two-factor sign-in.
 3. **Teams:** audit foundation (verifying the partitioning behavior first; **done and merged: the squash commit `2e48204` (pull request #11) is the whole audit foundation, stops 1 to 8, although its title names only its first commit (note N290); plan approved 2026-11-13, stop 0 (docs) done, stop 1 (S11 and the A1 re-proof), stop 2 (migration `0005_audit`: the schema, the tables, the triggers and the grants) stop 3 (`ops audit-partitions`: months ahead, retention, the alarms, the DEFAULT repair) stop 4 (the event registry, `scope.audit.record`, the audited project writes) stop 5 (`scope.audit.list`: keyset paging, filters, "details expired", the leak suite's read attacks) stop 7 (`ops erasure`: one person's snapshots, one organization at a time) and stop 8 (the close-out: eight more protected suites, the record made consistent, the interview section) built on `feat/audit-foundation`, stop 6 dropped (D2 = A); "Audit foundation decision notes (step h)" below, notes N255 to N283**), authorization foundation (**done and merged: the squash commit `d1ede4d` is the whole step, every stop, 0 to 4 (*this line said "pending merge" until 2026-11-20, note N322 F1*); plan approved 2026-11-17, stop 0 (docs) done, stop 1 built (the matrix, `authorize`, the role-assignment rules and the role-name lint ban, notes N300 and N301); stop 2 built (the registry's `organization` policy, the organization group and its `preParsing` membership and permission hook, the registration refusals, HEAD and OPTIONS, `verifyMembership` wrapped and gated, the cast lint, the lifetime scan, the ADR 0011 amendment of 2026-11-19; notes N303 to N308); stop 3 built (the audit log read route, `GET /organizations/:organizationId/audit-events` behind `audit:read`, through the child API with real sessions, and the cross-tenant attacks generated from the registry; notes N309 to N313), which reverses N273's placement; stop 4 built (S8 and S9 retired with a mapping of every assertion to its real test, S10 kept for the Stripe step; three more protected suites; the record made true; the interview section; notes N315 to N319); "Authorization foundation decision notes (step i)" below, notes N296 to N319**), orgs and invites (**done and merged: the squash commit `b624c1d` (2026-11-27) is the whole step, stops 0 to 7; before the branch was deleted its tip's tree was compared with `main`'s, both `eaa8bcf8ce295f8e373f15472d52860ae79f387f` (N397 R1); *this line said "pending merge" until 2026-11-27, N397 R1*; plan approved 2026-11-20 with decisions D1 to D15 (N323), stop 0 (docs) done; stop 1 (the visual identity, proposal B, as a preview on `/design` only; notes N327 to N333) built; approved 2026-11-23; stop 2 (the `tools` default timeout, the name redaction, migrations `0006` and `0007`, the foreign-key index test, the frozen list, the audit target check; notes N334 to N339) built; stop 3 (migration `0008`, the membership writes under the organization lock, the last-owner rule, rename, `withUser` with create and list my organizations, the three pending reads wrapped, the forced races; notes N341 to N346) built; stop 4a (invitations in the organization scope, the `JobContext`, the first tenant job), stop 4b (accept, register with the adoption, the invitee erasure), stop 5 (the API), stop 6a (the identity made the app's, TanStack Query, the shell, the landing, create and settings), stop 6b (members, invitations, the accept page, the server-computed actions) and stop 7 (the browser journey, the close-out) built, notes N348 to N392; [ADR 0014](adr/0014-organizations-and-invitations.md); "Orgs and invites decision notes (step j)" below, notes from N322**), projects (API/UI) and the audit log's UI (its API route moved to the authorization foundation, N297; **done and merged: the squash commit `18d04b3` is the whole step, stops 0 to 6 (*this line said "pending merge" until 2026-12-01, N417 R2*); plan approved 2026-11-27 with decisions D0 to D5 (N398), [ADR 0015](adr/0015-projects-and-audit-screen.md); stop 0 (docs, straight to `main`) done; the housekeeping pull request `chore/e2e-account-pool` (the compose restart policy, the seeded account pool, the rate-limit ledger) **merged as `9389071` (pull request #15; N400, N401; this line said "pending review and merge" until N402)**; `feat/projects-and-audit-ui` created from it; stop 2 (the data layer and shared: the frozen list emptied, `updated_at` from `now()`, `project_name_taken` through a savepoint, `projectView`) committed as `d1e2bcf` (N402, N403); stop 3 (the API: the five routes, the own-scoped rename, `409 project_name_taken`, `project-write-user`, the HTTP tests of N308's row, the leak attacks, the shared-path row closed) committed as `5302a5b` (N404, N405); stop 4 (the project screens: the list, create, a project's page with rename and delete, the toast) committed as `097bfb6` (N406 to N408); stop 5 (the audit log's screen) committed as `9a4f834` (N409 to N411); stop 6 (the browser journey, the accessibility pass, the close-out) **built and approved (N412 to N416)**; *this line said stops 2 to 4 were "pending review" after their commits until N414*; "Projects and audit UI decision notes (step k)" below, notes from N397**). **With it, the Teams phase is complete and merged.**
-4. **Money and ship:** **going public first** (the owner's decision at Milestone 2, 2026-12-01, N418; [ADR 0016](adr/0016-deployment-and-going-public.md); "Going public decision notes (step l)" below: a live demo of what exists, deployed continuously from `main`; plan approved 2026-12-01 with decisions D1 to D7; stop 0 (docs) done), then Stripe, usage limits, security hardening and polish, each deployed as it lands. *Until 2026-12-01 this line read "Stripe, usage limits, security hardening, polish and deploy" (N417 R3).*
+4. **Money and ship:** **going public first** (the owner's decision at Milestone 2, 2026-12-01, N418; [ADR 0016](adr/0016-deployment-and-going-public.md); "Going public decision notes (step l)" below: a live demo of what exists, deployed continuously from `main`; plan approved 2026-12-01 with decisions D1 to D7; stop 0 (docs) done; hosts amended 2026-12-04, N425, approved with O1 to O4 answered, N427), then Stripe, usage limits, security hardening and polish, each deployed as it lands. *Until 2026-12-01 this line read "Stripe, usage limits, security hardening, polish and deploy" (N417 R3).*
 
 ```mermaid
 flowchart LR
@@ -94,7 +94,7 @@ flowchart LR
     end
     subgraph P4["4. Money and ship"]
         direction TB
-        D0["Going public, PLANNED<br/>(ADR 0016)<br/>host, one origin, CD,<br/>demo, email, operations"] --> D1["Stripe"] --> D2["Usage limits"] --> D3["Security hardening"] --> D4["Polish"]
+        D0["Going public, PLANNED<br/>(ADR 0016)<br/>host, one origin, CD,<br/>demo, email, operations,<br/>landing page"] --> D1["Stripe"] --> D2["Usage limits"] --> D3["Security hardening"] --> D4["Polish"]
     end
     P1 --> P2 --> P3 --> P4
     S[/"Optional stretch items<br/>(see the stretch list)"/]:::stretch -.-> P2
@@ -286,7 +286,7 @@ The order is fixed. Options are always presented first and the owner chooses (se
 | 0013 | [Auth mechanics: passwords, sessions, CSRF, tokens and rate limits](adr/0013-auth-mechanics.md) | Accepted (2026-11-06). Number 0012 stays reserved for cross-organization maintenance (register row 8) |
 | 0014 | [Organizations and invitations](adr/0014-organizations-and-invitations.md) | Accepted (2026-11-20): the last owner by a row lock on the organization, invitation tokens, register by invitation (with an unverified account adopted), the tenant `JobContext`'s first job, the audit target check, the invitee snapshot and its erasure, member emails for owners and admins only, `organization:delete` later; amended 2026-11-23 (stop 2: two migrations and the grants; stop 3: the membership writes; stop 4a: invitations, the `JobContext`, the first tenant job and the owner's choice B; stop 4b: accept, register with the unverified-account adoption, the invitee erasure, the lock order as built; stop 5: the routes, the one mapping, the rate limits), and 2026-11-26 (stop 6b: the display data and actions the server sends, option A, N380) |
 | 0015 | [Projects and the audit log's screen](adr/0015-projects-and-audit-screen.md) | Accepted (2026-11-27): the first own-scoped route (the hook admits the role by `holdsAtSomeScope`, the handler asks `authorize` with the loaded row before it writes), the five project routes and their server-computed row actions, `updated_at` from the database's `now()` (D2), `project-write-user` 120 an hour (D3), the audit screen naming a project from the current list (D4 = B; the trigger for C: the list paged), the list unpaged (D5) |
-| 0016 | [Deployment and going public](adr/0016-deployment-and-going-public.md) | Accepted (2026-12-01): the free Northflank Sandbox with stop 1 as the gate and Railway as the fallback (D1), a custom domain (D2), passwordless demo access for demo-flagged users of one demo organization with three guards and an hourly reset (D3), sign-up off behind a production setting (D4), one origin with Caddy in the API container (D6), the history scan before the repository goes public (D7) |
+| 0016 | [Deployment and going public](adr/0016-deployment-and-going-public.md) | Accepted (2026-12-01): the free Northflank Sandbox with stop 1 as the gate and Railway as the fallback (D1), a custom domain (D2), passwordless demo access for demo-flagged users of one demo organization with three guards and an hourly reset (D3), sign-up off behind a production setting (D4), one origin with Caddy in the API container (D6), the history scan before the repository goes public (D7). **Amended 2026-12-04 (N425, N427):** Render free, Neon free and GitHub Actions replace Northflank, every schedule in Actions, a landing page on GitHub Pages as the CV link (D8); the worker in the web container under a supervisor, the demo reset on wake and hourly |
 
 Status values: **Accepted**; **Accepted, amended** (the ADR has an Amendments section, and its original text is unchanged); and **Proposed** (a planned ADR that is not yet decided). No ADR is Proposed at the moment.
 
@@ -358,9 +358,9 @@ The index is append-only: ADRs created in later phases (for example cross-organi
 Not covered by any ADR above yet, and where each will be decided:
 
 - ~~Rate limiting approach and storage: auth phase~~ Decided 2026-11-06 in [ADR 0013](adr/0013-auth-mechanics.md) (Postgres, fixed windows).
-- Email provider: ~~jobs-and-email phase~~ the going-public step, stop 7 (N147 moved it to the deploy step; ADR 0016, N418)
+- Email provider: ~~jobs-and-email phase~~ the going-public step, stop 7 (N147 moved it to the deploy step; ADR 0016, N418); an HTTP API behind `Mailer`, and stop 7 now runs before the first deploy (N425, N426)
 - CI: decided in the scaffold (b5): GitHub Actions, as a decision note (N39)
-- ~~Hosting: final phase (polish and deploy)~~ Decided 2026-12-01 in [ADR 0016](adr/0016-deployment-and-going-public.md): Northflank Sandbox behind the stop 1 gate, one origin with Caddy in the API container, continuous deployment from `main`, in the going-public step before Stripe.
+- ~~Hosting: final phase (polish and deploy)~~ Decided 2026-12-01 in [ADR 0016](adr/0016-deployment-and-going-public.md): Northflank Sandbox behind the stop 1 gate, one origin with Caddy in the API container, continuous deployment from `main`, in the going-public step before Stripe. Amended 2026-12-04 (N425; approved with O1 to O4 answered, N427): Render free and Neon free, with every schedule in GitHub Actions.
 
 Explicit items assigned to phases:
 
@@ -4637,9 +4637,29 @@ Ten questions, each answered with what is built and tested in this step, and whe
 
 ## Going public decision notes (step l)
 
-The first step of the Money and ship phase, brought before Stripe by the owner's decision at Milestone 2 (2026-12-01): a live, secure demo of what exists today (auth, organizations, invitations, permissions, projects, the audit log), deployed continuously from `main`; Stripe, usage limits and the rest follow, each deployed as it lands. Plan approved by the owner on 2026-12-01 with decisions D1 to D7 (N418); stop 0, these documents, straight to `main` (docs only, rule 13). The design is [ADR 0016](adr/0016-deployment-and-going-public.md), with five diagrams (living copies below). Every stop but 0 and 10 is the full tier (rule 19, N420): it touches security, secrets or data.
+The first step of the Money and ship phase, brought before Stripe by the owner's decision at Milestone 2 (2026-12-01): a live, secure demo of what exists today (auth, organizations, invitations, permissions, projects, the audit log), deployed continuously from `main`; Stripe, usage limits and the rest follow, each deployed as it lands. Plan approved by the owner on 2026-12-01 with decisions D1 to D7 (N418); stop 0, these documents, straight to `main` (docs only, rule 13). The design is [ADR 0016](adr/0016-deployment-and-going-public.md), with five diagrams (living copies below). Every stop but 0 and 10 is the full tier (rule 19, N420): it touches security, secrets or data. **Amended 2026-12-04 (N424 to N427, ADR 0016's amendment, approved by the owner the same day):** Render free, Neon free and GitHub Actions replace Northflank (D1 revised), every schedule runs in Actions, and a landing page is the CV link (D8); the four choices are answered: O1 A, O2 A, O3 B, O4 A (N427). The stops below are revised; their numbers are kept so that every landing row's placement (N419) stays true, and the table lists them in the order they run.
 
 **The stops**, each ending with real output, `pnpm lint`, the full suite and `pnpm guard` after the last edit, the `git add --dry-run` with explicit paths, and the owner's "approved" with the commit message before any commit or push:
+
+**The stops as revised on 2026-12-04 (N426), in the order they run:**
+
+| Stop | Content | Tier | What the owner sees at the end |
+|---|---|---|---|
+| **0** (S) | **Done** (`5f4bfa9`, 2026-12-01): notes N417 to N421, ADR 0016 and its five diagrams, the build order, the landing rows placed (N419), rule 19 | light | ADR 0016 and this section |
+| **0b** (S) | These documents: ADR 0016's 2026-12-04 amendment and its two diagrams, the living diagrams updated, notes N424 to N427, this table, the ADR index, the README | full (an architecture choice, rule 19), committed as docs only (N422) | The amendment and this section |
+| **1** (M) | **The gate, no application code. First, before anything else touches Render: sign up and confirm that a free web service needs no card; if it does, stop and tell the owner.** Then Render: a service from a prebuilt image in a registry, a custom domain on the free plan, deploy and rollback through its API, the instance's memory and CPU. Neon: its PostgreSQL version (17 means CI aligned to 17, N10); `CREATEROLE` of the project's owner role; `ops bootstrap`, `ops migrate` and the grants manifest's comparison from the operator machine over the direct endpoint with `sslmode=verify-full`; `max_connections` at the smallest compute against the connection budget; the storage limit against the audit log's growth; the restore window; whether the free plan offers an IP allow list, used if it does, and what it could hold (N424 F4, N427); compute capped at its minimum and the monthly hours. **If any check fails, stop and bring the owner options** (no fallback is named, N424 F10) | full | Each check's result; the manifest comparison on Neon |
+| **2** (M) | The production prerequisites in code: the startup identity check of the API and the worker (exit 78); `TRUSTED_PROXY_HOPS` required in production; `statement_timeout` and `idle_in_transaction_session_timeout`; the sign-up setting (D4); `pnpm audit --prod` and the nodemailer re-audit; a production database URL without `sslmode=verify-full` refused at start (N427) | full | Tests, and exit 78 against a superuser URL |
+| **3** (M) | The image: multi-stage, `dist/src` only, no `dist/**/dev/` and no tests (checked), non-root, a pinned base; Caddy with the SPA's headers, the `/api` strip, `robots.txt` disallowing every crawler and `X-Robots-Tag: noindex`; **the worker in the same container (O1 A, N427), under a supervisor proven to stop the container when any of its three processes exits (Caddy, the API, the worker)**; graceful shutdown of both re-proven; header tests against the running container in CI | full | The production image running locally, with its headers |
+| **7** (M) | **Email, moved before the first deploy** (the worker cannot start without a working mailer, and with O1 A the site cannot start without the worker): two registrars with verified prices first (D2, the owner buys); the provider decision among HTTP APIs, with options; SPF, DKIM and DMARC; an HTTP transport behind `Mailer` (`fetch`, no SDK unless argued); the worker's key check at start (exit 69, N424 F5); the email landing rows re-read against the provider | full | A real email in the owner's inbox; the DNS records shown with `dig` |
+| **4** (M) | **The first public deploy**, triggered by hand, on Render's subdomain until the domain points at it: `ops migrate` from an Actions workflow with the migration URL in an environment limited to `main`; the hop count measured (a forged `X-Forwarded-For` moves no rate-limit key); one login's argon2 time and the memory of both Node processes on the free instance; the cold start timed, and what Render answers while it wakes (N424 F8); the headers on the live page, assets and fonts; the smoke test | full | **The public URL** (the login page; sign-up off) |
+| **5** (M) | Continuous deployment: the deploy workflow after CI on `main`, the image by commit SHA in GHCR, `ops migrate` before the rollout, the Render deploy through its API, the smoke test, the rollback to the previous SHA; a pull request cannot read the environment secret (shown); the required checks (the owner's setting); CI shown red once on a throwaway pull request | full | A merge to `main` that deploys itself; a failed smoke test rolled back |
+| **6** (M-L) | The demo (D3): the seed command, the demo route with the three guards, the refusals for demo users, the reset as a job bound to the demo organization, on wake and hourly while awake (O3 B), `auth.cleanup` kept on its pg-boss cron (O2 A), the screen's sentence; R6 decided | full | "Try the demo" on the live site |
+| **8** (M) | Operations: `ops audit-partitions` as a scheduled Actions workflow with the migration URL secret, its alarm (a failed run, and a missed Healthchecks.io ping because GitHub disables idle schedules, N424 F6), a dry run with a held read; Neon's restore window stated next to the subjects' retention; one restore checked; Neon's monthly compute hours read after a week of traffic; no uptime monitor (the owner's decision) | full | The alarm email; the restore output |
+| **9** (M) | **The history scan before the repository goes public (D7):** the whole git history scanned for secrets by a tool pinned by digest and run outside the repository (no new dependency), every finding listed with its verdict, and the history checked for personal data. The owner then flips the visibility | full | The findings table with a verdict for each |
+| **9b** (S-M) | **The landing page (D8)**, after the repository is public (N424 F9): GitHub Pages from this repository (O4 A), on the custom domain; what the project is, screenshots or a short video, the key design points, links to the repository and the ADRs; "Try the live demo" with the wake on load, progress and a time limit; no cookies and no analytics; deployed by Actions | full (`.github/` and a deploy, rule 19) | The landing page live, waking the app |
+| **10** (S) | The close-out: the README's "live at" (the landing page), the interview section, the landing rows, the numbers | light | The close-out section |
+
+**The stops as approved on 2026-12-01** (superseded on 2026-12-04, kept for the record):
 
 | Stop | Content | Tier | What the owner sees at the end |
 |---|---|---|---|
@@ -4655,58 +4675,74 @@ The first step of the Money and ship phase, brought before Stripe by the owner's
 | **9** (M) | **The history scan before the repository goes public (D7):** the whole git history scanned for secrets by a tool pinned by digest and run outside the repository (no new dependency), every finding listed with its verdict, and the history checked for personal data. The owner then flips the visibility | full | The findings table with a verdict for each |
 | **10** (S) | The close-out: the README's "live at", the interview section, the landing rows, the numbers | light | The close-out section |
 
-**The design as planned** (living copies; ADR 0016 holds the dated snapshot):
+**The design as planned** (living copies, amended 2026-12-04, N425; ADR 0016 holds the dated snapshots: the 2026-12-01 diagrams in its Diagram section, the 2026-12-04 ones in its amendment):
 
-Which host, and why (source: [docs/diagrams/0016-hosting-decision.mmd](diagrams/0016-hosting-decision.mmd)):
+Which hosts, and why (source: [docs/diagrams/0016-hosting-decision.mmd](diagrams/0016-hosting-decision.mmd)):
 
 ```mermaid
-%% ADR 0016: which host runs the public demo (the owner's decisions D1 and D2, 2026-12-01, note N418).
+%% ADR 0016, amended 2026-12-04 (D1 revised, notes N425 and N427): which hosts run the public demo. Living source.
+%% The 2026-12-01 version (Northflank behind the stop 1 gate) stays only in ADR 0016's Diagram section.
 flowchart TD
-    need["What the host must run<br/>an always-on worker (pg-boss polls, its cron needs a schedule true worker),<br/>the API with Caddy, managed PostgreSQL 17 or 18 (N10),<br/>two scheduled or one-off jobs under the migration role, backups"]
-    need --> free{"Free tier that runs<br/>all of it without sleeping?"}
-    free -->|"Render: web sleeps after 15 min, no free worker,<br/>free database deleted after 30 days"| no1["Rejected"]
-    free -->|"Koyeb: one web service, sleeps after 1 h"| no1
-    free -->|"Neon free as the database: 100 CU-hours,<br/>scale to zero cannot be disabled,<br/>a polling worker uses up the month"| no1
-    free -->|"Oracle Always Free VM: idle reclaim,<br/>limits halved in August 2026"| no1
-    free -->|"Northflank Sandbox: 2 services, 2 jobs,<br/>1 database, always on, backups included"| gate{"Stop 1, the gate:<br/>PostgreSQL version, CREATEROLE,<br/>cron counts as a job, cost against the allowance,<br/>max_connections"}
-    gate -->|"every check passes"| nf["Chosen: Northflank Sandbox (D1)"]
-    gate -->|"any check fails"| stop["Stop, and bring the owner<br/>the Railway Hobby fallback<br/>before anything depends on the host"]
-    nf --> topo["One origin: Caddy in the API container<br/>serves the SPA and strips /api (D6)"]
-    topo --> dom["A custom domain, bought by the owner (D2)<br/>needed for SPF, DKIM and DMARC"]
+    need["What the demo needs<br/>the API with Caddy, the worker, PostgreSQL 17 or 18 (N10),<br/>migrations and partition maintenance under the migration role,<br/>no payment method"]
+    need --> sleep{"Is a demo that sleeps when idle acceptable?"}
+    sleep -->|"yes (the owner, 2026-12-04):<br/>a landing page wakes it, every schedule moves to Actions"| render["Render free web service<br/>one container: Caddy, API, worker,<br/>a supervisor stops it when any process exits (O1 A)"]
+    render --> card{"Stop 1, first check:<br/>does Render ask for a card<br/>for a free web service?"}
+    card -->|"yes"| halt["Stop and tell the owner<br/>before anything depends on Render"]
+    card -->|"no"| neon["Neon free, direct endpoint<br/>scales to zero with the app"]
+    neon --> gate{"Stop 1, the rest of the gate<br/>Render: an image from a registry, a custom domain,<br/>deploy by API, the instance's memory<br/>Neon: version, CREATEROLE, ops bootstrap and the manifest,<br/>max_connections, storage, restore window, compute capped"}
+    gate -->|"any check fails"| options["Stop, and bring the owner options<br/>(no fallback is named for these hosts)"]
+    gate -->|"every check passes"| gha["GitHub Actions runs every schedule<br/>ops migrate before each deploy, ops audit-partitions daily,<br/>the migration URL as an environment secret, never in the container"]
+    gha --> nomon["No uptime monitor: it would keep the app awake<br/>and spend Neon's compute hours"]
+    nomon --> landing["A landing page on GitHub Pages is the CV link (D8, O4 A)<br/>live once the repository is public"]
+    landing --> dom["A custom domain, bought by the owner (D2)<br/>needed for SPF, DKIM and DMARC"]
 ```
 
 The deployment (source: [docs/diagrams/0016-deployment-topology.mmd](diagrams/0016-deployment-topology.mmd)):
 
 ```mermaid
-%% ADR 0016: the deployment, as planned (note N418). Not built yet: stops 1 to 9 of the going-public step build it.
+%% ADR 0016, amended 2026-12-04 (D1 revised, D8, notes N425 and N427): the deployment on Render free, Neon free and GitHub Actions, as planned. Not built yet.
+%% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's 2026-12-04 amendment.
+%% The 2026-12-01 version (Northflank) stays only in ADR 0016's Diagram section. The owner's answers (N427): O1 A, O2 A, O3 B, O4 A.
 flowchart LR
-    browser["Browser<br/>one origin: https://app.domain"]
-    subgraph NF["Northflank project (Sandbox)"]
+    visitor["Visitor, from the CV link"]
+    subgraph PAGES["GitHub Pages from this repository, on the custom domain, once the repository is public (O4 A)"]
+        landing["Landing page (D8)<br/>what the project is, screenshots or a video,<br/>the key design points, links to the repository and ADRs,<br/>Try the live demo: starts waking the app on load"]
+    end
+    subgraph RENDER["Render free web service: one instance, sleeps after 15 min without requests"]
         direction TB
-        ingress["Host ingress<br/>TLS, appends X-Forwarded-For"]
-        subgraph APIC["Service 1: the API container (one image)"]
+        ingress["Render ingress<br/>TLS, X-Forwarded-For (hop count measured, never assumed)"]
+        subgraph C["One container, one image: a supervisor stops it when any process exits (O1 A)"]
             direction TB
-            caddy["Caddy<br/>serves apps/web/dist<br/>sets CSP, HSTS, Referrer-Policy<br/>strips /api (N34)"]
-            api["Node: apps/api<br/>trusts 2 proxy hops<br/>runtime role only"]
+            caddy["Caddy<br/>serves apps/web/dist, CSP, HSTS, Referrer-Policy<br/>robots.txt disallows every crawler<br/>strips /api (N34)"]
+            api["Node: apps/api<br/>runtime role only, exit 78 otherwise"]
+            worker["Node: apps/worker (O1 A)<br/>runtime role, pg-boss polls only while awake<br/>the demo reset on wake and hourly while awake (D3, O3 B)<br/>auth.cleanup on its pg-boss cron, every 10 min while awake (O2 A)<br/>the mail API key checked at start"]
             caddy -->|"/api/* as /*"| api
         end
-        worker["Service 2: apps/worker<br/>schedule true, runtime role<br/>SMTP verified at start"]
-        migrate["Job 1: ops migrate<br/>migration role<br/>before every rollout"]
-        partitions["Job 2: ops audit-partitions<br/>migration role, on a schedule<br/>exit 1 is an alarm"]
-        db[("Database add-on: PostgreSQL<br/>private, backups by the host<br/>roles made once by ops bootstrap")]
         ingress --> caddy
-        api --> db
-        worker --> db
-        migrate --> db
-        partitions --> db
     end
-    browser --> ingress
-    worker -->|"SMTP over TLS"| mail["Email provider<br/>sender domain with SPF, DKIM, DMARC"]
-    gh["GitHub Actions<br/>CI, then the deploy workflow"] -->|"image by commit SHA, then the host API"| NF
-    hc["Healthchecks.io<br/>pinged on success only"] -.->|"no ping in 26 h: email"| owner["The owner"]
-    partitions -.->|"ping on success"| hc
-    up["Uptime monitor<br/>/api/health and the page"] -.->|"down: email"| owner
-    operator["Operator machine<br/>ADMIN and ERASURE URLs,<br/>never stored on the host"] -.->|"temporary port-forward"| db
+    subgraph NEON["Neon free project, direct endpoint, no pooler"]
+        db[("PostgreSQL 17 or 18 (N10)<br/>scales to zero when idle<br/>reachable from the internet: TLS with verify-full,<br/>long random passwords, an IP allow list<br/>only if the free plan offers one (N427)")]
+    end
+    subgraph GHA["GitHub Actions: every schedule lives here"]
+        ci["CI on main"]
+        deploy["Deploy workflow<br/>ops migrate, then the Render deploy,<br/>the smoke test, the rollback"]
+        partitions["Scheduled workflow<br/>ops audit-partitions, exit 1 is an alarm"]
+        secret[["Environment secret, main only:<br/>the migration URL, never in the container"]]
+    end
+    visitor --> landing
+    landing -->|"GET /api/health, no-cors, polled until it answers"| ingress
+    api --> db
+    worker --> db
+    ci --> deploy
+    secret -.-> deploy
+    secret -.-> partitions
+    deploy -->|"migration role"| db
+    partitions -->|"migration role"| db
+    deploy -->|"image by commit SHA, Render API"| ingress
+    worker -->|"HTTPS API behind the Mailer interface"| mail["Email provider<br/>our domain: SPF, DKIM, DMARC (D2)"]
+    partitions -.->|"ping on success"| hc["Healthchecks.io<br/>no ping in 26 h: email"]
+    hc -.-> owner["The owner"]
+    operator["Operator machine<br/>ADMIN and ERASURE URLs,<br/>never on Render or in Actions"] -.->|"direct endpoint, TLS"| db
 ```
 
 One request on the public site (source: [docs/diagrams/0016-one-origin-request-sequence.mmd](diagrams/0016-one-origin-request-sequence.mmd)):
@@ -4738,15 +4774,16 @@ sequenceDiagram
 A deploy from `main` (source: [docs/diagrams/0016-deploy-sequence.mmd](diagrams/0016-deploy-sequence.mmd)):
 
 ```mermaid
-%% ADR 0016: continuous deployment from main, as planned (stop 5, note N418). Migrations run before the rollout and are never rolled back.
+%% ADR 0016, amended 2026-12-04 (note N425): continuous deployment from main to Render, as planned (stop 5). Migrations run from Actions before the rollout and are never rolled back.
+%% Living source. The 2026-12-01 version (Northflank jobs) stays only in ADR 0016's Diagram section.
 sequenceDiagram
     autonumber
     participant M as main (a merged pull request)
     participant CI as GitHub Actions CI
-    participant D as Deploy workflow (one at a time)
-    participant R as Image registry
-    participant H as Northflank
-    participant J as Job ops migrate
+    participant D as Deploy workflow (one at a time, main-only environment)
+    participant R as GHCR (image registry)
+    participant N as Neon
+    participant H as Render
     participant S as Smoke test
     M->>CI: push to main
     CI->>CI: check, guard, signals, e2e
@@ -4756,39 +4793,38 @@ sequenceDiagram
         CI->>D: start with the commit SHA
         D->>D: build the image (dist/src only, no dev or tests, checked)
         D->>R: push the image tagged with the SHA
-        D->>H: run job ops migrate on the new image
-        H->>J: start, migration role
-        J-->>H: pg-boss schema, queues and cron, audit months ahead, exit code
+        D->>N: ops migrate from the new image, the migration URL from the environment secret
+        N-->>D: pg-boss schema, queues and cron, audit months ahead, exit code
         alt migrate failed
-            H-->>D: failed, the running version is untouched
-            D-->>M: deploy failed, GitHub emails the owner
+            D-->>M: deploy failed, the running version untouched, GitHub emails the owner
         else migrate succeeded
-            D->>H: roll the API and the worker to the SHA
-            H->>H: health checks, the startup identity check, SMTP verify
+            D->>H: deploy the image by SHA (Render API)
+            H->>H: start, the startup identity check, the mail key check
             D->>S: run against the public URL
-            S->>S: health, the headers, a foreign Origin gets 403, a demo session reads, a forged X-Forwarded-For moves no bucket
+            S->>S: health, the headers, robots.txt, a foreign Origin gets 403, a demo session reads, a forged X-Forwarded-For moves no bucket
             alt smoke failed
-                D->>H: roll the API and the worker back to the previous SHA
+                D->>H: deploy the previous SHA
                 D-->>M: deploy failed and rolled back, GitHub emails the owner
             else smoke passed
                 D-->>M: deployed
             end
         end
     end
-    Note over J,H: Expand, then contract: each migration must work with the previous app version, so an app rollback is always safe
+    Note over D,N: Expand, then contract: each migration must work with the previous app version, so an app rollback is always safe
 ```
 
 Trying the demo (source: [docs/diagrams/0016-demo-access-sequence.mmd](diagrams/0016-demo-access-sequence.mmd)):
 
 ```mermaid
 %% ADR 0016: trying the demo without signing up (the owner's decision D3 with its three guards, note N418). Planned for stop 6, not built.
+%% Amended 2026-12-04 (notes N425 and N427): the reset runs on wake and hourly while awake (the owner's choice O3 B). Living source; ADR 0016 keeps the 2026-12-01 version.
 sequenceDiagram
     autonumber
     participant V as Visitor
     participant W as Web app
     participant A as API
     participant DB as PostgreSQL
-    participant WK as Worker (pg-boss cron)
+    participant WK as Worker
     V->>W: Try as Owner, Admin, Member or Viewer
     W->>A: POST /auth/demo-session with the role
     alt the production setting does not enable the demo
@@ -4803,11 +4839,41 @@ sequenceDiagram
             A-->>W: Set-Cookie __Host-sid, the demo organization
         end
     end
-    W-->>V: the demo organization, with "This demo resets every hour"
+    W-->>V: the demo organization, with a sentence saying it resets when the demo wakes and every hour
     V->>A: change password or log out everywhere
     A-->>V: refused for a demo user (tested), a plain log out still works
-    Note over WK,DB: Every hour, a job bound to the demo organization<br/>restores its seeded projects, members and invitations.<br/>The audit log is append-only, so the resets stay in it<br/>(note N417 R6, decided in stop 6)
+    Note over A,WK: When the app wakes (the worker starts),<br/>and every hour while it stays awake (O3 B),<br/>a job bound to the demo organization restores<br/>its seeded projects, members and invitations.<br/>The audit log is append-only, so the resets stay in it<br/>(note N417 R6, decided in stop 6)
     Note over A,DB: Demo users have no password, so the login lockout and a password change cannot be used against them. Sign-up stays off behind its own setting (D4)
+```
+
+The landing page wakes the demo (source: [docs/diagrams/0016-landing-wake-sequence.mmd](diagrams/0016-landing-wake-sequence.mmd)):
+
+```mermaid
+%% ADR 0016, amended 2026-12-04 (D8, notes N425 and N427): the landing page wakes the sleeping demo. Planned for stop 9b, not built.
+%% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's 2026-12-04 amendment.
+sequenceDiagram
+    autonumber
+    participant V as Visitor
+    participant L as Landing page (GitHub Pages, O4 A)
+    participant R as Render ingress
+    participant C as Container (Caddy, API, worker)
+    participant N as Neon
+    V->>L: opens the link from the CV
+    L-->>V: the page, with "Waking the live demo" and a progress bar
+    loop every few seconds, until an answer or a time limit
+        L->>R: GET app origin /api/health, mode no-cors, no cookies
+        alt the service is asleep
+            R->>C: start the instance (the cold start, measured in stop 4)
+            C->>N: the startup identity check wakes the database
+            N-->>C: connected as the runtime role
+            Note over C: the worker starts: the demo reset (D3, O3 B), then hourly while awake, and auth.cleanup's cron within 10 min (O2 A)
+        end
+        R-->>L: an opaque answer (status unreadable) or a network error
+    end
+    L-->>V: "Try the live demo" enabled
+    V->>R: the button opens the app on its own origin
+    Note over L,R: No API change: GET /health is public and CSRF layer 1 skips GET (apps/api/src/auth/guards.ts), so no CORS header is added. An opaque answer proves only that something answered. Stop 4 measures whether Render answers before the app is up
+    Note over L,V: Past the time limit the page says the demo is still starting and offers the link anyway
 ```
 
 | Note | Decision | Reason | Revisit when |
@@ -4819,6 +4885,10 @@ sequenceDiagram
 | N421 | **The Milestone 2 numbers and the estimate (stop 0, 2026-12-01).** **From step k (N414):** 7 stops, as estimated; about 1.33 review rounds a stop. **Before this plan:** "about 23 to 31 stops left", for Stripe, usage limits, hardening, and polish and deploy (N414: the plan's range less step k, not an estimate from new evidence). **This step:** 11 stops (0 to 10), D7 having added the history scan to the 10 of the plan. **What it takes from the old plan:** about 3 deploy stops, and about 2 hardening rows now built here (the identity check, the timeouts). **The estimate until showcase-ready:** about 23 to 31, less about 5, plus 11: **about 29 to 37 stops**. The increase is the demo access, continuous deployment and operations, which the old plan held only thinly under "deploy". Stop 1 failing (D1) would add the Railway fallback's stops on top. **Περίληψη:** το βήμα έχει 11 stops· η εκτίμηση ως το showcase γίνεται περίπου 29 ως 37, γιατί το demo, το CD και τα operations ήταν ελάχιστα στο παλιό πλάνο. | An estimate says where its numbers come from. | Each stop's close; stop 1's result |
 | N422 | **The owner's decision: a docs-only exception to rule 18 (2026-12-01).** **The rule:** `CLAUDE.md` rule 18 gains, verbatim, "Exception: a commit that changes only Markdown and diagram files may replace the full suite with pnpm lint, the tools tests that read the docs, and pnpm guard; the report says the exception was used." **How it is applied:** "the tools tests that read the docs" is run as the whole `@saas/tools` suite (`pnpm --filter @saas/tools test`), which holds the two tests that read the docs today (`lint-db-exceptions.test.ts` reads the brief's register, `no-drizzle-push.test.ts` reads `README.md`, `CLAUDE.md` and every Markdown file under `docs/`) and any added later; "only Markdown and diagram files" means every changed path ends in `.md` or `.mmd` (shown with `git diff --name-only`). **What it amends:** N417 R4 and N420 said rule 18 binds every change with only the formatting exception; from this note a docs-only commit has this second exception, in both tiers. **The record, in the owner's words:** commit `5f4bfa9` (stop 0 of this step) already used this reading before the rule said so: the full suite had passed on the stop before its last fix, and that last fix was docs only. The repository holds no record of the checks that commit ran, so this is the owner's account, not a fact checked against the record. **Περίληψη:** ένα commit που αλλάζει μόνο Markdown και διαγράμματα τρέχει `pnpm lint`, τα τεστ του `tools` και `pnpm guard` αντί για όλη τη σουίτα· το `5f4bfa9` το έκανε ήδη πριν γραφτεί ο κανόνας. | Docs cannot break application code; the checks that read the docs still run. | A docs-only commit breaks something the full suite would have caught |
 | N423 | **Rule 16 on the instruction for stop 1 (2026-12-01).** **Preconditions:** `git status -sb` on `main`: clean, level with `origin/main` at `5f4bfa9`. **F1, the plan names no branch:** the instruction says "create the branch the plan names for this step", but neither this section nor ADR 0016 names one (step j named `feat/orgs-and-invites`, step k `feat/projects-and-audit-ui`); not acted on, a name proposed to the owner. **F2, stop 1 writes no code:** it checks the host and runs `ops bootstrap` and `ops migrate` from the operator machine; unless a check forces a change (CI aligned to PostgreSQL 17, N10), its only output is this record, which is docs only (rule 13). **F3, an unchecked fact:** see N422 on `5f4bfa9`. **Περίληψη:** το πλάνο δεν ονομάζει branch, οπότε προτείνω όνομα· το stop 1 δεν γράφει κώδικα αν δεν το απαιτήσει κάποιος έλεγχος. | Rule 16. | Stop 1's result |
+| N424 | **Rule 16 on the owner's hosting decision of 2026-12-04 (stop 0b).** **Preconditions:** `git status -sb` on `main`: clean, level with `origin/main` at `2e3c247`. The record holds no result of stop 1 (N423 is its last entry), so nothing depends on Northflank. A first draft of this note called "no Northflank account was made" an assumption for the owner to confirm; the owner corrected it: an account exists, with a card, and no resource on it (N427). **F1, the decision overrides written rejections:** ADR 0016's Options rejected Render (sleeps, no free worker, the free database deleted after 30 days) and Neon free (compute-hours spent by a polling worker); the owner may revise D1, and the amendment records, for each reason, what it becomes. **F2, the always-on worker:** ADR 0005 assumes a long-lived worker and N229 has every worker run pg-boss's cron; on Render free the worker lives only while the app is awake, so jobs and crons run only then. Jobs are made by requests, so the app is awake when they are made; a retry whose backoff passes the 15 idle minutes waits for the next wake. Where the worker runs is choice O1 (answered A, N427). **F3, D3's guard (3) as approved (N418) is "the demo resets every hour":** "on wake" alone does not keep it, because steady traffic keeps the app awake and a visitor's damage would then last until 15 quiet minutes; O3 B (also hourly while awake) keeps it. Not acted on: the owner chooses. **F4, the database is no longer private:** the 2026-12-01 topology drew it private; Neon's endpoint is on the internet, and an IP allow list on the free plan is not known (a stop 1 check); TLS with `sslmode=verify-full`, long random passwords and the migration URL in a `main`-only GitHub environment are the barrier. **F5, SMTP wording:** the required test "the worker's SMTP check at start (exit 69)" and the landing row "A wrong SMTP login (535) is a permanent failure" are written for SMTP; restated for an HTTP API in the amendment; the `Mailer` interface the decision names exists (`packages/core/src/mail/message.ts`) and its contract has no SMTP command (only a doc comment on `responseCode`). **F6, GitHub disables a public repository's scheduled workflows after 60 days without activity** (from memory of GitHub's documentation, to be re-read in stop 8): `ops audit-partitions` could stop silently, so the Healthchecks.io dead-man ping stays; it is not an uptime monitor and never calls the app; partitions are made six months ahead (`packages/db/src/audit-maintenance.ts`), which gives slack. **F7, one small instance:** with the worker in the web container, a worker exit takes the site down, and Caddy, two Node processes and argon2 share the free instance's memory and CPU (measured in stop 4). **F8, the landing page's wake request is cross-origin:** `GET /health` is a public route and CSRF layer 1 runs on every method except GET, HEAD and OPTIONS (`apps/api/src/auth/guards.ts`), so a `no-cors` request needs no API change; its answer is opaque, so it proves only that something answered. **F9, the landing page links to the repository and the ADRs:** they resolve only once the repository is public (D7), so it runs after stop 9. **F10, no fallback is named:** D1's Railway fallback belonged to Northflank; for Render and Neon the owner named only the card check, so any other failed check stops work and brings options. **F11, unverified numbers:** the free plans' limits were not re-read on the web for this amendment; every number the plan depends on is a stop 1 check. **F12, my own claim, caught before the stop ended:** a first draft of O2 said the migration role is not granted the auth tables' deletes; the grants manifest shows `saas_migration` owns them, so it could; the amendment now gives the real reason against (the brief's "Database roles" keeps that role for `ops migrate` and `ops audit-partitions`). **Περίληψη:** η απόφαση ανατρέπει γραπτές απορρίψεις του D1, που είναι δικαίωμα του owner· ο worker ζει μόνο όσο η εφαρμογή είναι ξύπνια· το reset «on wake» μόνο του δεν κρατά τον φραγμό της μίας ώρας· η βάση δεν είναι πια ιδιωτική· το GitHub απενεργοποιεί αδρανή schedules, άρα μένει το dead-man ping· το landing page έρχεται αφού γίνει δημόσιο το repository. | Rule 16. | The owner's answers to O1 to O4; stop 1's result |
+| N425 | **The owner's hosting decision (2026-12-04), recorded as ADR 0016's amendment; approved by the owner on 2026-12-04, with the answers in N427.** **D1 revised:** Render free (one web service) for the app, Neon free for PostgreSQL through its direct endpoint, GitHub Actions for CI, the deploy and every schedule. `ops migrate` and `ops audit-partitions` run in Actions with the migration URL as an Actions secret, never in the app container. The demo reset runs on wake; `auth.cleanup` moves to wake or Actions. No uptime monitor; a `robots.txt` that disallows crawlers on the app. Email through a provider's HTTP API behind the existing mail interface. **D8 (new), a landing page** on a free static host, as the link on the owner's CV: what the project is, screenshots or a short video, the key design points, links to the repository and the ADRs, and a "Try the live demo" button that starts waking the app on page load and shows progress until it answers. **The card gate:** before anything depends on Render, confirm at sign-up that it needs no card for this service type; if it does, stop and tell the owner. **Unchanged:** D2, D4, D6, D7. **Put to the owner (rule 2; answered in N427), with a recommendation and the strongest argument against each in the amendment:** O1, where the worker runs (recommended: in the web container under a supervisor); O2, `auth.cleanup` (recommended: keep its pg-boss cron, which fires on wake); O3, the demo reset (recommended: on wake and hourly while awake); O4, the landing page's host (recommended: GitHub Pages from this repository after it is public). **Περίληψη:** Render free, Neon free και GitHub Actions αντί για Northflank· κάθε schedule στο Actions με το migration URL ως secret· χωρίς uptime monitor· email μέσω HTTP API· ένα landing page ως σύνδεσμος του CV που ξυπνά την εφαρμογή· έλεγχος για κάρτα πριν από οτιδήποτε άλλο· τέσσερις επιλογές ανοιχτές. | The owner's decision; the options and their arguments are in ADR 0016's amendment. | The card check; any stop 1 check fails; O1 to O4 answered |
+| N426 | **The stops revised (stop 0b, 2026-12-04).** **Numbers kept, order changed:** every landing row placed by N419 names its stop by number, so the numbers stay and the table lists the stops in the order they run: 0, 0b, 1, 2, 3, 7, 4, 5, 6, 8, 9, 9b, 10. **What moved and why:** email (stop 7) now runs after the image and before the first deploy, because the worker exits 69 without a working mailer and, with O1 A, the site cannot start without the worker; the landing page is the new stop 9b, after the history scan, because its links need the public repository (N424 F9). **What changed inside the stops:** stop 1 checks Render (the card first) and Neon instead of Northflank; stop 3 adds the worker to the container, the supervisor proof, `robots.txt` and `X-Robots-Tag`; stop 4 runs `ops migrate` from Actions, times the cold start and measures what Render answers while waking; stop 5 deploys through GHCR and the Render API and shows that a pull request cannot read the environment secret; stop 6 resets on wake (and hourly with O3 B); stop 8 schedules `ops audit-partitions` in Actions and keeps the dead-man ping (N424 F6). **Landing rows:** none moves; the row "A wrong SMTP login (535)" is re-read for an HTTP API in stop 7 (N424 F5). **The estimate (N421):** this step goes from 11 stops to 13 (0b and 9b added); about 29 to 37 until showcase-ready becomes **about 31 to 39 stops**. **Περίληψη:** οι αριθμοί των stops μένουν ίδιοι ώστε να ισχύουν οι τοποθετήσεις του N419· το email πάει πριν από το πρώτο deploy και το landing page μετά το history scan· το βήμα έχει πλέον 13 stops και η εκτίμηση γίνεται περίπου 31 ως 39. | Numbers that rows already cite should not move; order follows what each stop needs. | Each stop's close |
+| N427 | **The owner's correction and answers (stop 0b, 2026-12-04).** **A correction of the record (rule 16):** the first draft of N424 called "no Northflank account was made" an assumption, and the amendment's status line said "no account or resource exists yet"; both were wrong. **A Northflank account exists:** the owner signed up and added a card; no resource (project, service, job or database) was created on it. The owner removes the card and logs the Northflank CLI out; I did neither, and the record does not show either done. Nothing in the plan depends on that account. N424 and the amendment's status line were corrected before their first commit, and each points here. **The answers:** **O1 = A**, the worker in the web container under a supervisor that stops the container when a process exits. The owner wrote "either process"; the container holds three processes (Caddy, the API, the worker), and O1 A as presented said "any child", so the supervisor and its required test cover all three. If the owner meant only the two Node processes, that is a narrowing to state before stop 3. **O2 = A**, `auth.cleanup` keeps its pg-boss cron. **O3 = B**, the demo resets on wake and hourly while awake; this keeps D3's guard (3) as approved (N418) and resolves N424 F3. **O4 = A**, GitHub Pages from this repository, on the custom domain, after the repository is public. **F4 decided:** TLS with certificate verification (`sslmode=verify-full`), long random passwords, and an IP allow list if Neon's free plan offers one (a stop 1 check). **Two limits of F4, flagged and not acted on:** (a) from memory and not re-read, Neon has offered its IP allow list on paid plans only, so stop 1 may find none; (b) where one exists, the deploy and the partition workflow run on GitHub-hosted runners whose addresses come from large, changing ranges, and Render's outbound addresses are shared by its customers in a region, so a list that admits them also admits many others. TLS and the passwords stay the real barrier. **What I added, for the owner to see:** two required tests in the amendment: the demo reset at the worker's start and on its hourly cron, touching only the demo organization (O3 B); and a production database URL without `sslmode=verify-full` refused at start (rule 6 on F4, placed in stop 2 as code). **The estimate (N426) is unchanged:** about 31 to 39 stops. **Περίληψη:** υπάρχει λογαριασμός στο Northflank με κάρτα και χωρίς κανένα resource· ο owner αφαιρεί την κάρτα και αποσυνδέει το CLI. Επιλογές: O1 A (με supervisor που καλύπτει και τις τρεις διεργασίες), O2 A, O3 B, O4 A. Η βάση προστατεύεται με TLS που ελέγχει το πιστοποιητικό και μεγάλους τυχαίους κωδικούς· ένα IP allow list βοηθά λιγότερο απ' όσο φαίνεται, γιατί οι διευθύνσεις του GitHub Actions και του Render είναι κοινόχρηστες. | Rule 16: a fact the record states wrongly is corrected and the correction recorded; rule 2: the owner's choices are recorded. | Stop 1 (the IP allow list); stop 3 (the supervisor) |
 
 ## Risks and gaps
 

@@ -1,13 +1,15 @@
-%% ADR 0016: which host runs the public demo (the owner's decisions D1 and D2, 2026-12-01, note N418).
+%% ADR 0016, amended 2026-12-04 (D1 revised, notes N425 and N427): which hosts run the public demo. Living source.
+%% The 2026-12-01 version (Northflank behind the stop 1 gate) stays only in ADR 0016's Diagram section.
 flowchart TD
-    need["What the host must run<br/>an always-on worker (pg-boss polls, its cron needs a schedule true worker),<br/>the API with Caddy, managed PostgreSQL 17 or 18 (N10),<br/>two scheduled or one-off jobs under the migration role, backups"]
-    need --> free{"Free tier that runs<br/>all of it without sleeping?"}
-    free -->|"Render: web sleeps after 15 min, no free worker,<br/>free database deleted after 30 days"| no1["Rejected"]
-    free -->|"Koyeb: one web service, sleeps after 1 h"| no1
-    free -->|"Neon free as the database: 100 CU-hours,<br/>scale to zero cannot be disabled,<br/>a polling worker uses up the month"| no1
-    free -->|"Oracle Always Free VM: idle reclaim,<br/>limits halved in August 2026"| no1
-    free -->|"Northflank Sandbox: 2 services, 2 jobs,<br/>1 database, always on, backups included"| gate{"Stop 1, the gate:<br/>PostgreSQL version, CREATEROLE,<br/>cron counts as a job, cost against the allowance,<br/>max_connections"}
-    gate -->|"every check passes"| nf["Chosen: Northflank Sandbox (D1)"]
-    gate -->|"any check fails"| stop["Stop, and bring the owner<br/>the Railway Hobby fallback<br/>before anything depends on the host"]
-    nf --> topo["One origin: Caddy in the API container<br/>serves the SPA and strips /api (D6)"]
-    topo --> dom["A custom domain, bought by the owner (D2)<br/>needed for SPF, DKIM and DMARC"]
+    need["What the demo needs<br/>the API with Caddy, the worker, PostgreSQL 17 or 18 (N10),<br/>migrations and partition maintenance under the migration role,<br/>no payment method"]
+    need --> sleep{"Is a demo that sleeps when idle acceptable?"}
+    sleep -->|"yes (the owner, 2026-12-04):<br/>a landing page wakes it, every schedule moves to Actions"| render["Render free web service<br/>one container: Caddy, API, worker,<br/>a supervisor stops it when any process exits (O1 A)"]
+    render --> card{"Stop 1, first check:<br/>does Render ask for a card<br/>for a free web service?"}
+    card -->|"yes"| halt["Stop and tell the owner<br/>before anything depends on Render"]
+    card -->|"no"| neon["Neon free, direct endpoint<br/>scales to zero with the app"]
+    neon --> gate{"Stop 1, the rest of the gate<br/>Render: an image from a registry, a custom domain,<br/>deploy by API, the instance's memory<br/>Neon: version, CREATEROLE, ops bootstrap and the manifest,<br/>max_connections, storage, restore window, compute capped"}
+    gate -->|"any check fails"| options["Stop, and bring the owner options<br/>(no fallback is named for these hosts)"]
+    gate -->|"every check passes"| gha["GitHub Actions runs every schedule<br/>ops migrate before each deploy, ops audit-partitions daily,<br/>the migration URL as an environment secret, never in the container"]
+    gha --> nomon["No uptime monitor: it would keep the app awake<br/>and spend Neon's compute hours"]
+    nomon --> landing["A landing page on GitHub Pages is the CV link (D8, O4 A)<br/>live once the repository is public"]
+    landing --> dom["A custom domain, bought by the owner (D2)<br/>needed for SPF, DKIM and DMARC"]

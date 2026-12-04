@@ -1,0 +1,25 @@
+%% ADR 0016, amended 2026-12-04 (D8, notes N425 and N427): the landing page wakes the sleeping demo. Planned for stop 9b, not built.
+%% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's 2026-12-04 amendment.
+sequenceDiagram
+    autonumber
+    participant V as Visitor
+    participant L as Landing page (GitHub Pages, O4 A)
+    participant R as Render ingress
+    participant C as Container (Caddy, API, worker)
+    participant N as Neon
+    V->>L: opens the link from the CV
+    L-->>V: the page, with "Waking the live demo" and a progress bar
+    loop every few seconds, until an answer or a time limit
+        L->>R: GET app origin /api/health, mode no-cors, no cookies
+        alt the service is asleep
+            R->>C: start the instance (the cold start, measured in stop 4)
+            C->>N: the startup identity check wakes the database
+            N-->>C: connected as the runtime role
+            Note over C: the worker starts: the demo reset (D3, O3 B), then hourly while awake, and auth.cleanup's cron within 10 min (O2 A)
+        end
+        R-->>L: an opaque answer (status unreadable) or a network error
+    end
+    L-->>V: "Try the live demo" enabled
+    V->>R: the button opens the app on its own origin
+    Note over L,R: No API change: GET /health is public and CSRF layer 1 skips GET (apps/api/src/auth/guards.ts), so no CORS header is added. An opaque answer proves only that something answered. Stop 4 measures whether Render answers before the app is up
+    Note over L,V: Past the time limit the page says the demo is still starting and offers the link anyway
