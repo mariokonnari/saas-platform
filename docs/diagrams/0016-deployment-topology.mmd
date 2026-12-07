@@ -1,6 +1,7 @@
 %% ADR 0016, amended 2026-12-04 (D1 revised, D8, notes N425 and N427): the deployment on Render free, Neon free and GitHub Actions, as planned. Not built yet.
 %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's 2026-12-04 amendment.
 %% The 2026-12-01 version (Northflank) stays only in ADR 0016's Diagram section. The owner's answers (N427): O1 A, O2 A, O3 B, O4 A.
+%% Updated 2026-12-07 (stop 1, notes N429 to N431): PostgreSQL 18 on Neon, no IP allow list on Neon's free plan, the image a public GHCR package deployed by digest.
 flowchart LR
     visitor["Visitor, from the CV link"]
     subgraph PAGES["GitHub Pages from this repository, on the custom domain, once the repository is public (O4 A)"]
@@ -19,7 +20,7 @@ flowchart LR
         ingress --> caddy
     end
     subgraph NEON["Neon free project, direct endpoint, no pooler"]
-        db[("PostgreSQL 17 or 18 (N10)<br/>scales to zero when idle<br/>reachable from the internet: TLS with verify-full,<br/>long random passwords, an IP allow list<br/>only if the free plan offers one (N427)")]
+        db[("PostgreSQL 18 (18.7, stop 1, N431)<br/>scales to zero after 5 idle minutes<br/>reachable from the internet: TLS with verify-full<br/>(proven both ways) and long random passwords;<br/>no IP allow list on the free plan (N431)")]
     end
     subgraph GHA["GitHub Actions: every schedule lives here"]
         ci["CI on main"]
@@ -36,7 +37,7 @@ flowchart LR
     secret -.-> partitions
     deploy -->|"migration role"| db
     partitions -->|"migration role"| db
-    deploy -->|"image by commit SHA, Render API"| ingress
+    deploy -->|"public GHCR image by digest, Render API (N429, N430)"| ingress
     worker -->|"HTTPS API behind the Mailer interface"| mail["Email provider<br/>our domain: SPF, DKIM, DMARC (D2)"]
     partitions -.->|"ping on success"| hc["Healthchecks.io<br/>no ping in 26 h: email"]
     hc -.-> owner["The owner"]

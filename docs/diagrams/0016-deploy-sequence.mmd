@@ -1,11 +1,12 @@
 %% ADR 0016, amended 2026-12-04 (note N425): continuous deployment from main to Render, as planned (stop 5). Migrations run from Actions before the rollout and are never rolled back.
 %% Living source. The 2026-12-01 version (Northflank jobs) stays only in ADR 0016's Diagram section.
+%% Updated 2026-12-07 (stop 1, notes N429 and N430): the image is a public GHCR package; deploys and the rollback name the image by digest.
 sequenceDiagram
     autonumber
     participant M as main (a merged pull request)
     participant CI as GitHub Actions CI
     participant D as Deploy workflow (one at a time, main-only environment)
-    participant R as GHCR (image registry)
+    participant R as GHCR (a public package, N429)
     participant N as Neon
     participant H as Render
     participant S as Smoke test
@@ -22,12 +23,12 @@ sequenceDiagram
         alt migrate failed
             D-->>M: deploy failed, the running version untouched, GitHub emails the owner
         else migrate succeeded
-            D->>H: deploy the image by SHA (Render API)
+            D->>H: deploy the image by digest (imageUrl, Render API)
             H->>H: start, the startup identity check, the mail key check
             D->>S: run against the public URL
             S->>S: health, the headers, robots.txt, a foreign Origin gets 403, a demo session reads, a forged X-Forwarded-For moves no bucket
             alt smoke failed
-                D->>H: deploy the previous SHA
+                D->>H: deploy the previous image by digest (imageUrl), not Render's rollback endpoint (N430)
                 D-->>M: deploy failed and rolled back, GitHub emails the owner
             else smoke passed
                 D-->>M: deployed

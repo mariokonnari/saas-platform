@@ -1,0 +1,15 @@
+%% ADR 0016, amended 2026-12-07 (notes N429 and N430): the order of the going-public stops after stop 1, and why the history scan now comes before the first deploy.
+%% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's 2026-12-07 amendment.
+flowchart TD
+    s1["Stop 1: the gate, passed 2026-12-07<br/>Render with no card, a deploy and a rollback by API,<br/>Neon bootstrap and migrate with zero differences,<br/>GitHub Actions minutes, Healthchecks.io limits"]
+    s2["Stop 2: the production prerequisites in code"]
+    s3["Stop 3: the image, Caddy, the worker under a supervisor"]
+    s7["Stop 7: email, before the first deploy"]
+    s9["Stop 9, moved before stop 4 (the owner, N429):<br/>the whole history scanned for secrets and personal data,<br/>and a secret scanner on every pull request, R8's fake passwords allow-listed first"]
+    flip{"The owner flips the visibility"}
+    pub["The repository and the image's GHCR package go public together<br/>CI minutes become free; every later commit is public when pushed,<br/>which is why the CI scanner comes first"]
+    s4["Stop 4: the first deploy, from the public image by digest<br/>the image test proves it holds no secret"]
+    rest["Stops 5, 6, 8, then 9b (the landing page) and 10"]
+    s1 --> s2 --> s3 --> s7 --> s9 --> flip
+    flip -->|"after every finding has a verdict"| pub --> s4 --> rest
+    flip -->|"a finding not cleared"| stop["Stop and bring the owner options;<br/>nothing goes public"]
