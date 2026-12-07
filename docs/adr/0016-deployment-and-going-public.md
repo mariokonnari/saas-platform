@@ -564,3 +564,136 @@ This stop also updated the living sources `0013-api-startup.mmd`, `0013-auth-flo
 **How I'd explain this in an interview:** "Before the first deploy, each process asks the database who it is. If it is not the runtime role, or it is a superuser, or its session has no timeouts, it refuses to start with a 'do not restart' exit code, because every isolation guarantee rests on that role's grants and a superuser passes them all. The timeouts are role settings, so every pool gets them, and the check is what makes a forgotten re-run visible. Sign-up is a setting the API owns; the client asks for it and fails closed. CI now fails on any advisory of a production dependency; its first run found two in our router, and we upgraded instead of writing an exception."
 
 **Περίληψη:** Στο stop 2 το API και ο worker ελέγχουν στην εκκίνηση τον χρήστη της βάσης: αν δεν είναι ο runtime ρόλος, αν είναι superuser ή αν λείπουν τα timeouts, δεν ξεκινούν (78). Τα timeouts είναι ρυθμίσεις του ρόλου και τα βάζει το `ops bootstrap`, που πρέπει να ξανατρέξει στη Neon πριν από το stop 4. Το web μαθαίνει από το `GET /auth/options` αν η εγγραφή είναι ανοιχτή και, αν η κλήση αποτύχει, κρύβει το link. Ο έλεγχος του `sslmode` στο `ops` μεταφέρεται στο stop 4. Το CI αποτυγχάνει σε κάθε advisory production εξάρτησης, και μια εξαίρεση χρειάζεται decision note. Η πρώτη εκτέλεση βρήκε δύο στο react-router, που διορθώθηκαν με αναβάθμιση.
+
+
+### 2026-12-07: stop 3, the image, Caddy and the supervisor
+
+**Status of this amendment:** built on `feat/going-public` (brief, notes N437 and N438); the owner's answers Q1 and Q2 of 2026-12-07 are recorded below. Accepted by the owner when this record is approved. Nothing is deployed and nothing is pushed to a registry.
+
+- **What it records:** how O1 A ("a small supervisor that stops the container when any child exits") is built (Q1), and how the image is run locally with the production settings while `sslmode=verify-full` stays required (Q2). **Unchanged:** D1 to D8, O1 to O4, and the decisions of the two amendments above. **Not in this stop, as the record places them:** the test that the image holds no secret (stop 4), the image deployed by its own digest (stops 4 and 5), the memory measured on the instance (stop 4; the local reading below is information only).
+- **Why it was needed:** O1 A names a supervisor but not which one, and the record says nothing about how the production refusal of a URL without `verify-full` meets a local database with no TLS.
+
+Everyday analogy: one shop, three staff (the doorman Caddy, the clerk API, the stock-room worker), and a shift manager (the supervisor) whose only rule is "if any one of us goes home, we all close the shop", so the street never sees a shop with its door open and nobody at the counter. When the landlord says "closing time" (SIGTERM), the manager tells all three at once; the doorman lets no new customer in but serves the ones inside, the clerk finishes the sale in hand, the stock-room worker puts down the box after the current one. For the rehearsal at home (the local run), the shop uses a practice lock and a practice key cut for that day only (the run's CA), so the door is really locked and really opened, never left on the latch.
+
+**The decisions (the owner, 2026-12-07):**
+
+1. **Q1 = A: tini as PID 1, and a bash supervisor** (`deploy/supervisor.sh`). It starts Caddy, the API and the worker, waits on all three with `wait -n`, and on the first exit (or on SIGTERM or SIGINT, which tini passes on) sends SIGTERM to the others and waits for them, with SIGKILL at `SHUTDOWN_TIMEOUT_MS` plus 5 s. The container exits with the code of the process that stopped it (a 0 becomes 1), or 0 after a SIGTERM that all three answered with 0. It refuses to start without `CADDY_TRUSTED_PROXIES` (78). **Options:** A (tini and bash, about 3 MB; chosen); B, a supervisor in TypeScript on Node, unit-testable but about 40 to 50 MB more on a 512 MB instance; C, s6-overlay, built for this, but a downloaded tarball and finish scripts for the halt. **Strongest argument against A:** shell signal handling is subtle and can be proven only by running the container; a bug there is exactly O1's half-dead container. **Why we accepted that risk:** the container tests kill each of the three processes in turn and send SIGTERM with a request in flight, and three mutations of the supervisor turn them red, two of which no unit test sees (brief, N438).
+2. **Q2 = A: a CA made for each run** signs certificates for a throwaway PostgreSQL 18.6 with TLS and for a Mailpit that requires STARTTLS; the container trusts that CA only through `NODE_EXTRA_CA_CERTS`, a file mounted at run time, never in the image. The production refusal stays as built in stop 2. **Options:** A (chosen); B, the container with `NODE_ENV=development`, which is not the production settings; C, a setting that skips the TLS check, rejected because it adds a bypass to production code. **Strongest argument against A:** test-only plumbing whose trust root differs from Neon's (ISRG Root X1); the image has no system CA folder, so Node's bundled store is the one that will check Neon's chain in stop 4. **The negative control:** the same container without the CA refuses to start (69), so `verify-full` is really checking.
+
+**Built, with its tests** (the evidence is in the brief, N438): the Dockerfile (three build stages, every base pinned by tag and digest, tini at an exact Debian version, the code owned by root and run as `node`); `deploy/assemble.sh` (dist/src only, no compiled test, no `dev/` folder, no declarations or maps); the Caddyfile (one origin, `/api` stripped, the five security headers on every response, `robots.txt`, immutable assets and an uncached page, no admin endpoint, no `Server` header); `pnpm image`, run locally and in CI's new `image` job; a browser check of the CSP through the container, which found that Zod 4 probes `Function("")` on its first parse and that the strict CSP reports it on every load, so the web app now turns the probe off (`z.config({ jitless: true })`, the first import of `apps/web/src/main.tsx`) instead of the policy allowing `unsafe-eval`.
+
+**Required tests of this ADR met here:** "The image holds `dist/src` and no `dist/**/dev/` and no tests (a check that fails if either is present)"; "The SPA's headers (CSP, HSTS, `Referrer-Policy: no-referrer`, `nosniff`) on the page, the scripts, the CSS and the fonts, against the container in CI" (the live site is stop 4's); "`robots.txt` disallows every path and the app's responses carry `X-Robots-Tag: noindex`"; "with O1 A, killing any of the container's three processes (Caddy, the API, the worker) stops the container, and SIGTERM to the container drains both Node processes within `SHUTDOWN_TIMEOUT_MS`"; "The container's graceful shutdown: SIGTERM to the container reaches Node, which drains and exits within `SHUTDOWN_TIMEOUT_MS`".
+
+The life of the container (source: [docs/diagrams/0016-container-lifecycle-sequence.mmd](../diagrams/0016-container-lifecycle-sequence.mmd)), a dated snapshot:
+
+```mermaid
+sequenceDiagram
+    %% ADR 0016 D6 and O1 A, built in going-public stop 3 (2026-12-07, notes N437 and N438; the owner's Q1 = A): the life of the one app container.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-07: stop 3".
+    autonumber
+    participant H as Host (Render, or docker locally)
+    participant T as tini (PID 1)
+    participant S as supervisor (deploy/supervisor.sh)
+    participant C as Caddy (:PORT)
+    participant A as API (127.0.0.1:3100)
+    participant W as Worker
+
+    H->>T: start the container (USER node, NODE_ENV=production, secrets from the environment)
+    T->>S: run the supervisor
+    alt CADDY_TRUSTED_PROXIES missing, or SHUTDOWN_TIMEOUT_MS not a number
+        S-->>H: exit 78, naming the setting (no process started)
+    end
+    S->>C: start (grace_period from SHUTDOWN_TIMEOUT_MS)
+    S->>A: start (identity check, warm-up, listen)
+    S->>W: start (identity check, then its queues)
+    Note over S: wait -n on the three pids
+
+    alt one process exits on its own (a crash, or 78 or 69 at start)
+        A-->>S: exited with code N (any of the three)
+        S->>C: SIGTERM
+        S->>W: SIGTERM
+        C-->>S: exit 0 after in-flight requests
+        W-->>S: exit 0 after running jobs
+        S-->>T: exit N (0 becomes 1)
+        T-->>H: the container stops with N, and the host restarts it
+    else the host stops the container
+        H->>T: SIGTERM
+        T->>S: SIGTERM (forwarded)
+        S->>C: SIGTERM
+        S->>A: SIGTERM
+        S->>W: SIGTERM
+        Note over C,A: Caddy accepts no new connection and waits for the active ones, and the API closes its server after in-flight requests, then its database
+        Note over W: the worker stops taking jobs, lets running ones finish within its share of the limit, then closes its database
+        C-->>S: exit 0
+        A-->>S: exit 0
+        W-->>S: exit 0
+        S-->>T: exit 0 when all three exited 0, otherwise 1
+        T-->>H: the container stops
+    end
+    Note over S: at SHUTDOWN_TIMEOUT_MS + 5 s, whatever still runs gets SIGKILL (and the exit code is not 0)
+```
+
+How the supervisor decides (source: [docs/diagrams/0016-supervisor-flowchart.mmd](../diagrams/0016-supervisor-flowchart.mmd)), a dated snapshot:
+
+```mermaid
+flowchart TD
+    %% ADR 0016 O1 A, built in going-public stop 3 (2026-12-07, notes N437 and N438): how the supervisor decides to stop the container, and with which exit code; the owner's choice of tini and bash (Q1 = A).
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-07: stop 3".
+    start(["tini starts deploy/supervisor.sh"]) --> settings{"CADDY_TRUSTED_PROXIES set,<br/>SHUTDOWN_TIMEOUT_MS a number?"}
+    settings -->|"no"| refuse["exit 78, naming the setting"]
+    settings -->|"yes"| launch["start Caddy, the API and the worker<br/>log each pid"]
+    launch --> wait{"wait -n: what ended the wait?"}
+    wait -->|"SIGTERM or SIGINT"| term["SIGTERM to all three<br/>start the deadline"]
+    wait -->|"a process exited"| own["record its code N<br/>SIGTERM to the other two<br/>start the deadline"]
+    term --> drain{"all three exited<br/>before the deadline?"}
+    own --> drain2{"the other two exited<br/>before the deadline?"}
+    drain -->|"no"| kill1["SIGKILL what is left"] --> nonzero["exit 1"]
+    drain -->|"yes"| clean{"all three exited 0?"}
+    clean -->|"yes"| zero["exit 0"]
+    clean -->|"no"| nonzero
+    drain2 -->|"no"| kill2["SIGKILL what is left"] --> withn
+    drain2 -->|"yes"| withn{"N is 0?"}
+    withn -->|"yes: an unexpected clean exit is still a failure"| one["exit 1"]
+    withn -->|"no"| n["exit N<br/>(137 after a SIGKILL, 78 or 69 at start)"]
+```
+
+How the image is checked (source: [docs/diagrams/0016-image-check-sequence.mmd](../diagrams/0016-image-check-sequence.mmd)), a dated snapshot:
+
+```mermaid
+sequenceDiagram
+    %% Going-public stop 3 (2026-12-07, notes N437 and N438; the owner's Q2 = A): how `pnpm image` (tools/src/image) runs the production image locally and in CI's image job, with verify-full kept.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-07: stop 3".
+    autonumber
+    participant K as pnpm image (tools/src/image)
+    participant D as Docker
+    participant P as PostgreSQL 18.6, TLS (throwaway, alias db)
+    participant M as Mailpit, STARTTLS required (alias mail)
+    participant I as The image (one container)
+    participant B as Chromium (apps/web/e2e-image)
+
+    K->>D: docker build (the Dockerfile, every base pinned by digest)
+    K->>D: list /app in the image: dist/src only, no test, dev or spike, and USER node
+    K->>D: openssl in the postgres image: a CA for this run, certificates for db and mail
+    K->>P: start with ssl=on, its certificate and key (mounted, then installed for the postgres user)
+    K->>M: start with its certificate, STARTTLS required
+    Note over K: every password generated now (rule 15), passed to docker as -e NAME, never on a command line
+    K->>I: ops bootstrap, then ops migrate, from the image, over sslmode=verify-full, the CA mounted as NODE_EXTRA_CA_CERTS
+    K->>I: start with the production settings, the CA mounted (never in the image), --memory 512m --cpus 0.1
+    I->>P: the identity check over verify-full (the certificate checked against the CA)
+    K->>I: the headers and routes, through Caddy
+    K->>I: forgot-password for a user inserted in P
+    I->>M: the worker sends the email over STARTTLS (the certificate checked)
+    K->>B: run the CSP spec against the container
+    B->>I: /login, its script, stylesheet, fonts and /api/auth/options: no violation, and the control's inline script is blocked
+    K->>I: RSS of each process at rest and under 12 logins (information only, stop 4 measures on Render)
+    K->>I: a login half sent, then SIGTERM, then the rest: answered 401, then all three exit 0
+    K->>I: three new containers: SIGKILL to Caddy, the API, the worker in turn: each stops the container with 137
+    K->>I: refusals: a superuser URL (78), no CA so verify-full fails (69), no CADDY_TRUSTED_PROXIES (78)
+    K->>D: remove the containers, the network and the certificates
+```
+
+This stop also updated the living source `ci-pipeline.mmd` (the `image` job); its current copy is in the brief.
+
+**How I'd explain this in an interview:** "The free host gives me one container, so Caddy, the API and the worker share it, under a short bash supervisor behind tini. Its one rule is that if any process exits, the whole container stops, because a container that answers HTTP while its worker is dead is worse than one that restarts. I didn't trust the script by reading it: the check kills each process in turn and asserts the container stops with the right code, and it sends SIGTERM while a login request is half-sent and asserts that the login is still answered. To run the image locally with the real production settings, I kept the rule that the database URL must verify the server's certificate, and made a throwaway CA for each run instead of switching TLS off; without that CA the container refuses to start, which is the proof that the check is real."
+
+**Περίληψη:** Στο stop 3 χτίστηκε το production image: ένα container με Caddy, API και worker, με tini ως PID 1 και έναν supervisor σε bash που σταματά όλο το container αν βγει οποιαδήποτε διεργασία (Q1 A). Τοπικά το image τρέχει με τις production ρυθμίσεις, με TLS PostgreSQL και Mailpit με STARTTLS, και με ένα CA που φτιάχνεται για κάθε run και δεν μπαίνει ποτέ στο image (Q2 A). Το `verify-full` μένει υποχρεωτικό. Χωρίς το CA το container δεν ξεκινά, άρα ο έλεγχος είναι πραγματικός. Ο έλεγχος για secrets στο image και η μέτρηση μνήμης στο Render μένουν για το stop 4.

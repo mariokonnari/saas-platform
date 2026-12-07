@@ -27,7 +27,8 @@ const ALLOWED_ACTIONS = [
   "actions/cache",
   "actions/upload-artifact",
 ];
-const JOB_NAMES = ["check", "guard", "signals", "e2e"];
+// image: going-public stop 3 (notes N437 and N438), the production image built and run.
+const JOB_NAMES = ["check", "guard", "signals", "e2e", "image"];
 /** The jobs that set up a repository: checkout, pnpm, Node and a frozen install each. */
 const SETUP_JOBS = JOB_NAMES.length;
 
@@ -199,7 +200,7 @@ describe("ADR 0008: the CI workflow, triggers and permissions", () => {
 });
 
 describe("ADR 0008: the CI workflow, jobs", () => {
-  it("has exactly the jobs check, guard, signals and e2e", () => {
+  it("has exactly the jobs check, guard, signals, e2e and image", () => {
     expect([...jobs().keys()]).toEqual(JOB_NAMES);
   });
 
@@ -384,6 +385,26 @@ describe("ADR 0008: the CI workflow, jobs", () => {
     expect(steps.at(-1)!.lines.join("\n")).toContain("uses: actions/upload-artifact@");
   });
 
+  it("image runs, in this order: install, the browser, then pnpm image, with no service and no variable (the check makes its own database)", () => {
+    const lines = jobs().get("image")!;
+    const order = [
+      /run: pnpm install --frozen-lockfile$/,
+      /run: pnpm --filter @saas\/web exec playwright install --with-deps chromium$/,
+      /run: pnpm image$/,
+    ].map((pattern) => indexOfLine(lines, pattern));
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(lines).not.toContain("    services:");
+    expect(lines.filter((line) => /^\s+env:/.test(line))).toEqual([]);
+    const steps = parseWorkflow(workflow).steps.filter((step) => step.job === "image");
+    expect(steps.at(-1)!.lines.join("\n")).toContain("run: pnpm image");
+  });
+
+  it("pnpm image compiles first, then runs the compiled image check", () => {
+    const root = (JSON.parse(read("package.json")) as { scripts: Record<string, string> }).scripts;
+    expect(root["image"]).toBe("tsc -b && node tools/dist/src/image/main.js");
+  });
+
   it("e2e's two last commands are the root `pnpm e2e` split in two, so the build step gets no credential", () => {
     const root = (JSON.parse(read("package.json")) as { scripts: Record<string, string> }).scripts;
     const web = (JSON.parse(read("apps/web/package.json")) as { scripts: Record<string, string> })
@@ -456,19 +477,21 @@ describe("ADR 0008: the CI workflow, supply chain", () => {
     );
   });
 
-  it("installs only from the lockfile, in every job, and the browser only as Chromium in e2e", () => {
+  it("installs only from the lockfile, in every job, and the browser only as Chromium in e2e and image", () => {
     const PNPM_INSTALL = "run: pnpm install --frozen-lockfile";
     const BROWSER_INSTALL =
       "run: pnpm --filter @saas/web exec playwright install --with-deps chromium";
     const installs = codeLines.filter((line) => /\binstall\b/.test(line) && /run:/.test(line));
     expect(installs.map((line) => line.trim()).sort()).toEqual(
-      [...Array<string>(SETUP_JOBS).fill(PNPM_INSTALL), BROWSER_INSTALL].sort(),
+      [...Array<string>(SETUP_JOBS).fill(PNPM_INSTALL), BROWSER_INSTALL, BROWSER_INSTALL].sort(),
     );
-    expect(
-      jobs()
-        .get("e2e")!
-        .map((line) => line.trim()),
-    ).toContain(BROWSER_INSTALL);
+    for (const job of ["e2e", "image"]) {
+      expect(
+        jobs()
+          .get(job)!
+          .map((line) => line.trim()),
+      ).toContain(BROWSER_INSTALL);
+    }
     expect(code).not.toContain("--no-frozen-lockfile");
     expect(code).not.toMatch(/\bpnpm (i|add|update|up)\b/);
   });
@@ -541,7 +564,9 @@ describe("ADR 0008: the CI workflow, PostgreSQL service and Playwright", () => {
     const composeTag = /^\s+image: (postgres:\S+)$/m.exec(read("compose.yaml"))![1]!;
     expect(composeTag).toMatch(/^postgres:\d+\.\d+-\w+$/); // exact: no latest, no bare major
     const mentions = [...code.matchAll(/postgres:[\w.-]+/g)].map((match) => match[0]);
-    expect(mentions).toHaveLength(SETUP_JOBS + 2); // the service image of each job, and check's docker filter (twice)
+    // The service image of each job that has one (every job but image, whose check starts its own TLS PostgreSQL at the tag of compose.yaml,
+    // tools/test/image.test.ts), and check's docker filter (twice).
+    expect(mentions).toHaveLength(SETUP_JOBS - 1 + 2);
     for (const mention of mentions) expect(mention).toBe(composeTag);
   });
 
@@ -600,9 +625,11 @@ describe("ADR 0008: the CI workflow, PostgreSQL service and Playwright", () => {
     expect(check).toMatch(/18\?\?\?\?\) ;;/);
   });
 
-  it("runs Playwright only in e2e", () => {
+  // Since going-public stop 3 the image job also runs a browser, against the running container (apps/web/e2e-image).
+  it("runs Playwright only in e2e and image", () => {
     for (const [name, lines] of jobs()) {
-      if (name !== "e2e") expect(lines.join("\n").toLowerCase(), name).not.toContain("playwright");
+      if (name !== "e2e" && name !== "image")
+        expect(lines.join("\n").toLowerCase(), name).not.toContain("playwright");
     }
   });
 });

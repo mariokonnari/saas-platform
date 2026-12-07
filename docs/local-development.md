@@ -479,6 +479,22 @@ account pool: 15 of 20 claimed
 
 **Mailpit's messages.** The suite never reads, waits for or deletes a message it did not cause, so your own messages in `http://127.0.0.1:8025` stay. During a run you can watch its emails arrive there.
 
+## Run the production image (going-public stop 3)
+
+The image the host will run is built from the [Dockerfile](../Dockerfile): one container with Caddy (the built web app, and `/api` sent to the API with the prefix removed), the API and the worker, started by a bash supervisor behind tini that stops the whole container when any of the three exits ([deploy/supervisor.sh](../deploy/supervisor.sh), [deploy/Caddyfile](../deploy/Caddyfile); ADR 0016's amendment "2026-12-07: stop 3"). It also holds `ops`, for the deploy's migrations.
+
+```powershell
+pnpm image
+```
+
+builds the image (`saas-platform:image-check`) and runs it the way the host will, with the production settings: `NODE_ENV=production`, sign-up off, `TRUSTED_PROXY_HOPS=1`, a `RUNTIME_DATABASE_URL` with `sslmode=verify-full`, SMTP over STARTTLS. It does **not** use the compose database: it starts its own throwaway `postgres:18.6-trixie` with TLS and a Mailpit that requires STARTTLS on a Docker network of its own, with certificates from a CA made for that run only, which the container trusts through `NODE_EXTRA_CA_CERTS` (a file mounted at run time, never in the image). Every password is generated for the run. At the end it removes its containers, its network and its certificates; the image stays.
+
+What it checks, each case printed as `ok` or `FAIL`: what the image holds (no test, no `dev/` code, the three programs and the migrations, user `node`); `ops bootstrap` and `ops migrate` from the image; the container ready at `--memory 512m --cpus 0.1` (Render's free instance); the security headers and the routes through Caddy; a job taken by the worker (an email through Mailpit); the login page in Chromium under the CSP (`apps/web/e2e-image`, so the browser must be installed: see "Run the browser tests" above); the memory of each process at rest and under a short load (**information only**: the real measurement is on the instance, stop 4); SIGTERM while a login is half sent (the login is answered, then every process exits 0); each of Caddy, the API and the worker killed in turn (the container stops with 137); and three refusals to start (a superuser URL: 78; no trusted CA, so `verify-full` fails: 69; no `CADDY_TRUSTED_PROXIES`: 78).
+
+It needs Docker Desktop running and takes about ten minutes, most of it the start at a tenth of a CPU. It is not part of `pnpm test`; CI runs it in the `image` job.
+
+**Run the container by hand.** The image refuses to start without its settings. `CADDY_TRUSTED_PROXIES` names the addresses whose `X-Forwarded-For` Caddy keeps (on Render it is measured in stop 4, never guessed), and `RUNTIME_DATABASE_URL` must carry `sslmode=verify-full`, so a database without TLS (the compose one) is refused: that is the production rule, and `pnpm image` is the way to see the image run locally.
+
 ## Try the auth flow without the web app
 
 This drives sign-up, verification, login, logout, forgot password and reset by hand from **Windows PowerShell 5.1**, with no browser. Steps 1 to 7 were run exactly as written on 2026-11-09; steps 8 to 10 on 2026-11-10. Since stop 7a the browser walk-through above covers steps 1 to 7; since stop 7b it also covers forgot password and reset (steps 11 to 14 there), so steps 8 to 10 here are for checking the API alone.
@@ -842,6 +858,7 @@ Run from the repository root. `pnpm test` includes the `packages/db` tests, whic
 | `pnpm build` | `tsc -b`, then any workspace build script (the web production build). |
 | `pnpm signals` | Starts the compiled api and worker, sends a real SIGTERM and SIGINT, and expects a clean exit. Since going-public stop 2 **both** connect to the database at start (the startup identity check), so **`RUNTIME_DATABASE_URL` must name a database bootstrapped by this version of `ops bootstrap` and migrated** (`ops bootstrap`, then `ops migrate`); without it the api and the worker cases fail. The startup-failure cases (no database: exit 69) run for both services. **Needs Linux:** on Windows it exits 2 with a message, on purpose. See "Continuous integration" below. |
 | `pnpm e2e` | The real-browser suite (auth stop 8a): runs `pnpm build`, then starts a database of its own, the API, the worker, `vite preview` of the production build and a dev server for `/design`, and runs Playwright with Chromium. **Not part of `pnpm test`**; it needs `docker compose up -d --wait` and the browser installed once. See "Run the browser tests" above. |
+| `pnpm image` | Builds the production image and runs it locally with the production settings, its own TLS database and STARTTLS mail server (going-public stop 3; see "Run the production image" above). Needs Docker and the Playwright Chromium; about ten minutes. **Not part of `pnpm test`**; CI runs it in the `image` job. |
 | `pnpm --filter @saas/core test:mailpit` | The Mailpit contract test (sub-step 6): sends through the real SMTP transport to Mailpit and reads the message back over its HTTP API. **Not part of `pnpm test`** (the skipped-test guard bans a test that skips itself when a service is absent), so start Mailpit first with `docker compose up -d --wait mailpit`; when it is not running the test FAILS and says so. It reads `MAILPIT_SMTP_PORT`, `MAILPIT_UI_PORT` and `MAILPIT_HOST` (default 127.0.0.1). Running it in CI is a landing row of the hardening step. |
 
 Packages are compiled (`tsc -b`), so an app sees `packages/shared` only after it is built. `pnpm dev` and `pnpm test` both build first.
@@ -863,7 +880,7 @@ The lint rules and the guard are proven by fixtures in `tools/` (see `docs/proje
 
 ## Continuous integration
 
-The workflow is [.github/workflows/ci.yml](../.github/workflows/ci.yml); the decisions are in the brief (notes N39 to N46, and N248 to N250 for `e2e`) and the diagram is [docs/diagrams/ci-pipeline.mmd](diagrams/ci-pipeline.mmd). It runs on a push to `main` and on pull requests, with four jobs:
+The workflow is [.github/workflows/ci.yml](../.github/workflows/ci.yml); the decisions are in the brief (notes N39 to N46, N248 to N250 for `e2e`, and N437 and N438 for `image`) and the diagram is [docs/diagrams/ci-pipeline.mmd](diagrams/ci-pipeline.mmd). It runs on a push to `main` and on pull requests, with five jobs:
 
 | Job | What it runs |
 |---|---|
@@ -871,6 +888,7 @@ The workflow is [.github/workflows/ci.yml](../.github/workflows/ci.yml); the dec
 | `guard` | The same PostgreSQL service as `check` (it runs the same tests), frozen install, `pnpm test` (writes the JSON reports), then `pnpm guard`. Its own job, so a skipped protected test is a red job. |
 | `signals` | The same PostgreSQL service as `check`, frozen install, `pnpm exec tsc -b`, `ops bootstrap` (the four URLs, this step only), `ops migrate` (the migration URL only), then `pnpm signals` (the runtime URL only): a real SIGTERM and SIGINT to the compiled api and worker (the worker starts on the database and exits 0), an unreachable database that must exit 69, and a bad configuration that must exit 78. |
 | `e2e` | The same PostgreSQL service as `check` and a Mailpit service (`axllent/mailpit:v1.31.6`, the tag of `compose.yaml`, on 1025 and 8025), frozen install, the Chromium of the lockfile's `playwright-core` version from the cache (key: that exact version, no fallback key) or downloaded, `playwright install --with-deps chromium` (the system libraries, every run), `pnpm build` (no credential), then `pnpm --filter @saas/web run e2e` (the four URLs, this step only): the two halves of `pnpm e2e`. **Only when the job failed**, the evidence folder `reports/e2e/` is uploaded as the artifact `e2e-evidence-attempt-<n>`, kept 7 days: open the run's Summary page on GitHub, download it, and read `last-run.txt`, then the run folder's `artifacts/` (open a `trace.zip` with `pnpm --filter @saas/web exec playwright show-trace <file>`), `logs/` and `results.json`. |
+| `image` | No service and no variable: frozen install, `playwright install --with-deps chromium`, then `pnpm image` (going-public stop 3): it builds the production image and runs it with the production settings against a throwaway PostgreSQL with TLS and a Mailpit that requires STARTTLS, both on a Docker network of its own, trusted through a CA made for the run and mounted, never in the image. See "Run the production image" above for every case it checks. |
 
 **Run the signals check on Windows, in a Linux container.** The worker needs a migrated PostgreSQL, so the command below is not enough on its own any more: start a throwaway `postgres:18.6-trixie` on a private Docker network, run `pnpm --filter @saas/ops bootstrap` and `pnpm --filter @saas/ops migrate` in the container with the four URLs pointing at it (the sequence of the `signals` job, note N178), and pass `RUNTIME_DATABASE_URL` to `pnpm signals`. The command below shows the container and the copy only. It mounts the repository read-only and works on a **copy** inside the container, so nothing can write to your `node_modules` (a Linux container must never share it: the native binaries are platform-specific). Docker Desktop must be running.
 
@@ -880,7 +898,7 @@ docker run --rm -e CI=true -v "${PWD}:/src:ro" node:24.22.0-trixie-slim sh -c 'm
 
 Replace `pnpm signals` with `pnpm lint && pnpm typecheck && pnpm build && pnpm test && pnpm guard && pnpm signals` to run everything `check`, `guard` and `signals` run (the `e2e` job needs Mailpit and a browser as well: see the browser suite section above). PowerShell prints the container's output in red; that is only how it shows standard error. Run the command from the repository root in PowerShell: in Git Bash the `${PWD}` would be read by the shell.
 
-**Repository settings are not changed by this repository.** For a red job to block a merge, the four checks (`check`, `guard`, `signals`, `e2e`) must be made required in the GitHub settings, which is the owner's to do. There is no Dependabot, so the action pins in the workflow are updated by hand (the procedure is in the brief, under the table of pinned actions in the b5 section).
+**Repository settings are not changed by this repository.** For a red job to block a merge, the five checks (`check`, `guard`, `signals`, `e2e`, `image`) must be made required in the GitHub settings, which is the owner's to do. There is no Dependabot, so the action pins in the workflow are updated by hand (the procedure is in the brief, under the table of pinned actions in the b5 section).
 
 ## Merging a pull request
 

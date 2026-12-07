@@ -1,5 +1,5 @@
 flowchart LR
-    %% The pipeline of .github/workflows/ci.yml (b5, and sub-step D of the runnable spike: PostgreSQL for the tests; sub-step 5c of the jobs step: PostgreSQL and the prepared database for the signals job; auth stop 8b: the e2e job, notes N248 to N250; going-public stop 2: the audit step and the signals of both services, note N435). Dashed = not configured, or only on a failed job.
+    %% The pipeline of .github/workflows/ci.yml (b5, and sub-step D of the runnable spike: PostgreSQL for the tests; sub-step 5c of the jobs step: PostgreSQL and the prepared database for the signals job; auth stop 8b: the e2e job, notes N248 to N250; going-public stop 2: the audit step and the signals of both services, note N435; going-public stop 3: the image job, notes N437 and N438). Dashed = not configured, or only on a failed job.
     trigger(["push to main, or a pull request<br/>read-only contents, no secrets<br/>a newer run cancels the older one"])
 
     subgraph check["job: check (ubuntu-24.04, 15 min)"]
@@ -23,16 +23,23 @@ flowchart LR
         e3 -.->|"only if the job failed"| e4["upload reports/e2e<br/>traces, screenshots, logs, results.json<br/>kept 7 days"]
     end
 
+    subgraph image["job: image (Linux, 30 min, no service, no credential, no skip)"]
+        direction TB
+        i1["pnpm install --frozen-lockfile"] --> i1b["playwright install --with-deps chromium<br/>no cache (e2e's is the one cache)"] --> i2["pnpm image: docker build, then the image run as the host will<br/>its own PostgreSQL with TLS and Mailpit with STARTTLS,<br/>a CA made for the run, passwords generated at run time:<br/>contents, headers, a job, the CSP in Chromium, memory (information),<br/>SIGTERM with a request in flight, each process killed, three refusals"]
+    end
+
     trigger --> check
     trigger --> guard
     trigger --> signals
     trigger --> e2e
+    trigger --> image
 
     gate{"all jobs green?"}
     check --> gate
     guard --> gate
     signals --> gate
     e2e --> gate
+    image --> gate
     gate -->|"yes"| ok["checks pass"]
     gate -->|"no"| stop["checks fail"]
 

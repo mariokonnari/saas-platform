@@ -1,0 +1,22 @@
+# The image's build context is an allow-list (going-public stop 3, note N438): only what the build needs is sent to Docker. A path
+# that is not admitted below never reaches the build, so a new secret file at the root cannot slip in by default.
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.json
+!tsconfig.base.json
+!apps/
+!packages/
+!tools/
+!deploy/
+
+# Never, wherever they are: environment files, installed or built output, reports.
+**/.env
+**/.env.*
+**/node_modules
+**/dist
+**/build
+**/reports
+**/.tmp
+**/.tmp-guard

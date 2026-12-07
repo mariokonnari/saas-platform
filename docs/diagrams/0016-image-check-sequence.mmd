@@ -1,0 +1,30 @@
+sequenceDiagram
+    %% Going-public stop 3 (2026-12-07, notes N437 and N438; the owner's Q2 = A): how `pnpm image` (tools/src/image) runs the production image locally and in CI's image job, with verify-full kept.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-07: stop 3".
+    autonumber
+    participant K as pnpm image (tools/src/image)
+    participant D as Docker
+    participant P as PostgreSQL 18.6, TLS (throwaway, alias db)
+    participant M as Mailpit, STARTTLS required (alias mail)
+    participant I as The image (one container)
+    participant B as Chromium (apps/web/e2e-image)
+
+    K->>D: docker build (the Dockerfile, every base pinned by digest)
+    K->>D: list /app in the image: dist/src only, no test, dev or spike, and USER node
+    K->>D: openssl in the postgres image: a CA for this run, certificates for db and mail
+    K->>P: start with ssl=on, its certificate and key (mounted, then installed for the postgres user)
+    K->>M: start with its certificate, STARTTLS required
+    Note over K: every password generated now (rule 15), passed to docker as -e NAME, never on a command line
+    K->>I: ops bootstrap, then ops migrate, from the image, over sslmode=verify-full, the CA mounted as NODE_EXTRA_CA_CERTS
+    K->>I: start with the production settings, the CA mounted (never in the image), --memory 512m --cpus 0.1
+    I->>P: the identity check over verify-full (the certificate checked against the CA)
+    K->>I: the headers and routes, through Caddy
+    K->>I: forgot-password for a user inserted in P
+    I->>M: the worker sends the email over STARTTLS (the certificate checked)
+    K->>B: run the CSP spec against the container
+    B->>I: /login, its script, stylesheet, fonts and /api/auth/options: no violation, and the control's inline script is blocked
+    K->>I: RSS of each process at rest and under 12 logins (information only, stop 4 measures on Render)
+    K->>I: a login half sent, then SIGTERM, then the rest: answered 401, then all three exit 0
+    K->>I: three new containers: SIGKILL to Caddy, the API, the worker in turn: each stops the container with 137
+    K->>I: refusals: a superuser URL (78), no CA so verify-full fails (69), no CADDY_TRUSTED_PROXIES (78)
+    K->>D: remove the containers, the network and the certificates
