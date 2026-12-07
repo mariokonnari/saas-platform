@@ -26,6 +26,12 @@ export {
   type ShutdownStep,
 } from "./shutdown.js";
 
+export {
+  RUNTIME_URL_VARIABLE,
+  runtimeIdentityExitCode,
+  type RuntimeIdentityGateOptions,
+} from "./runtime-identity-gate.js";
+
 export { hmacSha256, sha256 } from "./digest.js";
 export { emailTokenDigest, isWellFormedEmailToken, newEmailToken } from "./email-token.js";
 export * from "./mail/index.js";

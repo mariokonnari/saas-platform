@@ -38,10 +38,10 @@ export interface TokenPasswordConfig {
   failedTitle: string;
   /** When the page has no token (opened by hand, or reloaded after the scrub). */
   noToken: { title: string; message: string };
-  /** Said after "This link is not valid or has expired." */
-  deadLinkNextStep: string;
-  /** Where a new link comes from. */
-  newLink: { to: string; label: string };
+  /** Said after "This link is not valid or has expired." Absent: nothing is added. */
+  deadLinkNextStep?: string;
+  /** Where a new link comes from. Absent: no link (verify while public sign-up is closed, going-public stop 2). */
+  newLink?: { to: string; label: string };
   send(client: ApiClient, input: { token: string; password: string }): Promise<void>;
   notice: LoginNotice;
   /**
@@ -64,9 +64,11 @@ export function TokenPasswordPage({ config }: { config: TokenPasswordConfig }) {
     return (
       <AuthPage title={config.noToken.title}>
         <Alert tone="info">{config.noToken.message}</Alert>
-        <p className="text-body">
-          <Link to={config.newLink.to}>{config.newLink.label}</Link>
-        </p>
+        {config.newLink === undefined ? null : (
+          <p className="text-body">
+            <Link to={config.newLink.to}>{config.newLink.label}</Link>
+          </p>
+        )}
       </AuthPage>
     );
   }
@@ -84,7 +86,10 @@ export function TokenPasswordPage({ config }: { config: TokenPasswordConfig }) {
       } else {
         const linkDead = error instanceof ApiError && error.kind === "invalid_token";
         setFormError({
-          message: linkDead ? `${messageFor(error)} ${config.deadLinkNextStep}` : messageFor(error),
+          message:
+            linkDead && config.deadLinkNextStep !== undefined
+              ? `${messageFor(error)} ${config.deadLinkNextStep}`
+              : messageFor(error),
           linkDead,
         });
       }
@@ -105,7 +110,7 @@ export function TokenPasswordPage({ config }: { config: TokenPasswordConfig }) {
           {formError.message}
         </Alert>
       )}
-      {formError?.linkDead === true ? (
+      {formError?.linkDead === true && config.newLink !== undefined ? (
         <p className="text-body">
           <Link to={config.newLink.to}>{config.newLink.label}</Link>
         </p>

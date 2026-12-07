@@ -1,6 +1,7 @@
 sequenceDiagram
     %% ADR 0013, stop 3a: how the API starts, and what the worker does not do (2026-11-08).
-    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    %% Updated 2026-12-07 (going-public stop 2, note N435): the startup identity check before the warm-up, and the sign-up setting in the environment.
+    %% Living source. The copy embedded in docs/adr/0013-auth-mechanics.md is the dated snapshot of 2026-11-08 (CLAUDE.md rule 10).
     participant P as Process (apps/api main.ts)
     participant E as loadEnv (Zod fragments of @saas/shared)
     participant A as buildApp
@@ -11,10 +12,11 @@ sequenceDiagram
         E-->>P: EnvError naming variables and rules, never values
         P->>P: exit 78 (configuration)
     else valid
-        E-->>P: ApiEnv (database, log level, session and cookie settings, proxy hops)
+        E-->>P: ApiEnv (database, log level, session and cookie settings, proxy hops, the sign-up setting)
     end
     P->>A: buildApp(logLevel, trustProxyHops)
     Note over A: onRoute policy hook and onSend headers hook are installed BEFORE any route, trustProxy is a function, never true
+    P->>P: the startup identity check (going-public stop 2, docs/diagrams/0016-startup-identity-sequence.mmd): exit 78 unless saas_runtime, not a superuser, both timeouts set, exit 69 if the database cannot be reached
     P->>H: await warmUpOrExit(warmUpPasswords)
     Note over H: importing @saas/core derived nothing, this is the first and only start-up derivation (one argon2id, about 45 ms and 19 MiB)
     alt the dummy hash cannot be made

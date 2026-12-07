@@ -1,6 +1,7 @@
 sequenceDiagram
     %% ADR 0013: sign-up, verification (the password is set at the link click, D1-B), login and logout, AS BUILT in stop 5a (2026-11-09).
-    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    %% Updated 2026-12-07 (going-public stop 2, note N435): the sign-up route exists only when SIGNUP_ENABLED is true (docs/diagrams/0016-sign-up-option-sequence.mmd).
+    %% Living source. The copy embedded in docs/adr/0013-auth-mechanics.md is the dated snapshot of stop 5a (CLAUDE.md rule 10).
     autonumber
     actor B as Browser (SPA)
     participant API
@@ -8,6 +9,7 @@ sequenceDiagram
     participant W as Worker
     participant M as Mail transport
 
+    Note over B,API: only when SIGNUP_ENABLED is true (required in production), otherwise the route is not registered and answers the generic 404
     B->>API: POST /auth/sign-up {name, email} (CSRF layer 1, then the limits per address and per email)
     API->>DB: one transaction: ensureByEmail, enqueue email.send {userId, template}
     Note over API,DB: template = verify-email (new or unverified) or account-exists (verified). The response is the same 202 for every case.

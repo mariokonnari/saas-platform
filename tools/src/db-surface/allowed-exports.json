@@ -54,6 +54,7 @@
   "UserScope",
   "VerifiedActor",
   "VerifiedContext",
+  "checkRuntimeIdentity",
   "cleanupExpiredAuth",
   "createDatabase",
   "createJobWorker",

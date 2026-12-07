@@ -438,3 +438,129 @@ flowchart TD
 **How I'd explain this in an interview:** "Before anything depended on the free hosts, I ran a gate: no card on Render, a deploy and a rollback through its API with a throwaway service, and on Neon the same bootstrap and migrations as CI, then a comparison of every grant and every catalog object with the files the tests use. Zero differences. Two findings changed the plan: Render's rollback endpoint leaves the service pointing at the newer image, so we roll back by deploying the previous digest; and a private registry would need an account-wide GitHub token, so the image is public, which made me move the history scan before the first deploy and add a secret scanner to every pull request."
 
 **Περίληψη:** Το stop 1 πέρασε: Render χωρίς κάρτα, deploy και rollback μέσω API, Neon με PostgreSQL 18.7, bootstrap και migrate χωρίς καμία διαφορά από το grants manifest και το catalog. Το image γίνεται public πακέτο στο GHCR, για να μη χρειάζεται το Render token με πρόσβαση σε όλα τα πακέτα του λογαριασμού. Γι' αυτό το history scan (stop 9) μπαίνει πριν από το πρώτο deploy, και repository και image γίνονται public μαζί. Από εκεί και πέρα κάθε pull request περνά από secret scanner. Τα rollbacks γίνονται με deploy του προηγούμενου digest. Το restore window των 6 ωρών γίνεται δεκτό για το demo.
+
+### 2026-12-07: stop 2, the production prerequisites in code
+
+**Status of this amendment:** built on `feat/going-public` (brief, notes N434 and N435); the owner's answers of 2026-12-07 are recorded below. Accepted by the owner when this record is approved. Nothing is deployed.
+
+- **What it records:** the owner's answers to the three questions the record left open for stop 2 (Q1 to Q3), the hop count rule, and the audit gate's exception rule. **Unchanged:** D1 to D8 and O1 to O4; D4's "sign-up off behind a production setting" is built as decided.
+- **Why it was needed:** the landing rows of stop 2 allowed two places for the timeouts and said nothing about how the web client learns the sign-up setting, or about `ops` and `sslmode`.
+
+Everyday analogy: a night watchman who checks his own badge before he unlocks the shop. If the badge says "manager" or "owner" instead of "night watchman", he does not open, because with that badge every inner door would open for him too. The shop's doors also close by themselves when someone leaves one ajar for half a minute.
+
+**The decisions (the owner, 2026-12-07):**
+
+1. **Q1 = A: the timeouts are role settings, set by `ops bootstrap`.** `ALTER ROLE saas_runtime SET statement_timeout = '15s'` and `idle_in_transaction_session_timeout = '30s'`, applied on every run; the startup identity check reads the session's effective values and refuses to start (78) when either is 0. **Options:** A, `ALTER ROLE ... SET` in `ops bootstrap` (chosen: it covers the app pool, the job sender, pg-boss and any later pool); B, pool options in the three places that open a pool (code only, but a new pool can forget them). A migration cannot set them: `saas_migration` has no `CREATEROLE`. **Strongest argument against A:** the bootstrap must be re-run on Neon before stop 4, and that step can be forgotten; the startup check turns a forgotten run into a refusal to start, not a silent gap. The values were fixed after checking that no transaction holds a connection while hashing a password.
+2. **Q2 = A: `GET /auth/options`, failing closed.** A public route answers `{"signUp": <boolean>}` from `SIGNUP_ENABLED`; the web client shows the sign-up link only on an answer of exactly `true`, and treats an error, a network failure or another shape as off. **Options:** A, the route (chosen: one source of truth, and the image does not depend on the setting); B, a value fixed when the web app is built (no route, but the API and the web can disagree: a link to a 404, or a working route with no link); C, a file Caddy serves, written at container start (stop 3's work). **Strongest argument against A:** one more public route (ADR 0011's amendment of 2026-12-07), and the login page waits for the answer before it can show the link.
+3. **Q3: `ops` and `sslmode`, deferred to stop 4.** `ops` has no `NODE_ENV`, so "in production" means nothing to it; its URLs are checked when its Actions secret is made. **Strongest argument against:** `ops migrate`, the most powerful connection, stays unchecked until then; today only the owner runs it, over `verify-full` (N431).
+4. **`TRUSTED_PROXY_HOPS`:** required in production and at least 1 (Caddy stands in front of the API, D6). Render's own load balancer most likely sits in front of Caddy, so the real count may be 2: it is measured on the real service in stop 4, with a test that a forged `X-Forwarded-For` does not change the rate-limit key (a landing row).
+5. **The audit gate's exception rule:** `pnpm audit --prod` in the `check` job fails on any advisory of a production dependency and on a registry error. An accepted advisory is an entry in `auditConfig.ignoreGhsas` of `pnpm-workspace.yaml`, admitted by a test only when a decision note of the brief holds `Audit exception <id>` followed by `revisit when`. **The first run found two high advisories in react-router 8.4.0 (GHSA-2rq8-3rm6-2w8f, GHSA-qhgm-jj2j-75wj); they were fixed by upgrading to 8.5.2, not excepted.**
+
+**Built, with its tests** (the evidence is in the brief, N435):
+
+- the startup identity check of the API and the worker: exit 78 with the migration role's URL, with a superuser's, and with either timeout at 0; exit 69 with no database; CONTROL: the runtime role starts; each run is the compiled program, as a supervisor starts it;
+- the timeouts: a 16 s statement is cancelled at 15 s, a transaction idle for 30 s is ended and its client destroyed, and the next transaction works on a pool of one;
+- `sslmode=verify-full` exactly once in production, for the API and the worker;
+- `TRUSTED_PROXY_HOPS` and `SIGNUP_ENABLED` required in production;
+- sign-up off: the route is not registered (the generic 404) and the web client shows no link; on: as before;
+- the audit gate, with a negative control on a fixture and the bypasses found there refused by the workflow and policy tests.
+
+The startup identity check (source: [docs/diagrams/0016-startup-identity-sequence.mmd](../diagrams/0016-startup-identity-sequence.mmd)), a dated snapshot:
+
+```mermaid
+sequenceDiagram
+    %% ADR 0016, amended 2026-12-07 (going-public stop 2, notes N434 and N435): the startup identity check of the API and the worker, and the two timeouts ops bootstrap puts on the runtime role.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-07: stop 2".
+    autonumber
+    participant O as Operator (ops bootstrap)
+    participant P as Process (apps/api or apps/worker, main.ts)
+    participant E as loadEnv (Zod)
+    participant G as runtimeIdentityExitCode (@saas/core)
+    participant D as checkRuntimeIdentity (@saas/db)
+    participant PG as PostgreSQL
+
+    O->>PG: ALTER ROLE saas_runtime SET statement_timeout = '15s', idle_in_transaction_session_timeout = '30s'
+    Note over O,PG: role-wide, re-applied on every run (a hand change is put back), the migration role gets neither
+    P->>E: read the environment
+    alt production, and RUNTIME_DATABASE_URL lacks exactly one sslmode=verify-full
+        E-->>P: EnvError naming the variable and the rule, never the URL
+        P->>P: exit 78
+    else valid
+        E-->>P: env (the API also needs TRUSTED_PROXY_HOPS >= 1 and SIGNUP_ENABLED in production)
+    end
+    P->>G: before warmUp (API) or jobWorker.start() (worker)
+    G->>D: check(database)
+    D->>PG: SELECT current_user, rolsuper, and the session's effective statement_timeout and idle_in_transaction_session_timeout
+    alt the database cannot be reached
+        PG-->>D: connection error
+        D-->>G: throws (the client is destroyed, not returned to the pool)
+        G->>P: log "<service> failed to start" (error class and code only)
+        P->>P: exit 69, restartable
+    else a user other than saas_runtime, a superuser, or a timeout of 0
+        PG-->>D: the row
+        D-->>G: problems, each a fixed sentence
+        G->>P: log RUNTIME_DATABASE_URL and the problems, never the URL
+        P->>P: close the database, exit 78, do not restart
+    else saas_runtime, not a superuser, both timeouts set
+        PG-->>D: the row
+        D-->>G: no problem
+        G-->>P: undefined
+        P->>P: the API warms up and listens, the worker starts its queues
+    end
+    Note over P,PG: later, a statement past 15 s is cancelled (57014), a transaction idle for 30 s is ended by the server, and runInTransaction destroys that client
+```
+
+Public sign-up behind `SIGNUP_ENABLED` (source: [docs/diagrams/0016-sign-up-option-sequence.mmd](../diagrams/0016-sign-up-option-sequence.mmd)), a dated snapshot:
+
+```mermaid
+sequenceDiagram
+    %% ADR 0016 D4, built in going-public stop 2 (2026-12-07, notes N434 and N435; the owner's Q2 = A): public sign-up behind SIGNUP_ENABLED, and how the web client learns it.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-07: stop 2".
+    autonumber
+    participant B as Browser (apps/web)
+    participant API as API (Fastify)
+
+    Note over API: at start: SIGNUP_ENABLED is required in production (true or false), outside production it defaults to true
+    alt SIGNUP_ENABLED=false
+        Note over API: POST /auth/sign-up is NOT registered, POST /invitations/register still is
+    else SIGNUP_ENABLED=true
+        Note over API: POST /auth/sign-up is registered, with its limits as before
+    end
+    B->>API: GET /auth/options (public, no session, no database)
+    alt the answer is exactly {"signUp": true}
+        API-->>B: 200 {"signUp": true}
+        B->>B: show "Create an account" on /login and /verify, /sign-up renders the form
+        B->>API: POST /auth/sign-up {name, email}
+        API-->>B: 202, as before
+    else {"signUp": false}, an error, a network failure, or any other shape
+        API-->>B: 200 {"signUp": false}, or nothing usable
+        B->>B: fail closed: no link, /sign-up shows the page-not-found screen (while waiting: Loading, no link)
+        B->>API: POST /auth/sign-up (a hand-made request)
+        API-->>B: 404, the same body as any unknown path
+    end
+```
+
+The audit gate (source: [docs/diagrams/0016-audit-gate-flowchart.mmd](../diagrams/0016-audit-gate-flowchart.mmd)), a dated snapshot:
+
+```mermaid
+flowchart TD
+    %% ADR 0016, amended 2026-12-07 (going-public stop 2, note N435): the CI gate pnpm audit --prod and its one exception route.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-07: stop 2".
+    install["check job: pnpm install --frozen-lockfile"] --> audit["pnpm audit --prod<br/>exactly this command: no level, no --ignore, no config variable<br/>(tools/test/ci-workflow.test.ts)"]
+    audit --> reached{"Did the registry answer?"}
+    reached -->|"no"| red1["The job fails<br/>(no --ignore-registry-errors)"]
+    reached -->|"yes"| any{"Any advisory on a production dependency,<br/>of any severity?"}
+    any -->|"no"| lint["pnpm lint, typecheck, build, test"]
+    any -->|"yes"| listed{"Is its GHSA id in auditConfig.ignoreGhsas<br/>of pnpm-workspace.yaml?"}
+    listed -->|"no"| red2["The job fails: upgrade the package<br/>(the first run: react-router 8.4.0, two advisories, fixed by 8.5.2)"]
+    listed -->|"yes"| note{"Does a decision note of the brief hold<br/>'Audit exception' and that id, then 'revisit when'?<br/>(tools/test/pnpm-policy.test.ts)"}
+    note -->|"no"| red3["The test suite fails, in the same job"]
+    note -->|"yes"| lint
+    dev["Development-only advisories"] -.->|"outside --prod by design"| risk["Recorded as accepted risks with a revisit condition (N52, N435)"]
+```
+
+This stop also updated the living sources `0013-api-startup.mmd`, `0013-auth-flows-sequence.mmd`, `0013-web-client-flow.mmd`, `jobs-worker-lifecycle.mmd`, `core-process-lifecycle.mmd`, `ci-pipeline.mmd` and `0011-route-classes.mmd`; their current copies are in the brief (and the last also in ADR 0011's amendment of 2026-12-07).
+
+**How I'd explain this in an interview:** "Before the first deploy, each process asks the database who it is. If it is not the runtime role, or it is a superuser, or its session has no timeouts, it refuses to start with a 'do not restart' exit code, because every isolation guarantee rests on that role's grants and a superuser passes them all. The timeouts are role settings, so every pool gets them, and the check is what makes a forgotten re-run visible. Sign-up is a setting the API owns; the client asks for it and fails closed. CI now fails on any advisory of a production dependency; its first run found two in our router, and we upgraded instead of writing an exception."
+
+**Περίληψη:** Στο stop 2 το API και ο worker ελέγχουν στην εκκίνηση τον χρήστη της βάσης: αν δεν είναι ο runtime ρόλος, αν είναι superuser ή αν λείπουν τα timeouts, δεν ξεκινούν (78). Τα timeouts είναι ρυθμίσεις του ρόλου και τα βάζει το `ops bootstrap`, που πρέπει να ξανατρέξει στη Neon πριν από το stop 4. Το web μαθαίνει από το `GET /auth/options` αν η εγγραφή είναι ανοιχτή και, αν η κλήση αποτύχει, κρύβει το link. Ο έλεγχος του `sslmode` στο `ops` μεταφέρεται στο stop 4. Το CI αποτυγχάνει σε κάθε advisory production εξάρτησης, και μια εξαίρεση χρειάζεται decision note. Η πρώτη εκτέλεση βρήκε δύο στο react-router, που διορθώθηκαν με αναβάθμιση.

@@ -18,6 +18,8 @@ const base = { RUNTIME_DATABASE_URL: runtimeUrl, ...mail };
 const production = {
   ...base,
   NODE_ENV: "production",
+  // Going-public stop 2: production needs exactly one sslmode=verify-full (tested below).
+  RUNTIME_DATABASE_URL: `${runtimeUrl}?sslmode=verify-full`,
   SMTP_SECURE: "tls",
   APP_BASE_URL: "https://app.example.test",
 } as const;
@@ -143,6 +145,29 @@ describe("sub-step 6: the mail settings", () => {
     ["the memory transport", "MAIL_TRANSPORT", { MAIL_TRANSPORT: "memory" }],
     ["plain-text SMTP", "SMTP_SECURE", { SMTP_SECURE: "none" }],
     ["an http base URL", "APP_BASE_URL", { APP_BASE_URL: "http://app.example.test" }],
+    // Going-public stop 2 (notes N427, N431): TLS with the certificate and the name checked, on the client side.
+    [
+      "a database URL without sslmode",
+      "RUNTIME_DATABASE_URL",
+      { RUNTIME_DATABASE_URL: runtimeUrl },
+    ],
+    [
+      "a database URL with sslmode=require",
+      "RUNTIME_DATABASE_URL",
+      { RUNTIME_DATABASE_URL: `${runtimeUrl}?sslmode=require` },
+    ],
+    [
+      "a database URL whose second sslmode turns TLS off",
+      "RUNTIME_DATABASE_URL",
+      { RUNTIME_DATABASE_URL: `${runtimeUrl}?sslmode=verify-full&sslmode=disable` },
+    ],
+    // pg keeps the LAST sslmode, so this one connects with verify-full; it is refused anyway, because "exactly once" leaves no reading
+    // to guess. Added after the mutation proof of N435: "the last one wins" passed every worker test until this case.
+    [
+      "a database URL with two sslmode values, verify-full last",
+      "RUNTIME_DATABASE_URL",
+      { RUNTIME_DATABASE_URL: `${runtimeUrl}?sslmode=disable&sslmode=verify-full` },
+    ],
   ])("production refuses %s", (_name, variable, change) => {
     const message = messageOf(() => loadEnv({ ...production, ...change }));
     expect(message).toContain(variable);
@@ -203,5 +228,21 @@ describe("sub-step 6: the mail settings", () => {
     expect(Object.keys(loadEnv({ ...base, JOBS_CONCURRENCY: "9" }))).not.toContain(
       "JOBS_CONCURRENCY",
     );
+  });
+});
+
+describe("going-public stop 2: the database URL's TLS rule never prints the URL", () => {
+  it("a refused production URL names the variable and not its run-time password", () => {
+    const secret = randomBytes(12).toString("hex");
+    const message = messageOf(() =>
+      loadEnv({
+        ...production,
+        RUNTIME_DATABASE_URL: `postgres://saas_runtime:${secret}@db.example.test/app`,
+      }),
+    );
+    expect(message).toMatch(
+      /RUNTIME_DATABASE_URL: must carry sslmode=verify-full exactly once in production/,
+    );
+    expect(message).not.toContain(secret);
   });
 });

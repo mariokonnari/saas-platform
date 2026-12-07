@@ -103,6 +103,52 @@ function conditionProblems(workflowText: string): string[] {
   return problems;
 }
 
+/**
+ * Why the workflow's audit gate (going-public stop 2, note N435) is missing or weakened. `check` must run exactly
+ * `pnpm audit --prod`, as a step of two lines (its name and that command), right after the install and before lint. No other
+ * step runs `pnpm audit`, and nothing in the workflow may raise the failure threshold: on the fixture of N435, `--audit-level
+ * critical` and the variable `pnpm_config_audit_level=critical` each let the gate pass on two high advisories, and
+ * `--ignore-registry-errors` turns a registry failure into a pass. The one exception route is auditConfig.ignoreGhsas
+ * (tools/test/pnpm-policy.test.ts).
+ */
+function auditGateProblems(workflowText: string): string[] {
+  const { lines, steps } = parseWorkflow(workflowText);
+  const problems: string[] = [];
+  const RUN = "        run: pnpm audit --prod";
+  const audits = steps.filter((step) => step.lines.some((line) => /pnpm audit\b/.test(line)));
+  if (audits.length !== 1)
+    problems.push(`expected one step that runs pnpm audit, found ${audits.length}`);
+  const gate = audits[0];
+  if (gate !== undefined) {
+    if (gate.job !== "check") problems.push(`the audit runs in ${gate.job}, not in check`);
+    if (gate.lines.length !== 2 || gate.lines[1] !== RUN) {
+      problems.push(
+        `the audit step is not exactly a name and "${RUN.trim()}": ${JSON.stringify(gate.lines)}`,
+      );
+    }
+    const check = steps.filter((step) => step.job === "check");
+    const at = (pattern: RegExp) =>
+      check.findIndex((step) => step.lines.some((line) => pattern.test(line)));
+    const install = at(/run: pnpm install --frozen-lockfile$/);
+    const audit = check.indexOf(gate);
+    const lint = at(/run: pnpm lint$/);
+    if (!(install >= 0 && audit === install + 1 && lint === audit + 1)) {
+      problems.push(
+        "the audit is not the step right after the install and right before lint in check",
+      );
+    }
+  }
+  for (const [pattern, what] of [
+    [/audit.?level/i, "an audit level"],
+    [/npm_config_/i, "a pnpm_config_ or npm_config_ variable"],
+    [/--ignore-registry-errors/, "--ignore-registry-errors"],
+    [/--ignore\b/, "an --ignore flag"],
+  ] as const) {
+    if (lines.some((line) => pattern.test(line))) problems.push(`the workflow sets ${what}`);
+  }
+  return problems;
+}
+
 /** The lines of each job, found by its two-space-indented name under `jobs:`. */
 function jobs(): Map<string, string[]> {
   const start = codeLines.findIndex((line) => line === "jobs:");
@@ -227,6 +273,72 @@ describe("ADR 0008: the CI workflow, jobs", () => {
     );
     expect(order.every((index) => index >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it("check audits the production dependencies with exactly `pnpm audit --prod`, right after the install (note N435)", () => {
+    expect(auditGateProblems(workflow)).toEqual([]);
+  });
+
+  it.each([
+    [
+      "the step removed",
+      (s: string) =>
+        s.replace(
+          /\n {6}- name: Audit the production dependencies\n {8}run: pnpm audit --prod\n/,
+          "\n",
+        ),
+      "found 0",
+    ],
+    [
+      "a raised audit level on the command",
+      (s: string) =>
+        s.replace("run: pnpm audit --prod", "run: pnpm audit --prod --audit-level critical"),
+      "an audit level",
+    ],
+    [
+      "registry errors ignored",
+      (s: string) =>
+        s.replace("run: pnpm audit --prod", "run: pnpm audit --prod --ignore-registry-errors"),
+      "--ignore-registry-errors",
+    ],
+    [
+      "an advisory ignored on the command",
+      (s: string) =>
+        s.replace("run: pnpm audit --prod", "run: pnpm audit --prod --ignore GHSA-35jh-r3h4-6jhm"),
+      "an --ignore flag",
+    ],
+    [
+      "the level raised by a variable on the step",
+      (s: string) =>
+        s.replace(
+          "run: pnpm audit --prod",
+          "run: pnpm audit --prod\n        env:\n          pnpm_config_audit_level: critical",
+        ),
+      "a pnpm_config_ or npm_config_ variable",
+    ],
+    [
+      "a failure swallowed in the shell",
+      (s: string) => s.replace("run: pnpm audit --prod", "run: pnpm audit --prod || true"),
+      "not exactly a name",
+    ],
+    [
+      "the audit moved after the tests",
+      (s: string) =>
+        s
+          .replace(
+            /\n {6}- name: Audit the production dependencies\n {8}run: pnpm audit --prod\n/,
+            "\n",
+          )
+          .replace(
+            "        run: pnpm test\n",
+            "        run: pnpm test\n\n      - name: Audit the production dependencies\n        run: pnpm audit --prod\n",
+          ),
+      "right after the install",
+    ],
+  ])("negative control: %s is rejected", (_name, change, expected) => {
+    const changed = change(workflow);
+    expect(changed).not.toBe(workflow);
+    expect(auditGateProblems(changed).join("\n")).toContain(expected);
   });
 
   it("guard is its own job: the tests write the reports, then pnpm guard reads them", () => {

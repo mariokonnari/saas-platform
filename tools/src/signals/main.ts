@@ -20,10 +20,10 @@ import { apiChildEnv, workerChildEnv } from "./child-env.js";
 // and expects each to exit by itself with code 0 through its shutdown handler, within a timeout. It
 // also starts each with an invalid configuration and expects exit code 78 without the value printed.
 //
-// The worker connects to its database at startup (pg-boss start()), so its signal cases need a migrated database:
-// RUNTIME_DATABASE_URL must name one (in CI, the postgres service after `ops bootstrap` and `ops migrate`; sub-step 5c).
-// Without it the worker cases FAIL, and so does the check: a missing database is never a skipped case. The API case does
-// not connect to anything and the worker's startup-failure case uses an address nothing listens on.
+// Both processes connect to their database at startup (the identity check of going-public stop 2, then the worker's pg-boss start()),
+// so their signal cases need a migrated database whose runtime role has the two timeouts: RUNTIME_DATABASE_URL must name one (in CI,
+// the postgres service after `ops bootstrap` and `ops migrate`; sub-step 5c). Without it the signal cases FAIL, and so does the check: a
+// missing database is never a skipped case. The startup-failure cases use an address nothing listens on.
 //
 // Usage: pnpm signals      (builds first; needs Linux, see platformProblem)
 //        node tools/dist/src/signals/main.js [--root <dir>]
@@ -169,12 +169,23 @@ async function main(): Promise<number> {
   for (const signal of SIGNALS_SENT) {
     for (const target of SIGNAL_CASES) {
       const label = `${target.name} ${signal}`;
+      if (runtimeUrl === undefined) {
+        record(
+          label,
+          [
+            `RUNTIME_DATABASE_URL is not set: the ${target.name} needs a migrated database (ops bootstrap, ops migrate)`,
+          ],
+          "",
+          "",
+        );
+        continue;
+      }
       if (target.name === "api") {
         // The API: wait until it listens, ask it for /health, then signal it.
         const port = await freePort();
         const api = await run({
           entry: target.entry,
-          env: apiChildEnv({ path: path_, runtimeUrl: unreachableUrl, port }),
+          env: apiChildEnv({ path: path_, runtimeUrl, port }),
           ready: target.ready,
           signal,
           whenReady: async () => {
@@ -191,24 +202,13 @@ async function main(): Promise<number> {
         });
         record(
           label,
-          [...judgeSignalRun(api.outcome, signal, [UNREACHABLE_PASSWORD]), ...api.extra],
+          [...judgeSignalRun(api.outcome, signal, [runtimePassword]), ...api.extra],
           `served /health, exited 0 after ${api.ms} ms`,
           api.outcome.output,
         );
         continue;
       }
       // The worker: it must start against the migrated database, then stop through its handler when signalled.
-      if (runtimeUrl === undefined) {
-        record(
-          label,
-          [
-            "RUNTIME_DATABASE_URL is not set: the worker needs a migrated database (ops bootstrap, ops migrate)",
-          ],
-          "",
-          "",
-        );
-        continue;
-      }
       const worker = await run({
         entry: target.entry,
         env: workerChildEnv({ path: path_, runtimeUrl }),
@@ -224,17 +224,22 @@ async function main(): Promise<number> {
     }
   }
 
-  // With no reachable database the worker must say so, exit 69 (unavailable, restartable) and print no password.
-  const unreachable = await run({
-    entry: "apps/worker/dist/src/main.js",
-    env: workerChildEnv({ path: path_, runtimeUrl: unreachableUrl }),
-  });
-  record(
-    "worker startup failure",
-    judgeStartupFailureRun(unreachable.outcome, UNREACHABLE_PASSWORD),
-    "database unreachable: logged the failure, exit 69, did not print the password",
-    unreachable.outcome.output,
-  );
+  // With no reachable database each process must say so, exit 69 (unavailable, restartable) and print no password.
+  for (const target of SIGNAL_CASES) {
+    const unreachable = await run({
+      entry: target.entry,
+      env:
+        target.name === "api"
+          ? apiChildEnv({ path: path_, runtimeUrl: unreachableUrl, port: await freePort() })
+          : workerChildEnv({ path: path_, runtimeUrl: unreachableUrl }),
+    });
+    record(
+      `${target.name} startup failure`,
+      judgeStartupFailureRun(unreachable.outcome, UNREACHABLE_PASSWORD, target.name),
+      "database unreachable: logged the failure, exit 69, did not print the password",
+      unreachable.outcome.output,
+    );
+  }
 
   // An invalid configuration must stop the process with 78, naming the variable and not the value.
   for (const target of SIGNAL_CASES) {

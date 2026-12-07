@@ -12,6 +12,7 @@ sequenceDiagram
     P->>C: createLogger / createLoggerOptions({ service, level }), one redaction for both apps
     P->>DB: createDatabase({ connectionString, onError: databaseErrorHandler(log) })
     Note over P,DB: the pool opens no connection until the first query, the job sender starts at the first enqueue
+    P->>DB: checkRuntimeIdentity, the first query, at start (going-public stop 2, 2026-12-07): exit 78 unless saas_runtime, not a superuser, both timeouts set, exit 69 if unreachable
     DB-->>C: an idle-connection error (restarted server)
     C->>L: ONE error line with the error class and code, never the message or the connection string
     P->>L: any other line goes through redactSensitive: sensitive KEYS are redacted at any depth, in a field, an error, its cause and a child's bindings

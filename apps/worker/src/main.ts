@@ -8,9 +8,10 @@ import {
   EXIT_CONFIG,
   EXIT_FAILURE,
   EXIT_UNAVAILABLE,
+  runtimeIdentityExitCode,
   type Mailer,
 } from "@saas/core";
-import { createDatabase, createJobWorker, jobWorkerPoolSize } from "@saas/db";
+import { checkRuntimeIdentity, createDatabase, createJobWorker, jobWorkerPoolSize } from "@saas/db";
 import { EnvError, loadProcessEnv, type WorkerEnv } from "./env.js";
 import { createHandlers } from "./handlers.js";
 
@@ -104,6 +105,18 @@ for (const event of ["uncaughtException", "unhandledRejection"] as const) {
     log.fatal({ err: error }, event);
     process.exit(EXIT_FAILURE);
   });
+}
+
+// Who the worker is connected as, BEFORE it takes a job (going-public stop 2; register row 34): unless it is saas_runtime without superuser
+// and with both timeouts set, it refuses to start (78). A database it cannot reach is 69, logged "worker failed to start", as below.
+const refused = await runtimeIdentityExitCode({
+  check: () => checkRuntimeIdentity(database),
+  service: "worker",
+  log,
+});
+if (refused !== undefined) {
+  await database.close().catch(() => undefined);
+  process.exit(refused);
 }
 
 try {

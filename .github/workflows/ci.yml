@@ -83,6 +83,15 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # The production dependencies against the registry's advisories (going-public stop 2; the landing
+      # row of note N52, note N435). Any advisory of any severity fails the job; a registry error fails
+      # it too (no --ignore-registry-errors). The only way past an advisory is an entry in
+      # auditConfig.ignoreGhsas of pnpm-workspace.yaml, which tools/test/pnpm-policy.test.ts admits only
+      # when a decision note in the brief holds "Audit exception <GHSA id>" and then "revisit when". Development-only
+      # advisories are outside --prod by design and are recorded as accepted risks (N52).
+      - name: Audit the production dependencies
+        run: pnpm audit --prod
+
       - name: Lint and format check
         run: pnpm lint
 

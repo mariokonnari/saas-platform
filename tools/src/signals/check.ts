@@ -38,14 +38,14 @@ export const SIGNAL_CASES = [
 export const SIGNALS_SENT = ["SIGTERM", "SIGINT"] as const;
 
 /**
- * Every case the check must run, by label: a real signal to each process, the worker's startup failure and an
- * invalid configuration for each. `main.ts` records the label of every case it ran and fails when one of these is
+ * Every case the check must run, by label: a real signal to each process, the startup failure of each (since going-public stop 2 the
+ * API connects at start too, for its identity check) and an invalid configuration for each. `main.ts` records the label of every case it ran and fails when one of these is
  * missing, so a case that is dropped from the loop is a red check and not a shorter green one (sub-step 5c).
  */
 export function expectedCaseLabels(): string[] {
   return [
     ...SIGNALS_SENT.flatMap((signal) => SIGNAL_CASES.map((c) => `${c.name} ${signal}`)),
-    "worker startup failure",
+    ...SIGNAL_CASES.map((c) => `${c.name} startup failure`),
     ...SIGNAL_CASES.map((c) => `${c.name} invalid configuration`),
   ];
 }
@@ -112,18 +112,22 @@ export function judgeConfigRun(outcome: Outcome, variable: string, secretValue: 
 
 /**
  * The problems with a run whose configuration is valid but whose database cannot be reached (jobs-and-email sub-step 5a):
- * the worker's job runtime fails to start, logs that it did, exits with 69 and never prints the connection string's
- * password. The worker's SIGTERM and SIGINT paths need a reachable, migrated database and run against the CI service
- * (sub-step 5c; they were out of this check from 5a, note N166, until then).
+ * the process fails to start, logs "<service> failed to start", exits with 69 and never prints the connection string's
+ * password. The SIGTERM and SIGINT paths need a reachable, migrated database and run against the CI service (the worker since
+ * sub-step 5c; the API since going-public stop 2, whose identity check is its first query, before it listens).
  */
-export function judgeStartupFailureRun(outcome: Outcome, secretValue: string): string[] {
+export function judgeStartupFailureRun(
+  outcome: Outcome,
+  secretValue: string,
+  service: "api" | "worker" = "worker",
+): string[] {
   const problems: string[] = [];
   if (outcome.timedOut !== undefined) problems.push("did not exit in time");
   else if (outcome.signal !== null) problems.push(`was ended by ${outcome.signal}`);
   else if (outcome.code !== EXIT_UNAVAILABLE)
     problems.push(`exited with code ${outcome.code}, expected ${EXIT_UNAVAILABLE}`);
-  if (!outcome.output.includes('"worker failed to start"'))
-    problems.push('did not log "worker failed to start"');
+  if (!outcome.output.includes(`"${service} failed to start"`))
+    problems.push(`did not log "${service} failed to start"`);
   if (outcome.output.includes(secretValue))
     problems.push("printed the connection string's password");
   return problems;

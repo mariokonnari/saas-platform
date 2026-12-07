@@ -3,9 +3,10 @@ import {
   databaseErrorHandler,
   EXIT_CONFIG,
   EXIT_FAILURE,
+  runtimeIdentityExitCode,
   warmUpPasswords,
 } from "@saas/core";
-import { createDatabase } from "@saas/db";
+import { checkRuntimeIdentity, createDatabase } from "@saas/db";
 import { buildApp } from "./app.js";
 import {
   appOriginFrom,
@@ -34,7 +35,7 @@ function loadEnvOrExit(): ApiEnv {
 
 const env = loadEnvOrExit();
 
-// The pool opens no connection until the first query, so the API starts without a database. Its idle-connection errors
+// The pool opens no connection until the first query; the identity check below is that first query. Its idle-connection errors
 // (a restarted server) go to the logger as a class and a code, never as a connection string. The handler reads `app` when an error
 // happens, which is after `app` exists: the app needs the database and the database's errors need the app's logger.
 const database = createDatabase({
@@ -49,6 +50,7 @@ const app = buildApp({
   session: sessionSettingsFrom(env),
   appOrigin: appOriginFrom(env),
   rateLimitKey: env.RATE_LIMIT_KEY_SECRET,
+  signUp: env.SIGNUP_ENABLED,
 });
 
 const shutdown = createShutdown({
@@ -69,6 +71,19 @@ for (const event of ["uncaughtException", "unhandledRejection"] as const) {
     app.log.fatal({ err: error }, event);
     process.exit(EXIT_FAILURE);
   });
+}
+
+// Who the API is connected as, BEFORE anything else (going-public stop 2; register row 34): unless it is saas_runtime without superuser
+// and with both timeouts set, it refuses to start (78); a database it cannot reach is 69. Since this stop the API connects at start:
+// before it, the pool was lazy and an API with no database still listened.
+const refused = await runtimeIdentityExitCode({
+  check: () => checkRuntimeIdentity(database),
+  service: "api",
+  log: app.log,
+});
+if (refused !== undefined) {
+  await database.close().catch(() => undefined);
+  process.exit(refused);
 }
 
 // The dummy password hash is made BEFORE the API listens (auth stop 3a): no login pays for it, and if it cannot be made the API

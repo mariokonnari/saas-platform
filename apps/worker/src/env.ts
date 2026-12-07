@@ -3,6 +3,7 @@ import {
   DEFAULT_SHUTDOWN_TIMEOUT_MS,
   databaseUrlSchema,
   logLevelSchema,
+  productionDatabaseUrlProblem,
   shutdownTimeoutMsSchema,
 } from "@saas/shared";
 import { z } from "zod";
@@ -17,6 +18,7 @@ import { z } from "zod";
 // Mail. `MAIL_TRANSPORT=smtp` sends through SMTP (Mailpit in development); `memory` keeps messages in the process and exists for
 // the signals check and for tests. `SMTP_SECURE` is `tls` (TLS from the first byte), `starttls` (upgrade, and fail if the server
 // does not offer it) or `none` (plain text: a local catcher only). Production refuses `memory`, `none` and a non-https base URL.
+// Going-public stop 2 (notes N427, N431): production also refuses a RUNTIME_DATABASE_URL without exactly one sslmode=verify-full.
 // There is no JOBS_CONCURRENCY: the concurrency of a queue is its policy in the registry, which also sizes the pools (note N179).
 const workerEnvSchema = z
   .object({
@@ -55,6 +57,8 @@ const workerEnvSchema = z
       problem("APP_BASE_URL", error.message);
     }
     if (production) {
+      const urlProblem = productionDatabaseUrlProblem(env.RUNTIME_DATABASE_URL);
+      if (urlProblem !== undefined) problem("RUNTIME_DATABASE_URL", urlProblem);
       if (env.MAIL_TRANSPORT === "memory") {
         problem("MAIL_TRANSPORT", "memory is not allowed in production");
       }

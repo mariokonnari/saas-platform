@@ -2,7 +2,8 @@ sequenceDiagram
     %% ADR 0013, stops 7a and 7b: the web client AS BUILT (2026-11-12; notes N234 to N237 and N239 to N242). How the SPA starts, takes an
     %% email link's token out of the URL before anything renders (the same code for /verify and /reset), learns the session from the server,
     %% sends the CSRF token on every write, and replaces it when the session is rotated.
-    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md (newest amendment) and in docs/project-brief.md. Keep the copies in sync.
+    %% Updated 2026-12-07 (going-public stop 2, note N435): the sign-up link and /sign-up wait for GET /auth/options, and fail closed.
+    %% Living source, with its living copy in docs/project-brief.md. The copy in docs/adr/0013-auth-mechanics.md is a dated snapshot (CLAUDE.md rule 10).
     autonumber
     actor P as Person
     participant B as Browser (address bar, history)
@@ -31,6 +32,7 @@ sequenceDiagram
         C-->>R: the user: signed in
     end
     Note over R: The gate: loading shows Loading. Signed out on /account goes to /login?returnTo=the page. Signed in on /login or /sign-up goes to returnTo, only if it is a same-site path, else /account. /verify, /reset, /forgot-password and /check-email are not gated
+    Note over R: Sign-up (2026-12-07): the client asks GET /api/auth/options, only an answer of exactly signUp true shows "Create an account" on /login and /verify and lets /sign-up render, anything else, an error included, hides the link and makes /sign-up the page-not-found screen
 
     P->>R: types a new password on /verify or /reset (one page, two configurations), submits (one request at a time)
     R->>C: verify or resetPassword {token, password}

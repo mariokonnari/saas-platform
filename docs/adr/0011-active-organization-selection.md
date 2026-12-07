@@ -388,4 +388,31 @@ flowchart TD
 - **Caused by:** ADR 0014 "Flows, routes" and the instruction for orgs-and-invites stop 5 (brief note N364).
 - **Περίληψη:** οι διαδρομές χωρίς οργανισμό του βήματος (οι οργανισμοί μου, η αποδοχή, η προεπισκόπηση και η εγγραφή μέσω πρόσκλησης) μπαίνουν στη ρητή λίστα του κανόνα 7. Οι διαδρομές του οργανισμού μπαίνουν κάτω από το πρόθεμα, η καθεμιά με ένα δικαίωμα.
 
+### 2026-12-07: `GET /auth/options` joins rule 7's explicit list, and sign-up is registered only when it is on (going-public stop 2)
+
+- **Added to `NO_ORGANIZATION_ROUTES`** (`apps/api/src/route-policy.ts`): `GET` and `HEAD /auth/options` (**public**). It answers `{"signUp": true}` or `{"signUp": false}`, from the API's `SIGNUP_ENABLED` setting (ADR 0016 D4), with no session and no database; the web client uses it to show or hide the sign-up link (the owner's choice Q2 = A, brief note N435).
+- **Not among the purposes rule 7 names.** It is allowed here as `/health` was in the amendment of 2026-11-19: it reads one boolean of the configuration and nothing of any person or organization.
+- **`POST /auth/sign-up` stays on the list, and is registered only when `SIGNUP_ENABLED` is true.** When it is off the route does not exist and answers the generic 404 of any unknown path. The test that diffs the app's route table against the list allows exactly that one listed route to be missing, and only with sign-up off (`apps/api/test/sign-up-setting.test.ts`); with it on, the diff in both directions is empty, as before.
+- **The route classes, as of today** (source: [docs/diagrams/0011-route-classes.mmd](../diagrams/0011-route-classes.mmd); the copy in "Diagram" above is the original, the copy in the amendment of 2026-11-24 is a dated snapshot):
+
+```mermaid
+flowchart TD
+    %% ADR 0011's route classes. Updated 2026-11-19 (the ADR 0011 amendment of that date): /health and change-password join the
+    %% explicit list, and the pre-handler is the organization group's preParsing hook. Updated 2026-11-24 (orgs-and-invites stop 5, the
+    %% amendment of that date): the organizations and invitation routes. Updated 2026-12-07 (going-public stop 2, the amendment of that
+    %% date): GET /auth/options, and sign-up registered only when SIGNUP_ENABLED is true. The copy embedded in the ADR's "Diagram" section is
+    %% the original and is not edited (CLAUDE.md rule 10).
+    R["Every route in the registry<br/>declares exactly one class"]
+    R --> P["Public<br/>login, sign-up (only when SIGNUP_ENABLED), email verification,<br/>password reset, /health, invitation preview and register (stop 5),<br/>GET /auth/options: whether sign-up is open (2026-12-07)"]
+    R --> N["Authenticated, no organization<br/>list and create my organizations, logout, current user,<br/>change password, accept an invitation (stop 5)"]
+    R --> O["Organization-scoped<br/>under /organizations/:organizationId/<br/>the group's preParsing hook + one permission:<br/>audit-events, membership, members, invitations, settings"]
+
+    O --> C1["CI fails when an organization-scoped route<br/>lacks the pre-handler or a permission,<br/>or a route under the prefix is not organization-scoped"]
+    P --> C2["CI fails on any no-organization route<br/>that is not on the explicit list in ADR 0011"]
+    N --> C2
+```
+
+- **Caused by:** ADR 0016 D4 (public sign-up behind a setting) and its amendment of 2026-12-07 for stop 2; the instruction for going-public stop 2 (brief notes N434 and N435).
+- **Περίληψη:** το `GET /auth/options` μπαίνει στη ρητή λίστα του κανόνα 7: λέει μόνο αν η εγγραφή είναι ανοιχτή, χωρίς session και χωρίς βάση. Το `POST /auth/sign-up` μένει στη λίστα, αλλά καταχωρείται μόνο όταν το `SIGNUP_ENABLED` είναι true· αλλιώς απαντά το γενικό 404.
+
 **The original text and diagram above are unchanged.**
