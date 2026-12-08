@@ -697,3 +697,85 @@ This stop also updated the living source `ci-pipeline.mmd` (the `image` job); it
 **How I'd explain this in an interview:** "The free host gives me one container, so Caddy, the API and the worker share it, under a short bash supervisor behind tini. Its one rule is that if any process exits, the whole container stops, because a container that answers HTTP while its worker is dead is worse than one that restarts. I didn't trust the script by reading it: the check kills each process in turn and asserts the container stops with the right code, and it sends SIGTERM while a login request is half-sent and asserts that the login is still answered. To run the image locally with the real production settings, I kept the rule that the database URL must verify the server's certificate, and made a throwaway CA for each run instead of switching TLS off; without that CA the container refuses to start, which is the proof that the check is real."
 
 **Περίληψη:** Στο stop 3 χτίστηκε το production image: ένα container με Caddy, API και worker, με tini ως PID 1 και έναν supervisor σε bash που σταματά όλο το container αν βγει οποιαδήποτε διεργασία (Q1 A). Τοπικά το image τρέχει με τις production ρυθμίσεις, με TLS PostgreSQL και Mailpit με STARTTLS, και με ένα CA που φτιάχνεται για κάθε run και δεν μπαίνει ποτέ στο image (Q2 A). Το `verify-full` μένει υποχρεωτικό. Χωρίς το CA το container δεν ξεκινά, άρα ο έλεγχος είναι πραγματικός. Ο έλεγχος για secrets στο image και η μέτρηση μνήμης στο Render μένουν για το stop 4.
+
+### 2026-12-08: stop 7, email through Resend's HTTP API, and no domain for now (D2 revised)
+
+**Status of this amendment:** built on `feat/going-public` (brief, notes N440 and N441); the owner's decisions of 2026-12-08 are recorded below. Accepted by the owner when this record is approved. Nothing is deployed; the only new resource is the owner's Resend account (Free plan, no payment method) with one key, `saas-worker-local`, limited to sending.
+
+- **What it revises:** D2 (a custom domain, bought by the owner), which the owner reverses for now; O4 A's "on the custom domain" (the landing page goes to GitHub Pages' own address); the stop 7 item "the DNS records shown with `dig`", which falls away with the domain. **Unchanged:** D1 as amended, D3, D4, D6, D7, D8, O1 to O3, and the decisions of the amendments above. **Built here:** decision 4 of the 2026-12-04 amendment (email through a provider's HTTP API behind `Mailer`) and its required test, "the worker's mail check at start: a wrong API key exits 69 and takes no job".
+- **Why it was revisited:** the owner's decision of 2026-12-08: this project will get its own domain later, separate from the owner's portfolio, once the CV projects are done; until then production runs on Render's `onrender.com` address and email uses a provider's built-in test sender. The record's reason for D2 was email from our own address with SPF, DKIM and DMARC (D2 A), and option B already named the cost of the host's address: "no real email and the URL is tied to the vendor".
+
+Everyday analogy: the shop opens without a street address of its own. It trades from a stall in a market whose organiser has registered every stall as its own lot (the Public Suffix List), so the neighbouring stalls cannot reach into its till (the cookie and the CSRF check hold). Its letters go through a courier (Resend) that fills in a form at a counter (an HTTPS request), because the market has no post box for the shop's own van (Render blocks SMTP). Until the shop has its own address, the courier lends its return address and agrees to deliver only to the shop's owner. Before the shop opens each morning, the clerk shows the courier the delivery card (the key check), which proves the card works and that it is only a delivery card, not the key to the courier's office.
+
+**The decisions (the owner, 2026-12-08):**
+
+1. **D2 revised: no domain for now.** The app lives at its `onrender.com` address, the landing page at `<user>.github.io/<repository>` (confirmed by the owner), and email comes from Resend's test sender `onboarding@resend.dev`. Adding the project's domain later is a landing row (`APP_BASE_URL`, DNS, the verified sender, SPF, DKIM, DMARC, and the landing page moved to it).
+2. **The provider: Resend.** **Options** (read on the web on 2026-12-08; brief, N440): **A, Resend**: the test sender delivers only to the account's own address (403 `validation_error` for anyone else), 100 emails a day and 3,000 a month on Free, a JSON API, an `Idempotency-Key` header kept 24 hours, keys limited to sending, and documented error names that let a key be checked without sending. **B, Mailgun's sandbox domain**: up to 5 authorised recipients, 100 a day, but `multipart/form-data`, no idempotency key, "1 API key" on Free and no documented read check for a sending key, so the check at start would need the account's full-access key. MailerSend's trial domain was excluded first: 100 emails one time only, deleted after 30 days unused. **Recommendation: A. Strongest argument against:** Resend delivers only to the owner's address, where Mailgun allows five, so an invitation or a password reset for anyone else fails permanently until the project has a domain; and the key check rested on a status read from the general errors table, not from the endpoint's own page, so it was proven against the real API before anything was built on it (below).
+3. **Q1 = A: production accepts the `http` transport only.** Render's free web services block outbound SMTP ports (N430), so production refuses `smtp` and `memory`; development, the tests and e2e keep SMTP on Mailpit, and `pnpm image` sends to a fake provider over HTTPS signed by the run's CA. **Recorded as the owner asked:** nodemailer stays in the image as code production never runs, with its advisory history (33 advisories, N435); a landing row revisits it at the hardening step. The options were A (chosen), B (production accepts `http` or SMTP over TLS: a path that cannot work on Render, and an image check that does not test the production transport) and C (remove SMTP and nodemailer: the dependency gone, but a new fake for development and e2e, whose journey reads Mailpit). **Strongest argument against A:** the dead code and its advisory history stay in the image.
+4. **The key check at start** (the landing row "A wrong SMTP login (535)", restated for an HTTP API by N424 F5): `GET /domains` sends nothing; 401 `restricted_api_key` (a key limited to sending) lets the worker start; a refused key or a provider that cannot be reached exits 69 (the record's code: restartable, and with O1 A the container stops); a missing or malformed key exits 78 from the environment check. **My addition, for the owner to see (N441):** a full-access key (200) exits 78, the way the startup identity check refuses a superuser: a key that can read, change or delete the provider account is not the worker's to hold.
+
+**The cookie and CSRF on `onrender.com`** (the owner's question): `onrender.com` is on the Public Suffix List (line 15912 of the list read on 2026-12-08, Render's own private entry; `github.io` too), so each service's address is a site of its own: no other Render customer's app can set a cookie that reaches ours, `SameSite=Lax` applies against them, and their requests carry `Sec-Fetch-Site: cross-site`, which CSRF layer 1 refuses on every method but GET, HEAD and OPTIONS. The `__Host-sid` cookie (Secure, `Path=/`, no `Domain`, the prefix required in production by `packages/shared/src/auth-policy.ts`) and layer 2's session-bound token are unchanged; only `APP_BASE_URL` names the new origin. The landing page's wake request is a GET (N424 F8).
+
+**The two probes against the real API** (2026-12-08, the key read from `~/.saas-secrets` inside each process and never printed): **(1) the key check**, `GET /domains`: the real key 401 `restricted_api_key`; the same key with its last character changed 400 `validation_error` "API key is invalid"; a random key 400 the same; no header 401 `missing_api_key`; no answer echoed a key. **(2) the send**, to Resend's test address `delivered@resend.dev` (no person): the transport's exact request, with a `Message-ID` header and an `Idempotency-Key`, was accepted (200 with an id); sent again with the same key, 200 with the same id (not sent twice); one send through the compiled `createHttpMailer` was accepted.
+
+**Risks, recorded as the owner asked, each cleared by the project-domain landing row:** (R1) **the test sender is for testing only**: Resend says the `resend.dev` domain "is only available for testing purposes", and Resend may change it; production depends on it until the domain row. (R2) **mail reaches only the owner's address**: an invitation to a real person or a reset for any other account dead-letters (403, permanent). With sign-up off (D4) and demo invitations sending no email (D3), few emails are sent. **Also recorded:** a revoked or wrong key makes the container exit 69 at every start, so Render restarts it in a loop with the site down (the trade the 535 row chose: loud, not silent); and the worker's resident memory at rest read 111.7 MiB in the stop's image run against about 99 MiB in stop 3's (information only, measured on the instance in stop 4).
+
+**Built, with its tests** (the evidence is in the brief, N441): `packages/core/src/mail/http.ts` (`createHttpMailer`, `checkHttpMailKey`, and the classification of every answer: 429, 408, 5xx, 409 `concurrent_idempotent_requests` and no answer transient; every other 4xx permanent; no text of an answer kept, the key only in the `Authorization` header, redirects refused, a time limit); `packages/core/src/mail-key-gate.ts` (`mailKeyExitCode`); the worker's environment (`MAIL_TRANSPORT=http`, `MAIL_API_KEY`, `MAIL_API_URL`; production refuses `smtp` and `memory` and an `http` URL); the check in `apps/worker/src/main.ts` after the identity check; the compiled worker against a fake API (`packages/db/test/worker-mail-key-startup.test.ts`: the control takes a queued job, a wrong key exits 69 and leaves it `created`, a full-access key 78, no API 69, no key 78); `pnpm image` with a fake provider over HTTPS and a fourth refusal (a wrong key, 69).
+
+The worker's mail key check and one email (source: [docs/diagrams/0016-mail-http-sequence.mmd](../diagrams/0016-mail-http-sequence.mmd)), a dated snapshot:
+
+```mermaid
+sequenceDiagram
+    %% ADR 0016, amended 2026-12-08 (going-public stop 7, notes N440 and N441; the owner's choice of Resend, Q1 = A, and D2 revised): the worker's
+    %% mail key check at start and one email through Resend's HTTP API, from the test sender, until the project has its own domain.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-08: stop 7".
+    autonumber
+    participant W as Worker (apps/worker main.ts)
+    participant G as mailKeyExitCode (@saas/core)
+    participant T as HTTP transport (packages/core/src/mail/http.ts, fetch)
+    participant R as Resend API (MAIL_API_URL, https in production)
+    participant Q as pg-boss (email.send)
+
+    Note over W: loadEnv: production accepts MAIL_TRANSPORT=http only (memory and SMTP refused, Render blocks SMTP ports), MAIL_API_KEY required, MAIL_API_URL https. Missing or malformed: exit 78, the value never printed
+    Note over W: then the startup identity check (stop 2)
+    W->>G: before jobWorker.start()
+    G->>T: checkHttpMailKey: sends nothing
+    T->>R: GET /domains, Authorization Bearer key, User-Agent saas-platform-worker, redirects refused, time limit
+    alt 401 restricted_api_key (a key limited to sending, the real API's answer on 2026-12-08)
+        R-->>T: 401
+        T-->>G: "sending"
+        G-->>W: start
+        W->>Q: take jobs
+    else 200 (a full-access key)
+        R-->>T: 200
+        G-->>W: exit 78, "MAIL_API_KEY can do more than send email": least privilege
+    else refused (400 validation_error, 401 missing_api_key, 403 suspended_api_key) or no answer (refused connection, time-out, 5xx)
+        R-->>T: the error's name and status, or nothing
+        G-->>W: exit 69, "worker failed to start" with the code and the status, never the key: the supervisor stops the container (O1 A)
+    end
+
+    Q->>W: an email.send job (the transaction already closed)
+    W->>T: send(message with Message-ID from the job id)
+    T->>T: assertSendable: the same guard as SMTP (a plain ASCII address, no CR or LF in the subject, string bodies)
+    T->>R: POST /emails, JSON from onboarding@resend.dev, to, subject, text, html, headers Message-ID, Idempotency-Key = Message-ID
+    alt 200 with an id
+        R-->>T: accepted
+        T-->>W: resolved: "email sent"
+    else 429, 408, 5xx, 409 concurrent_idempotent_requests, or no answer
+        R-->>T: transient (code = the name, responseCode = the status)
+        T-->>Q: rethrown: pg-boss retries, and the same Idempotency-Key means a lost answer is not sent twice (24 h)
+    else any other 4xx (a refused key, a body refused, 403: the test sender reaches only the owner's own address)
+        R-->>T: permanent
+        T-->>Q: MailRejectedError: the dead-letter queue, no retry
+    end
+    Note over T,R: No text of an answer is kept (Resend's 403 quotes the recipient), and the key is only in the Authorization header
+    Note over W,R: Until the project has its own domain (a landing row), mail comes from the test sender and reaches only the owner's address (D2 revised, N440)
+```
+
+This stop also updated the living sources `0016-hosting-decision.mmd`, `0016-deployment-topology.mmd`, `0016-image-check-sequence.mmd`, `jobs-worker-lifecycle.mmd`, `jobs-email-flow.mmd`, `local-services.mmd` and `ci-pipeline.mmd`; their current copies are in the brief (and `local-services` and `ci-pipeline` also in `docs/local-development.md`).
+
+**Sources of this amendment** (read on 2026-12-08): resend.com/pricing, resend.com/docs/knowledge-base/403-error-resend-dev-domain, …/dashboard/api-keys/introduction, …/api-reference/errors, …/api-reference/emails/send-email, …/dashboard/emails/idempotency-keys, …/api-reference/introduction, resend.com/legal/acceptable-use; mailgun.com/pricing, documentation.mailgun.com (sandbox domains, API keys, send messages, API overview), mailgun.com/legal/aup; mailersend.com/help/sandbox-mode-and-the-professional-trial; publicsuffix.org/list/public_suffix_list.dat.
+
+**How I'd explain this in an interview:** "The free host blocks SMTP, so the worker sends through Resend's HTTP API with plain `fetch`, behind the same mail interface and the same header-injection guard as before. Two details matter. A retried job sends the same idempotency key, derived from the job id, so a send whose answer was lost is not repeated. And before the worker takes a job it checks its key without sending anything: Resend answers a send-only key on a read endpoint with a specific 'restricted' error, which proves the key works and that it can only send; a wrong key stops the worker with a restartable exit code, and a full-access key is refused like a superuser database URL. I proved that behaviour against the real API with the real key and a deliberately wrong one before building on it. There is no domain yet, so mail comes from the provider's test sender and reaches only my address; that is a recorded risk with a landing row to add the domain later."
+
+**Περίληψη:** Ο owner αποφάσισε να μην αγοραστεί domain τώρα (το D2 αναθεωρείται): η εφαρμογή μένει στο `onrender.com`, που είναι στο Public Suffix List, οπότε το cookie `__Host-` και το CSRF ισχύουν όπως είναι, και το landing page πάει στο `github.io`. Το email στέλνεται μέσω του HTTP API του Resend, με `fetch`, από τον δοκιμαστικό αποστολέα, και φτάνει μόνο στη διεύθυνση του owner, κάτι που καταγράφεται ως ρίσκο μαζί με το ότι ο αποστολέας είναι μόνο για δοκιμές. Η παραγωγή δέχεται μόνο HTTP (Q1 A), και το nodemailer μένει στο image ως κώδικας που δεν τρέχει, με landing row για το hardening. Στην εκκίνηση ο worker ελέγχει το key χωρίς να στείλει τίποτα: λάθος key δίνει 69, key με πλήρη πρόσβαση δίνει 78. Και τα δύο αποδείχθηκαν πρώτα στο πραγματικό API.

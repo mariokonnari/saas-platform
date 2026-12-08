@@ -1,4 +1,6 @@
 import {
+  checkHttpMailKey,
+  createHttpMailer,
   createLogger,
   createMemoryMailer,
   createSmtpMailer,
@@ -8,6 +10,7 @@ import {
   EXIT_CONFIG,
   EXIT_FAILURE,
   EXIT_UNAVAILABLE,
+  mailKeyExitCode,
   runtimeIdentityExitCode,
   type Mailer,
 } from "@saas/core";
@@ -33,6 +36,14 @@ function loadEnvOrExit(): WorkerEnv {
 
 function createMailer(settings: WorkerEnv): Mailer {
   if (settings.MAIL_TRANSPORT === "memory") return createMemoryMailer({ from: settings.MAIL_FROM });
+  // The schema guarantees the key for the http transport, and an https URL in production.
+  if (settings.MAIL_TRANSPORT === "http") {
+    return createHttpMailer({
+      apiKey: settings.MAIL_API_KEY ?? "",
+      baseUrl: settings.MAIL_API_URL,
+      from: settings.MAIL_FROM,
+    });
+  }
   // The schema guarantees the host and the port for the smtp transport, and the user and the password together.
   return createSmtpMailer({
     host: settings.SMTP_HOST ?? "",
@@ -117,6 +128,20 @@ const refused = await runtimeIdentityExitCode({
 if (refused !== undefined) {
   await database.close().catch(() => undefined);
   process.exit(refused);
+}
+
+// The mail key, BEFORE the worker takes a job (going-public stop 7; N424 F5): a key the provider refuses, or a provider that cannot be
+// reached, is 69 ("worker failed to start"); a key that can do more than send is 78. It sends nothing. The SMTP and memory transports
+// have no check: production accepts neither (the owner's Q1 = A).
+if (env.MAIL_TRANSPORT === "http") {
+  const mailRefused = await mailKeyExitCode({
+    check: () => checkHttpMailKey({ apiKey: env.MAIL_API_KEY ?? "", baseUrl: env.MAIL_API_URL }),
+    log,
+  });
+  if (mailRefused !== undefined) {
+    await database.close().catch(() => undefined);
+    process.exit(mailRefused);
+  }
 }
 
 try {

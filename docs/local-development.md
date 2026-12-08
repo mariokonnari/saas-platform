@@ -17,7 +17,7 @@ flowchart LR
     subgraph apps["Apps: each env.ts validates only its own variables"]
         web["apps/web, Vite dev server<br/>127.0.0.1:5180<br/>WEB_PORT, API_HOST, API_PORT"]
         api["apps/api, Fastify<br/>127.0.0.1:3100, GET /health<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>API_HOST, API_PORT, SHUTDOWN_TIMEOUT_MS"]
-        worker["apps/worker, waits for jobs<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>SHUTDOWN_TIMEOUT_MS, NODE_ENV,<br/>MAIL_TRANSPORT, SMTP_*, MAIL_FROM,<br/>APP_BASE_URL"]
+        worker["apps/worker, waits for jobs<br/>RUNTIME_DATABASE_URL, LOG_LEVEL,<br/>SHUTDOWN_TIMEOUT_MS, NODE_ENV,<br/>MAIL_TRANSPORT, SMTP_*, MAIL_FROM,<br/>APP_BASE_URL; MAIL_API_KEY and MAIL_API_URL<br/>only for the http transport (production, stop 7)"]
         ops["apps/ops, command line<br/>bootstrap: ADMIN_DATABASE_URL and the 3 role URLs<br/>migrate: MIGRATION_DATABASE_URL<br/>erasure: ERASURE_DATABASE_URL"]
     end
 
@@ -188,7 +188,8 @@ Copy every line it names from `.env.example` (lines such as `MAIL_TRANSPORT` and
 |---|---|---|
 | `ADMIN_DATABASE_URL`, `RUNTIME_DATABASE_URL`, `MIGRATION_DATABASE_URL`, `ERASURE_DATABASE_URL` | four URLs on `127.0.0.1:54320`, four different users | `ops bootstrap` (all four), `ops migrate` (migration), the worker and the demo (**runtime only**) |
 | `MAIL_TRANSPORT` | `smtp` (the default if the line is missing) | the worker |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE` | `127.0.0.1`, `1025`, `none` (plain text: fine for a local catcher, refused in production) | the worker |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE` | `127.0.0.1`, `1025`, `none` (plain text: fine for a local catcher; production refuses SMTP altogether since going-public stop 7) | the worker |
+| `MAIL_API_KEY`, `MAIL_API_URL` | not set (only for `MAIL_TRANSPORT=http`, the one transport production accepts; see "Production email" below) | the worker |
 | `MAIL_FROM` | `no-reply@saas.example.test` | the worker; the domain is the right-hand side of the `Message-ID` |
 | `APP_BASE_URL` | `http://127.0.0.1:5180` | the worker; every link in a message starts here |
 | `MAILPIT_SMTP_PORT`, `MAILPIT_UI_PORT` | `1025`, `8025` | `compose.yaml` |
@@ -487,13 +488,21 @@ The image the host will run is built from the [Dockerfile](../Dockerfile): one c
 pnpm image
 ```
 
-builds the image (`saas-platform:image-check`) and runs it the way the host will, with the production settings: `NODE_ENV=production`, sign-up off, `TRUSTED_PROXY_HOPS=1`, a `RUNTIME_DATABASE_URL` with `sslmode=verify-full`, SMTP over STARTTLS. It does **not** use the compose database: it starts its own throwaway `postgres:18.6-trixie` with TLS and a Mailpit that requires STARTTLS on a Docker network of its own, with certificates from a CA made for that run only, which the container trusts through `NODE_EXTRA_CA_CERTS` (a file mounted at run time, never in the image). Every password is generated for the run. At the end it removes its containers, its network and its certificates; the image stays.
+builds the image (`saas-platform:image-check`) and runs it the way the host will, with the production settings: `NODE_ENV=production`, sign-up off, `TRUSTED_PROXY_HOPS=1`, a `RUNTIME_DATABASE_URL` with `sslmode=verify-full`, and the `http` mail transport (since stop 7 the only one production accepts). It does **not** use the compose database: it starts its own throwaway `postgres:18.6-trixie` with TLS and a fake of the mail provider's API over HTTPS (`tools/src/image/fake-mail-api.ts`, run by the image's own Node, so no other image is pulled) on a Docker network of its own, with certificates from a CA made for that run only, which the container trusts through `NODE_EXTRA_CA_CERTS` (a file mounted at run time, never in the image). Every password, and the fake provider's key, is generated for the run. At the end it removes its containers, its network and its certificates; the image stays.
 
-What it checks, each case printed as `ok` or `FAIL`: what the image holds (no test, no `dev/` code, the three programs and the migrations, user `node`); `ops bootstrap` and `ops migrate` from the image; the container ready at `--memory 512m --cpus 0.1` (Render's free instance); the security headers and the routes through Caddy; a job taken by the worker (an email through Mailpit); the login page in Chromium under the CSP (`apps/web/e2e-image`, so the browser must be installed: see "Run the browser tests" above); the memory of each process at rest and under a short load (**information only**: the real measurement is on the instance, stop 4); SIGTERM while a login is half sent (the login is answered, then every process exits 0); each of Caddy, the API and the worker killed in turn (the container stops with 137); and three refusals to start (a superuser URL: 78; no trusted CA, so `verify-full` fails: 69; no `CADDY_TRUSTED_PROXIES`: 78).
+What it checks, each case printed as `ok` or `FAIL`: what the image holds (no test, no `dev/` code, the three programs and the migrations, user `node`); `ops bootstrap` and `ops migrate` from the image; the container ready at `--memory 512m --cpus 0.1` (Render's free instance); the security headers and the routes through Caddy; a job taken by the worker (an email sent to the fake provider over HTTPS, after the worker's key check at start: one message, from the test sender, its `Message-ID` also its idempotency key); the login page in Chromium under the CSP (`apps/web/e2e-image`, so the browser must be installed: see "Run the browser tests" above); the memory of each process at rest and under a short load (**information only**: the real measurement is on the instance, stop 4); SIGTERM while a login is half sent (the login is answered, then every process exits 0); each of Caddy, the API and the worker killed in turn (the container stops with 137); and four refusals to start (a superuser URL: 78; no trusted CA, so `verify-full` fails: 69; no `CADDY_TRUSTED_PROXIES`: 78; a mail API key the provider refuses: 69).
 
 It needs Docker Desktop running and takes about ten minutes, most of it the start at a tenth of a CPU. It is not part of `pnpm test`; CI runs it in the `image` job.
 
 **Run the container by hand.** The image refuses to start without its settings. `CADDY_TRUSTED_PROXIES` names the addresses whose `X-Forwarded-For` Caddy keeps (on Render it is measured in stop 4, never guessed), and `RUNTIME_DATABASE_URL` must carry `sslmode=verify-full`, so a database without TLS (the compose one) is refused: that is the production rule, and `pnpm image` is the way to see the image run locally.
+
+## Production email: Resend's HTTP API (going-public stop 7)
+
+Everyday analogy: in the workshop, letters go into a practice letterbox (Mailpit). On the street, the shop hands them to a courier (Resend) by filling in a form at the courier's counter (an HTTPS request), because the street has no post box for our own van (Render's free services cannot open SMTP connections). Until the shop has its own address (a domain), the courier lends its own return address, and will only deliver letters to the shop's owner.
+
+Production runs the worker with `MAIL_TRANSPORT=http`, `MAIL_API_KEY` (a Resend key with **sending access only**, set as an environment secret on the host, never in a file of this repository) and `MAIL_FROM=onboarding@resend.dev` (Resend's test sender: there is no domain of the project yet, ADR 0016's amendment "2026-12-08: stop 7"). Before it takes a job the worker checks the key with `GET /domains`, which sends nothing: a key limited to sending is answered 401 `restricted_api_key` and the worker starts; a wrong key exits 69 ("worker failed to start", which stops the container); a full-access key exits 78. **Until the project has its own domain, mail reaches only the address of the Resend account**: any other recipient is refused (403) and the job goes to the dead-letter queue.
+
+Development keeps SMTP to Mailpit; you do not need a Resend account to work on this repository.
 
 ## Try the auth flow without the web app
 

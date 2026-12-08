@@ -15,14 +15,18 @@ const mail = {
   APP_BASE_URL: "http://127.0.0.1:5180",
 } as const;
 const base = { RUNTIME_DATABASE_URL: runtimeUrl, ...mail };
+/** A provider key made at run time (CLAUDE.md rule 15): the tests never hold one as a literal. */
+const apiKey = `re_${randomBytes(24).toString("base64url")}`;
 const production = {
-  ...base,
-  NODE_ENV: "production",
-  // Going-public stop 2: production needs exactly one sslmode=verify-full (tested below).
   RUNTIME_DATABASE_URL: `${runtimeUrl}?sslmode=verify-full`,
-  SMTP_SECURE: "tls",
+  NODE_ENV: "production",
+  // Going-public stop 7 (the owner's Q1 = A): production sends through the HTTP API only.
+  MAIL_TRANSPORT: "http",
+  MAIL_API_KEY: apiKey,
+  MAIL_FROM: "onboarding@resend.dev",
+  // Going-public stop 2: production needs exactly one sslmode=verify-full (tested below).
   APP_BASE_URL: "https://app.example.test",
-} as const;
+};
 
 function messageOf(run: () => unknown): string {
   try {
@@ -53,6 +57,7 @@ describe("ADR 0007: worker environment", () => {
     expect(Object.keys(env).sort()).toEqual([
       "APP_BASE_URL",
       "LOG_LEVEL",
+      "MAIL_API_URL",
       "MAIL_FROM",
       "MAIL_TRANSPORT",
       "NODE_ENV",
@@ -143,7 +148,11 @@ describe("sub-step 6: the mail settings", () => {
 
   it.each([
     ["the memory transport", "MAIL_TRANSPORT", { MAIL_TRANSPORT: "memory" }],
-    ["plain-text SMTP", "SMTP_SECURE", { SMTP_SECURE: "none" }],
+    // Stop 7, Q1 = A: SMTP is refused in production whatever its security (Render blocks the ports, N430).
+    ["plain-text SMTP", "MAIL_TRANSPORT", { ...mail, SMTP_SECURE: "none" }],
+    ["SMTP over STARTTLS", "MAIL_TRANSPORT", { ...mail, SMTP_SECURE: "starttls" }],
+    ["SMTP over TLS", "MAIL_TRANSPORT", { ...mail, SMTP_SECURE: "tls" }],
+    ["an http MAIL_API_URL", "MAIL_API_URL", { MAIL_API_URL: "http://api.example.test" }],
     ["an http base URL", "APP_BASE_URL", { APP_BASE_URL: "http://app.example.test" }],
     // Going-public stop 2 (notes N427, N431): TLS with the certificate and the name checked, on the client side.
     [
@@ -189,6 +198,8 @@ describe("sub-step 6: the mail settings", () => {
         "SMTP_SECURE",
         "SMTP_USER",
         "SMTP_PASSWORD",
+        "MAIL_API_KEY",
+        "MAIL_API_URL",
         "MAIL_FROM",
         "APP_BASE_URL",
       ].map((name) => [name, sentinel]),
@@ -244,5 +255,69 @@ describe("going-public stop 2: the database URL's TLS rule never prints the URL"
       /RUNTIME_DATABASE_URL: must carry sslmode=verify-full exactly once in production/,
     );
     expect(message).not.toContain(secret);
+  });
+});
+
+describe("going-public stop 7: the http transport (Resend), the owner's Q1 = A", () => {
+  const http = { ...base, MAIL_TRANSPORT: "http", MAIL_API_KEY: apiKey };
+
+  it("accepts the http transport with a key, and defaults MAIL_API_URL to Resend's API", () => {
+    const env = loadEnv(http);
+    expect(env.MAIL_TRANSPORT).toBe("http");
+    expect(env.MAIL_API_URL).toBe("https://api.resend.com");
+    expect(env.MAIL_API_KEY).toBe(apiKey);
+  });
+
+  it("CONTROL: outside production an http MAIL_API_URL is accepted (the tests' fake API)", () => {
+    expect(loadEnv({ ...http, MAIL_API_URL: "http://127.0.0.1:4010" }).MAIL_API_URL).toBe(
+      "http://127.0.0.1:4010",
+    );
+  });
+
+  it.each([
+    ["no key", "MAIL_API_KEY", { MAIL_API_KEY: undefined }],
+    ["a key with a space", "MAIL_API_KEY", { MAIL_API_KEY: `${apiKey} x` }],
+    ["a key with a line break", "MAIL_API_KEY", { MAIL_API_KEY: `${apiKey}\r\nX-Injected: 1` }],
+    // 15 characters, one under the minimum, cut from the run-time key (rule 15: no key-like literal).
+    ["a key that is too short", "MAIL_API_KEY", { MAIL_API_KEY: apiKey.slice(0, 15) }],
+    ["a URL with a path", "MAIL_API_URL", { MAIL_API_URL: "https://api.resend.com/emails" }],
+    ["a URL with a query", "MAIL_API_URL", { MAIL_API_URL: "https://api.resend.com/?a=b" }],
+    ["a URL with credentials", "MAIL_API_URL", { MAIL_API_URL: "https://u:p@api.resend.com" }],
+    ["a URL of another scheme", "MAIL_API_URL", { MAIL_API_URL: "ftp://api.resend.com" }],
+    ["no URL at all", "MAIL_API_URL", { MAIL_API_URL: "api.resend.com" }],
+  ])("refuses %s and names the variable", (_case, variable, change) => {
+    expect(messageOf(() => loadEnv({ ...http, ...change }))).toContain(variable);
+  });
+
+  it("the http transport needs no SMTP host or port", () => {
+    expect(() =>
+      loadEnv({
+        RUNTIME_DATABASE_URL: runtimeUrl,
+        MAIL_TRANSPORT: "http",
+        MAIL_API_KEY: apiKey,
+        MAIL_FROM: "onboarding@resend.dev",
+        APP_BASE_URL: mail.APP_BASE_URL,
+      }),
+    ).not.toThrow();
+  });
+
+  it("a refused key or URL is never printed: run-time sentinels", () => {
+    const sentinel = randomBytes(12).toString("hex");
+    const message = messageOf(() =>
+      loadEnv({
+        ...production,
+        MAIL_API_KEY: `${sentinel} with a space`,
+        MAIL_API_URL: `http://user:${sentinel}@api.example.test/${sentinel}`,
+      }),
+    );
+    expect(message).toContain("MAIL_API_KEY");
+    expect(message).not.toContain(sentinel);
+    // The URL rule runs once every single field is valid, so it is checked on its own.
+    const urlOnly = messageOf(() =>
+      loadEnv({ ...production, MAIL_API_URL: `http://user:${sentinel}@api.example.test` }),
+    );
+    expect(urlOnly).toContain("MAIL_API_URL");
+    expect(urlOnly).not.toContain(sentinel);
+    expect(urlOnly).not.toContain(apiKey);
   });
 });

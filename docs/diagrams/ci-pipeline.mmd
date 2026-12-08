@@ -25,7 +25,7 @@ flowchart LR
 
     subgraph image["job: image (Linux, 30 min, no service, no credential, no skip)"]
         direction TB
-        i1["pnpm install --frozen-lockfile"] --> i1b["playwright install --with-deps chromium<br/>no cache (e2e's is the one cache)"] --> i2["pnpm image: docker build, then the image run as the host will<br/>its own PostgreSQL with TLS and Mailpit with STARTTLS,<br/>a CA made for the run, passwords generated at run time:<br/>contents, headers, a job, the CSP in Chromium, memory (information),<br/>SIGTERM with a request in flight, each process killed, three refusals"]
+        i1["pnpm install --frozen-lockfile"] --> i1b["playwright install --with-deps chromium<br/>no cache (e2e's is the one cache)"] --> i2["pnpm image: docker build, then the image run as the host will<br/>its own PostgreSQL with TLS and a fake mail API over HTTPS,<br/>a CA made for the run, passwords generated at run time:<br/>contents, headers, a job, the CSP in Chromium, memory (information),<br/>SIGTERM with a request in flight, each process killed, four refusals"]
     end
 
     trigger --> check

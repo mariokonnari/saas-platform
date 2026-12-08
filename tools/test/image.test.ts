@@ -17,6 +17,7 @@ import {
   judgeRefusalRun,
   judgeTermRun,
   missingCases,
+  receivedMailProblems,
   responseProblems,
   securityHeaderProblems,
   startedPids,
@@ -283,6 +284,74 @@ describe("the supervisor's log, as the container tests read it", () => {
     expect(
       missingCases(EXPECTED_CASES.filter((label) => !label.startsWith("kill worker"))),
     ).toEqual(["kill worker: the container stops"]);
+    // Stop 7: the mail case moved to the HTTPS API, and the wrong-key refusal is a case of its own.
+    expect(EXPECTED_CASES).toContain(
+      "worker: takes a job and sends the email through the HTTPS API",
+    );
+    expect(EXPECTED_CASES).toContain("refusal: a wrong mail API key stops the container with 69");
+    expect(EXPECTED_CASES.some((label) => label.includes("STARTTLS"))).toBe(false);
+  });
+});
+
+describe("going-public stop 7: what the fake provider accepted", () => {
+  const address = "worker-1a2b3c4d@image-check.test";
+  const good = {
+    from: "onboarding@resend.dev",
+    to: [address],
+    subject: "Verify your email",
+    messageIdHeader: "<0b6f3a52-2c1e-4f4e-9a57-3d0c1f6f0e11@resend.dev>",
+    idempotencyKey: "<0b6f3a52-2c1e-4f4e-9a57-3d0c1f6f0e11@resend.dev>",
+    userAgent: "saas-platform-worker",
+  };
+
+  it("CONTROL: one message to the address alone, from the test sender, Message-ID = idempotency key, the worker's agent", () => {
+    expect(receivedMailProblems([good], address)).toEqual([]);
+    expect(
+      receivedMailProblems([{ ...good, to: ["other@image-check.test"] }, good], address),
+    ).toEqual([]);
+  });
+
+  it.each([
+    ["not a list", { not: "a list" }, "the fake provider's list is not an array"],
+    ["no message", [], "expected one message to the address alone, found 0"],
+    [
+      "two messages (a retry sent twice)",
+      [good, good],
+      "expected one message to the address alone, found 2",
+    ],
+    [
+      "another recipient beside it",
+      [{ ...good, to: [address, "eve@image-check.test"] }],
+      "expected one message to the address alone, found 0",
+    ],
+    [
+      "another sender",
+      [{ ...good, from: "noreply@image-check.test" }],
+      "the sender is not the test sender",
+    ],
+    [
+      "no Message-ID",
+      [{ ...good, messageIdHeader: undefined }],
+      "the Message-ID header is missing or not <id@resend.dev>",
+    ],
+    [
+      "a Message-ID of another domain",
+      [{ ...good, messageIdHeader: "<x@example.test>", idempotencyKey: "<x@example.test>" }],
+      "the Message-ID header is missing or not <id@resend.dev>",
+    ],
+    [
+      "an idempotency key that is not the Message-ID",
+      [{ ...good, idempotencyKey: "<other@resend.dev>" }],
+      "the idempotency key is not the Message-ID",
+    ],
+    [
+      "no idempotency key",
+      [{ ...good, idempotencyKey: undefined }],
+      "the idempotency key is not the Message-ID",
+    ],
+    ["another user agent", [{ ...good, userAgent: "node" }], "the user agent is not the worker's"],
+  ])("negative control: %s", (_case, accepted, problem) => {
+    expect(receivedMailProblems(accepted, address)).toEqual([problem]);
   });
 });
 
@@ -411,12 +480,15 @@ describe("the supervisor", () => {
 });
 
 describe("the image check's throwaway services", () => {
-  it("use the PostgreSQL and Mailpit tags of compose.yaml", () => {
+  it("use the PostgreSQL tag of compose.yaml, and the fake mail provider runs in the image itself (stop 7)", () => {
     const compose = read("compose.yaml");
     const main = read("tools/src/image/main.ts");
     for (const image of [...main.matchAll(/_IMAGE = "([^"]+)"/g)].map((match) => match[1]!)) {
       if (image.startsWith("saas-platform")) continue;
       expect(compose).toContain(`image: ${image}\n`);
     }
+    // No Mailpit in the image check since stop 7 (production accepts the http transport only); its fake runs on the image's own Node.
+    expect(main).not.toContain("mailpit");
+    expect(main).toMatch(/"--entrypoint",\s*"node",\s*IMAGE,\s*"\/srv\/fake-mail-api\.js"/);
   });
 });

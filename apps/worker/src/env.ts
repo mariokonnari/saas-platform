@@ -15,23 +15,52 @@ import { z } from "zod";
 // Every message names a variable and a rule and NEVER a value: Zod's own messages for these checks do not echo the input, and
 // the refinements below write fixed sentences. A test pushes a run-time sentinel password through an invalid configuration.
 //
-// Mail. `MAIL_TRANSPORT=smtp` sends through SMTP (Mailpit in development); `memory` keeps messages in the process and exists for
-// the signals check and for tests. `SMTP_SECURE` is `tls` (TLS from the first byte), `starttls` (upgrade, and fail if the server
-// does not offer it) or `none` (plain text: a local catcher only). Production refuses `memory`, `none` and a non-https base URL.
-// Going-public stop 2 (notes N427, N431): production also refuses a RUNTIME_DATABASE_URL without exactly one sslmode=verify-full.
+// Mail. `MAIL_TRANSPORT=smtp` sends through SMTP (Mailpit in development, the tests and e2e); `memory` keeps messages in the process
+// and exists for the signals check and for tests; `http` sends through the provider's HTTP API (going-public stop 7, Resend, notes N440
+// and N441). `SMTP_SECURE` is `tls` (TLS from the first byte), `starttls` (upgrade, and fail if the server does not offer it) or `none`
+// (plain text: a local catcher only). `MAIL_API_KEY` is the provider's key (required for `http`, never printed) and `MAIL_API_URL` the
+// API's origin (Resend's by default).
+// Production accepts the `http` transport ONLY (the owner's Q1 = A, stop 7: Render's free web services block outbound SMTP ports, N430),
+// with an https MAIL_API_URL, and refuses a non-https base URL. Going-public stop 2 (notes N427, N431): production also refuses a
+// RUNTIME_DATABASE_URL without exactly one sslmode=verify-full.
 // There is no JOBS_CONCURRENCY: the concurrency of a queue is its policy in the registry, which also sizes the pools (note N179).
+/** Resend's API (the owner's choice in stop 7, N440). */
+export const DEFAULT_MAIL_API_URL = "https://api.resend.com";
+
+/** What is wrong with MAIL_API_URL, as a fixed sentence (never the value), or undefined. */
+function mailApiUrlProblem(value: string, production: boolean): string | undefined {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return "must be an absolute URL";
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return "must be an http or https URL";
+  if (url.username !== "" || url.password !== "") return "must not hold credentials";
+  if (url.pathname !== "/" || url.search !== "" || url.hash !== "")
+    return "must be an origin only (no path, query or fragment)";
+  if (production && url.protocol !== "https:") return "must be https in production";
+  return undefined;
+}
+
 const workerEnvSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
     RUNTIME_DATABASE_URL: databaseUrlSchema,
     LOG_LEVEL: logLevelSchema,
     SHUTDOWN_TIMEOUT_MS: shutdownTimeoutMsSchema.default(DEFAULT_SHUTDOWN_TIMEOUT_MS),
-    MAIL_TRANSPORT: z.enum(["smtp", "memory"]).default("smtp"),
+    MAIL_TRANSPORT: z.enum(["smtp", "memory", "http"]).default("smtp"),
     SMTP_HOST: z.string().trim().min(1).optional(),
     SMTP_PORT: z.coerce.number().int().min(1).max(65535).optional(),
     SMTP_SECURE: z.enum(["tls", "starttls", "none"]).default("starttls"),
     SMTP_USER: z.string().min(1).optional(),
     SMTP_PASSWORD: z.string().min(1).optional(),
+    // The key's characters only: printable ASCII with no space, so it cannot break the Authorization header. Never echoed.
+    MAIL_API_KEY: z
+      .string()
+      .regex(/^[!-~]{16,256}$/, "must be 16 to 256 printable characters with no space")
+      .optional(),
+    MAIL_API_URL: z.string().min(1).default(DEFAULT_MAIL_API_URL),
     MAIL_FROM: z.string().refine(isPlainAddress, "must be a plain address such as name@host"),
     APP_BASE_URL: z.string().min(1),
   })
@@ -46,6 +75,12 @@ const workerEnvSchema = z
       if (env.SMTP_PORT === undefined)
         problem("SMTP_PORT", "is required when MAIL_TRANSPORT is smtp");
     }
+    if (env.MAIL_TRANSPORT === "http") {
+      if (env.MAIL_API_KEY === undefined)
+        problem("MAIL_API_KEY", "is required when MAIL_TRANSPORT is http");
+      const urlProblem = mailApiUrlProblem(env.MAIL_API_URL, production);
+      if (urlProblem !== undefined) problem("MAIL_API_URL", urlProblem);
+    }
     if ((env.SMTP_USER === undefined) !== (env.SMTP_PASSWORD === undefined)) {
       problem("SMTP_PASSWORD", "SMTP_USER and SMTP_PASSWORD must be set together or not at all");
     }
@@ -59,11 +94,9 @@ const workerEnvSchema = z
     if (production) {
       const urlProblem = productionDatabaseUrlProblem(env.RUNTIME_DATABASE_URL);
       if (urlProblem !== undefined) problem("RUNTIME_DATABASE_URL", urlProblem);
-      if (env.MAIL_TRANSPORT === "memory") {
-        problem("MAIL_TRANSPORT", "memory is not allowed in production");
-      }
-      if (env.MAIL_TRANSPORT === "smtp" && env.SMTP_SECURE === "none") {
-        problem("SMTP_SECURE", "none (plain-text SMTP) is not allowed in production");
+      // The in-memory transport and SMTP (plain text or not) are both refused: production sends through the HTTP API only.
+      if (env.MAIL_TRANSPORT !== "http") {
+        problem("MAIL_TRANSPORT", `${env.MAIL_TRANSPORT} is not allowed in production (use http)`);
       }
     }
   });

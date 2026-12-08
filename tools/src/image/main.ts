@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   EXIT_CONFIG,
   EXIT_FAILED,
@@ -17,6 +18,7 @@ import {
   judgeRefusalRun,
   judgeTermRun,
   missingCases,
+  receivedMailProblems,
   responseProblems,
   securityHeaderProblems,
   startedPids,
@@ -26,8 +28,9 @@ import {
 // The production image, built and run (going-public stop 3, notes N437 and N438; ADR 0016 D6 and O1 A, the owner's Q1 = A and Q2 = A).
 //
 // It builds the image from the Dockerfile, then runs it the way the host will: with the production settings of stop 2 (NODE_ENV
-// production, sign-up off, TRUSTED_PROXY_HOPS set, a RUNTIME_DATABASE_URL with sslmode=verify-full, SMTP over STARTTLS), against a
-// THROWAWAY PostgreSQL 18.6 with TLS and a Mailpit that requires STARTTLS, both on a Docker network of their own. Their certificates
+// production, sign-up off, TRUSTED_PROXY_HOPS set, a RUNTIME_DATABASE_URL with sslmode=verify-full, and since stop 7 the http mail
+// transport, the only one production accepts, the owner's Q1 = A), against a THROWAWAY PostgreSQL 18.6 with TLS and a fake of the mail
+// provider's API over HTTPS (fake-mail-api.ts, run with the image's own Node), both on a Docker network of their own. Their certificates
 // come from a CA made for this run only; the app container trusts that CA through NODE_EXTRA_CA_CERTS, a file mounted at run time and
 // never in the image (Q2 = A). The production refusal of a URL without verify-full stays as it is: TLS is real here, not switched off.
 //
@@ -46,7 +49,8 @@ const root = path.resolve(
 );
 const IMAGE = "saas-platform:image-check";
 const POSTGRES_IMAGE = "postgres:18.6-trixie";
-const MAILPIT_IMAGE = "axllent/mailpit:v1.31.6";
+/** The compiled fake of the provider's API, beside this file; mounted read-only into a container of the image itself (no other image). */
+const FAKE_MAIL_API = fileURLToPath(new URL("./fake-mail-api.js", import.meta.url));
 const APP_ORIGIN = "https://app.image-check.test";
 /** SHUTDOWN_TIMEOUT_MS's default (10 s) plus the supervisor's 5 s margin, plus slack for a slow machine. */
 const STOP_DEADLINE_S = 30;
@@ -218,6 +222,9 @@ interface Stack {
   caDir: string;
   urls: { admin: string; runtime: string; migration: string; erasure: string };
   secrets: string[];
+  /** The fake provider's key, made at run time (rule 15); the app container gets it as MAIL_API_KEY. */
+  mailKey: string;
+  /** The host port of the fake's plain-HTTP list of accepted messages. */
   mailPort: number;
   db: string;
 }
@@ -232,6 +239,8 @@ interface AppOptions {
   runtimeUrl?: string;
   /** Leaves CADDY_TRUSTED_PROXIES out (the supervisor's refusal). */
   withoutTrustedProxies?: boolean;
+  /** Replaces MAIL_API_KEY (the worker's key check refusal, stop 7). */
+  mailKey?: string;
 }
 
 /** Starts the app container with the production settings of stop 2. Returns its host port. */
@@ -243,6 +252,7 @@ async function startApp(
   const env: Record<string, string> = {
     RUNTIME_DATABASE_URL: options.runtimeUrl ?? stack.urls.runtime,
     RATE_LIMIT_KEY_SECRET: secret(),
+    MAIL_API_KEY: options.mailKey ?? stack.mailKey,
   };
   const args = [
     "run",
@@ -277,16 +287,15 @@ async function startApp(
     "SIGNUP_ENABLED=false",
     "-e",
     `APP_BASE_URL=${APP_ORIGIN}`,
+    // Stop 7: the http transport, against the fake provider over HTTPS (its certificate checked against the run's CA).
     "-e",
-    "MAIL_TRANSPORT=smtp",
+    "MAIL_TRANSPORT=http",
     "-e",
-    "SMTP_HOST=mail",
+    "MAIL_API_URL=https://mail:8443",
     "-e",
-    "SMTP_PORT=1025",
+    "MAIL_API_KEY",
     "-e",
-    "SMTP_SECURE=starttls",
-    "-e",
-    "MAIL_FROM=noreply@image-check.test",
+    "MAIL_FROM=onboarding@resend.dev",
     // A local value: every private address may set X-Forwarded-For. Render's real value is measured in stop 4.
     ...(options.withoutTrustedProxies === true
       ? []
@@ -535,7 +544,7 @@ async function main(): Promise<number> {
       `USER ${user}, uid ${uid}`,
     );
 
-    // 3. The throwaway database and mail catcher, with this run's certificates.
+    // 3. The throwaway database and the fake mail provider, with this run's certificates.
     if (!(await makeCertificates(scratch))) {
       record(
         "database: ops bootstrap from the image over verify-full",
@@ -550,6 +559,7 @@ async function main(): Promise<number> {
       migration: secret(),
       erasure: secret(),
     };
+    const mailKey = `re_${secret()}`;
     const url = (user_: string, password: string) =>
       `postgres://${user_}:${password}@db:5432/app?sslmode=verify-full`;
     const stack: Stack = {
@@ -561,7 +571,8 @@ async function main(): Promise<number> {
         migration: url("saas_migration", passwords.migration),
         erasure: url("saas_erasure", passwords.erasure),
       },
-      secrets: Object.values(passwords),
+      secrets: [...Object.values(passwords), mailKey],
+      mailKey,
       mailPort: 0,
       db: `${prefix}-db`,
     };
@@ -592,27 +603,43 @@ async function main(): Promise<number> {
       ],
       { POSTGRES_PASSWORD: passwords.admin },
     );
-    const mail = await docker([
-      "run",
-      "-d",
-      "--name",
-      `${prefix}-mail`,
-      "--network",
-      network,
-      "--network-alias",
-      "mail",
-      "-p",
-      "127.0.0.1::8025",
-      "--mount",
-      `type=bind,source=${path.join(scratch, "mail")},target=/certs,readonly`,
-      MAILPIT_IMAGE,
-      "--smtp-tls-cert",
-      "/certs/mail.pem",
-      "--smtp-tls-key",
-      "/certs/mail.key",
-      "--smtp-require-starttls",
-    ]);
+    // The fake provider: the compiled fake-mail-api.js run by the image's own Node (no other image to pull), HTTPS on 8443 with the run's
+    // certificate for `mail`, and its list of accepted messages on 8025 for this check. The key reaches it as `-e MAIL_API_KEY` only.
+    const mail = await docker(
+      [
+        "run",
+        "-d",
+        "--name",
+        `${prefix}-mail`,
+        "--network",
+        network,
+        "--network-alias",
+        "mail",
+        "-p",
+        "127.0.0.1::8025",
+        "--mount",
+        `type=bind,source=${path.join(scratch, "mail")},target=/certs,readonly`,
+        "--mount",
+        `type=bind,source=${FAKE_MAIL_API},target=/srv/fake-mail-api.js,readonly`,
+        "-e",
+        "MAIL_API_KEY",
+        "--entrypoint",
+        "node",
+        IMAGE,
+        "/srv/fake-mail-api.js",
+      ],
+      { MAIL_API_KEY: mailKey },
+    );
     stack.mailPort = mail.code === 0 ? await hostPort(`${prefix}-mail`, 8025) : 0;
+    const mailReady =
+      mail.code === 0 &&
+      (await waitFor(async () => {
+        try {
+          return (await fetch(`http://127.0.0.1:${stack.mailPort}/received`)).status === 200;
+        } catch {
+          return false;
+        }
+      }, 60));
     const databaseReady = await waitFor(async () => {
       const logs = await logsOf(stack.db);
       if (!logs.includes("PostgreSQL init process complete")) return false;
@@ -667,7 +694,10 @@ async function main(): Promise<number> {
       "the migrations, the pg-boss schema and the queues",
       migrate.out,
     );
-    if (bootstrap.code !== 0 || migrate.code !== 0 || mail.code !== 0) return EXIT_FAILED;
+    if (!mailReady) {
+      console.log(`the fake mail provider did not start:\n${await logsOf(`${prefix}-mail`)}`);
+    }
+    if (bootstrap.code !== 0 || migrate.code !== 0 || !mailReady) return EXIT_FAILED;
 
     // 4. The container as the free instance runs it: 512 MB and a tenth of a CPU.
     const app = await startApp(stack, { name: "app", limited: true });
@@ -716,8 +746,8 @@ async function main(): Promise<number> {
       `${RESPONSE_EXPECTATIONS.length} requests: the five security headers and no Server header on each; /api stripped; robots.txt; sign-up 404`,
     );
 
-    // 6. The worker takes a job: a password-reset request for an (unverified) user sends a verification email through Mailpit, which
-    // refuses any message not sent over STARTTLS; the worker verifies Mailpit's certificate against the run's CA.
+    // 6. The worker takes a job: a password-reset request for an (unverified) user sends a verification email through the fake provider
+    // over HTTPS; the worker verified the fake's certificate against the run's CA, and its key at start (GET /domains, stop 7).
     const address = `worker-${randomBytes(4).toString("hex")}@image-check.test`;
     const inserted = await docker([
       "exec",
@@ -735,23 +765,27 @@ async function main(): Promise<number> {
     const forgot = await httpRequest(app.port, "POST", "/api/auth/forgot-password", {
       email: address,
     });
+    let accepted: unknown = [];
     const delivered = await waitFor(async () => {
       try {
-        const response = await fetch(`http://127.0.0.1:${stack.mailPort}/api/v1/messages`);
-        return (await response.text()).includes(address);
+        const response = await fetch(`http://127.0.0.1:${stack.mailPort}/received`);
+        accepted = await response.json();
+        return JSON.stringify(accepted).includes(address);
       } catch {
         return false;
       }
     }, 120);
+    const mailProblems = delivered ? receivedMailProblems(accepted, address) : [];
     record(
-      "worker: takes a job and sends the email over STARTTLS",
+      "worker: takes a job and sends the email through the HTTPS API",
       [
         ...(inserted.code === 0 ? [] : [`the user could not be inserted: ${inserted.out.trim()}`]),
         ...(forgot.status === 202 ? [] : [`forgot-password answered ${forgot.status}`]),
-        ...(delivered ? [] : ["no email reached Mailpit"]),
+        ...(delivered ? [] : ["no email reached the fake provider"]),
+        ...mailProblems,
       ],
-      "202, then the verification email in Mailpit (STARTTLS required, certificate verified)",
-      delivered ? "" : await logsOf(app.name),
+      "202, then the verification email at the fake provider over HTTPS (certificate verified; sender, Message-ID, idempotency key, user agent)",
+      delivered && mailProblems.length === 0 ? "" : await logsOf(app.name),
     );
 
     // 7. A real browser through the container: the login page renders under the CSP with no violation (apps/web/e2e-image).
@@ -841,6 +875,16 @@ async function main(): Promise<number> {
       { name: "no-proxies", withoutTrustedProxies: true },
       EXIT_CONFIG,
       "CADDY_TRUSTED_PROXIES is required",
+    );
+    // Stop 7: a key the provider refuses stops the worker at start (69), and with it the container (O1 A); the key is never printed.
+    const wrongMailKey = `re_${secret()}`;
+    stack.secrets.push(wrongMailKey);
+    await refusalCase(
+      stack,
+      "refusal: a wrong mail API key stops the container with 69",
+      { name: "wrong-mail-key", mailKey: wrongMailKey },
+      EXIT_UNAVAILABLE,
+      '"errorCode":"validation_error"',
     );
   } finally {
     const containers = (await docker(["ps", "-aq", "--filter", `name=${prefix}-`])).out

@@ -8,6 +8,7 @@ sequenceDiagram
     participant W as Worker (createJobWorker, the only code that imports pg-boss, inside packages/db)
     participant M as Mailer (SMTP, packages/core)
     participant MP as Mailpit 127.0.0.1:8025
+    Note over M,MP: Development, the tests and e2e send over SMTP to Mailpit, while production sends through the HTTP transport instead (going-public stop 7, 0016-mail-http-sequence.mmd), where an API 5xx is transient
 
     Dev->>Demo: pnpm demo:email alice@example.test
     Demo->>DB: BEGIN (withUnscoped)

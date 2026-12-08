@@ -32,6 +32,8 @@ export {
   type RuntimeIdentityGateOptions,
 } from "./runtime-identity-gate.js";
 
+export { MAIL_KEY_VARIABLE, mailKeyExitCode, type MailKeyGateOptions } from "./mail-key-gate.js";
+
 export { hmacSha256, sha256 } from "./digest.js";
 export { emailTokenDigest, isWellFormedEmailToken, newEmailToken } from "./email-token.js";
 export * from "./mail/index.js";

@@ -1,11 +1,12 @@
 sequenceDiagram
     %% Going-public stop 3 (2026-12-07, notes N437 and N438; the owner's Q2 = A): how `pnpm image` (tools/src/image) runs the production image locally and in CI's image job, with verify-full kept.
     %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-07: stop 3".
+    %% Updated 2026-12-08 (going-public stop 7, notes N440 and N441; the owner's Q1 = A): Mailpit replaced by a fake of the mail provider's API over HTTPS, and a fourth refusal (a wrong mail API key, 69).
     autonumber
     participant K as pnpm image (tools/src/image)
     participant D as Docker
     participant P as PostgreSQL 18.6, TLS (throwaway, alias db)
-    participant M as Mailpit, STARTTLS required (alias mail)
+    participant M as Fake mail API, HTTPS (fake-mail-api.js on the image's Node, alias mail)
     participant I as The image (one container)
     participant B as Chromium (apps/web/e2e-image)
 
@@ -13,18 +14,20 @@ sequenceDiagram
     K->>D: list /app in the image: dist/src only, no test, dev or spike, and USER node
     K->>D: openssl in the postgres image: a CA for this run, certificates for db and mail
     K->>P: start with ssl=on, its certificate and key (mounted, then installed for the postgres user)
-    K->>M: start with its certificate, STARTTLS required
-    Note over K: every password generated now (rule 15), passed to docker as -e NAME, never on a command line
+    K->>M: start with its certificate and the run's mail key (-e MAIL_API_KEY), HTTPS on 8443, its list of accepted messages on 8025
+    Note over K: every password and the mail key generated now (rule 15), passed to docker as -e NAME, never on a command line
     K->>I: ops bootstrap, then ops migrate, from the image, over sslmode=verify-full, the CA mounted as NODE_EXTRA_CA_CERTS
-    K->>I: start with the production settings, the CA mounted (never in the image), --memory 512m --cpus 0.1
+    K->>I: start with the production settings (MAIL_TRANSPORT=http, MAIL_API_URL=https://mail:8443), the CA mounted (never in the image), --memory 512m --cpus 0.1
     I->>P: the identity check over verify-full (the certificate checked against the CA)
+    I->>M: the mail key check, GET /domains over HTTPS (the certificate checked): 401 restricted_api_key, so the worker starts
     K->>I: the headers and routes, through Caddy
     K->>I: forgot-password for a user inserted in P
-    I->>M: the worker sends the email over STARTTLS (the certificate checked)
+    I->>M: the worker sends the email, POST /emails over HTTPS
+    K->>M: GET /received: one message to the address alone, from the test sender, Message-ID = Idempotency-Key, the worker's user agent
     K->>B: run the CSP spec against the container
     B->>I: /login, its script, stylesheet, fonts and /api/auth/options: no violation, and the control's inline script is blocked
     K->>I: RSS of each process at rest and under 12 logins (information only, stop 4 measures on Render)
     K->>I: a login half sent, then SIGTERM, then the rest: answered 401, then all three exit 0
     K->>I: three new containers: SIGKILL to Caddy, the API, the worker in turn: each stops the container with 137
-    K->>I: refusals: a superuser URL (78), no CA so verify-full fails (69), no CADDY_TRUSTED_PROXIES (78)
+    K->>I: refusals: a superuser URL (78), no CA so verify-full fails (69), no CADDY_TRUSTED_PROXIES (78), a wrong mail API key (69)
     K->>D: remove the containers, the network and the certificates

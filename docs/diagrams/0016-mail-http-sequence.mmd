@@ -1,0 +1,45 @@
+sequenceDiagram
+    %% ADR 0016, amended 2026-12-08 (going-public stop 7, notes N440 and N441; the owner's choice of Resend, Q1 = A, and D2 revised): the worker's
+    %% mail key check at start and one email through Resend's HTTP API, from the test sender, until the project has its own domain.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-08: stop 7".
+    autonumber
+    participant W as Worker (apps/worker main.ts)
+    participant G as mailKeyExitCode (@saas/core)
+    participant T as HTTP transport (packages/core/src/mail/http.ts, fetch)
+    participant R as Resend API (MAIL_API_URL, https in production)
+    participant Q as pg-boss (email.send)
+
+    Note over W: loadEnv: production accepts MAIL_TRANSPORT=http only (memory and SMTP refused, Render blocks SMTP ports), MAIL_API_KEY required, MAIL_API_URL https. Missing or malformed: exit 78, the value never printed
+    Note over W: then the startup identity check (stop 2)
+    W->>G: before jobWorker.start()
+    G->>T: checkHttpMailKey: sends nothing
+    T->>R: GET /domains, Authorization Bearer key, User-Agent saas-platform-worker, redirects refused, time limit
+    alt 401 restricted_api_key (a key limited to sending, the real API's answer on 2026-12-08)
+        R-->>T: 401
+        T-->>G: "sending"
+        G-->>W: start
+        W->>Q: take jobs
+    else 200 (a full-access key)
+        R-->>T: 200
+        G-->>W: exit 78, "MAIL_API_KEY can do more than send email": least privilege
+    else refused (400 validation_error, 401 missing_api_key, 403 suspended_api_key) or no answer (refused connection, time-out, 5xx)
+        R-->>T: the error's name and status, or nothing
+        G-->>W: exit 69, "worker failed to start" with the code and the status, never the key: the supervisor stops the container (O1 A)
+    end
+
+    Q->>W: an email.send job (the transaction already closed)
+    W->>T: send(message with Message-ID from the job id)
+    T->>T: assertSendable: the same guard as SMTP (a plain ASCII address, no CR or LF in the subject, string bodies)
+    T->>R: POST /emails, JSON from onboarding@resend.dev, to, subject, text, html, headers Message-ID, Idempotency-Key = Message-ID
+    alt 200 with an id
+        R-->>T: accepted
+        T-->>W: resolved: "email sent"
+    else 429, 408, 5xx, 409 concurrent_idempotent_requests, or no answer
+        R-->>T: transient (code = the name, responseCode = the status)
+        T-->>Q: rethrown: pg-boss retries, and the same Idempotency-Key means a lost answer is not sent twice (24 h)
+    else any other 4xx (a refused key, a body refused, 403: the test sender reaches only the owner's own address)
+        R-->>T: permanent
+        T-->>Q: MailRejectedError: the dead-letter queue, no retry
+    end
+    Note over T,R: No text of an answer is kept (Resend's 403 quotes the recipient), and the key is only in the Authorization header
+    Note over W,R: Until the project has its own domain (a landing row), mail comes from the test sender and reaches only the owner's address (D2 revised, N440)

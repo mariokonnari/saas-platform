@@ -360,7 +360,7 @@ export const EXPECTED_CASES = [
   "database: ops migrate from the image over verify-full",
   "container: starts with the production settings",
   "headers and routes",
-  "worker: takes a job and sends the email over STARTTLS",
+  "worker: takes a job and sends the email through the HTTPS API",
   "browser: the login page renders with no CSP violation",
   "memory: information only",
   "SIGTERM: a request held open finishes, then every process exits 0",
@@ -370,7 +370,37 @@ export const EXPECTED_CASES = [
   "refusal: a superuser URL stops the container with 78",
   "refusal: no trusted CA stops the container with 69 (verify-full is real)",
   "refusal: no CADDY_TRUSTED_PROXIES stops the container with 78",
+  "refusal: a wrong mail API key stops the container with 69",
 ] as const;
+
+/**
+ * What the fake provider accepted for `address` (going-public stop 7): exactly one message, to that address alone, from the test sender,
+ * with a Message-ID header that is also the idempotency key (so a retried job is sent once), and the worker's user agent.
+ */
+export function receivedMailProblems(accepted: unknown, address: string): string[] {
+  if (!Array.isArray(accepted)) return ["the fake provider's list is not an array"];
+  const forAddress = accepted.filter(
+    (entry): entry is Record<string, unknown> =>
+      typeof entry === "object" &&
+      entry !== null &&
+      JSON.stringify((entry as Record<string, unknown>)["to"]) === JSON.stringify([address]),
+  );
+  if (forAddress.length !== 1) {
+    return [`expected one message to the address alone, found ${forAddress.length}`];
+  }
+  const mail = forAddress[0]!;
+  const problems: string[] = [];
+  if (mail["from"] !== "onboarding@resend.dev") problems.push("the sender is not the test sender");
+  const messageId = mail["messageIdHeader"];
+  if (typeof messageId !== "string" || !/^<[^<>@\s]+@resend\.dev>$/.test(messageId)) {
+    problems.push("the Message-ID header is missing or not <id@resend.dev>");
+  } else if (mail["idempotencyKey"] !== messageId) {
+    problems.push("the idempotency key is not the Message-ID");
+  }
+  if (mail["userAgent"] !== "saas-platform-worker")
+    problems.push("the user agent is not the worker's");
+  return problems;
+}
 
 /** The expected cases that were not run. */
 export function missingCases(ran: readonly string[]): string[] {
