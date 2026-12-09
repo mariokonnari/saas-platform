@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
-import { randomBytes, randomInt } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import {
   closeSync,
   createReadStream,
+  existsSync,
   createWriteStream,
   mkdirSync,
   openSync,
@@ -30,6 +31,18 @@ import { createGunzip } from "node:zlib";
 // the layers of `docker save` are unpacked first, by the small tar reader below (no dependency, the same on Linux and Windows).
 // Binary files (the Node and Caddy executables, shared libraries) are skipped by Gitleaks; a secret of ours would be text.
 // NEVER run Gitleaks here at debug or trace level: those levels print the text segments it decodes, unredacted (seen in stop 4).
+//
+// FAIL CLOSED (the owner's option A, stop 4, note N445). Gitleaks logs `ERR` for a file it cannot read, skips it, and still exits 0
+// with "no leaks found" (probed in stop 4), so its exit code is not enough:
+//   - every ERR, WRN, FTL (and DBG or TRC, which must never appear) line fails the scan; the only ERR excused is one on an entry with
+//     no data, decided from the entry's tar header type (a symlink; a hardlink only when its target is a regular file of the same
+//     layer), or on a regular file that was also copied as text (below), never from a list of paths;
+//   - every regular file whose NAME says compressed but whose first bytes are not that format (Debian's dpkg keeps a text file named
+//     builtins.7.gz) is copied to as-text/layer-NN/<name>.txt with every dot of the name turned into _, which Gitleaks reads as text
+//     (it picks a decompressor when a path merely CONTAINS .gz, seen in stop 4, so the copy's name must hold none). A copy made when
+//     not needed only scans a file twice; a copy missed leaves Gitleaks's ERR on that file unexcused, and the scan fails;
+//   - the tar reader fails when an entry runs past the end of its file or the archive has no end block, and every blob of the saved
+//     image is checked against its sha256 digest before it is read.
 
 /** The same Gitleaks as the CI job secret-scan (a test holds them equal). */
 export const GITLEAKS_IMAGE =
@@ -102,10 +115,18 @@ export interface LayerEntry {
   layer: number;
   name: string;
   size: number;
+  /** The tar header's type: "0" a regular file, "1" a hardlink, "2" a symlink, "5" a folder, ... */
+  type: string;
+  /** A link's target, from the header ("" for anything else). */
+  linkname: string;
+  /** True when the file was also copied to as-text/ (its name says compressed, its bytes do not). */
+  asText: boolean;
 }
 
 /** Every file whose name says it holds credentials, with its layer and the reason; never its content. */
-export function forbiddenFileProblems(entries: readonly LayerEntry[]): string[] {
+export function forbiddenFileProblems(
+  entries: ReadonlyArray<Pick<LayerEntry, "layer" | "name" | "size">>,
+): string[] {
   const problems: string[] = [];
   for (const entry of entries) {
     const name = entry.name.replace(/^\.?\//, "");
@@ -122,20 +143,81 @@ export function forbiddenFileProblems(entries: readonly LayerEntry[]): string[] 
 /** Below this many bytes of text, Gitleaks did not read inside the layers (the first try read 19.9 KB of a 28.6 MB image). */
 export const MIN_SCANNED_BYTES = 10_000_000;
 
+export type Excuse = "symlink" | "hardlink" | "copied as text";
+
 export interface GitleaksVerdict {
   findings: Array<{ rule: string; file: string }>;
   scannedBytes: number | undefined;
   problems: string[];
+  /** The ERR lines excused, each with the reason its entry's header gave. */
+  excused: Array<{ file: string; why: Excuse }>;
+}
+
+const REGULAR_TYPES = new Set(["0", "7"]);
+
+/**
+ * Why an ERR on this file may be excused, from the entries the tar reader listed, or undefined: a symlink has no data; a hardlink has
+ * none either, and its target is scanned when it is a regular file of the same layer; a regular file copied as text is scanned there.
+ * The file is Gitleaks's path, `/scan/layer-NN.tar!<entry>`; anything else (the config, a copy, a file inside a nested archive) has
+ * no excuse.
+ */
+export function excuseFor(file: string, entries: readonly LayerEntry[]): Excuse | undefined {
+  const match = /^\/scan\/layer-(\d{2})\.tar!(.+)$/.exec(file);
+  if (!match) return undefined;
+  const clean = (name: string) => name.replace(/^\.?\//, "");
+  const layer = Number(match[1]);
+  const name = clean(match[2]!);
+  const entry = entries.find((one) => one.layer === layer && clean(one.name) === name);
+  if (entry === undefined) return undefined;
+  if (entry.type === "2") return "symlink";
+  if (entry.type === "1") {
+    const target = clean(entry.linkname);
+    const scanned = entries.some(
+      (one) => one.layer === layer && REGULAR_TYPES.has(one.type) && clean(one.name) === target,
+    );
+    return scanned ? "hardlink" : undefined;
+  }
+  if (REGULAR_TYPES.has(entry.type) && entry.asText) return "copied as text";
+  return undefined;
 }
 
 /**
- * Reads Gitleaks's verbose, redacted output. Clean means exit 0, "no leaks found", no finding, and at least MIN_SCANNED_BYTES read.
- * A finding is reported by its rule and file only (the output is redacted, and the problems never quote a match).
+ * Reads Gitleaks's verbose, redacted output. Clean means exit 0, "no leaks found", no finding, at least MIN_SCANNED_BYTES read, and
+ * no log line above INF except an ERR that `excuseFor` excuses. A finding is reported by its rule and file only (the output is
+ * redacted, and the problems never quote a match); a log line is reported by its level and path, never its text.
  */
 export function judgeGitleaks(
   run: { code: number; out: string },
+  entries: readonly LayerEntry[] = [],
   minBytes = MIN_SCANNED_BYTES,
 ): GitleaksVerdict {
+  const excused: Array<{ file: string; why: Excuse }> = [];
+  const logProblems: string[] = [];
+  let leaksFound: number | undefined;
+  for (const line of run.out.split("\n")) {
+    // Any level token anywhere on the line counts, whatever the line's shape: a format we do not know fails, it does not pass.
+    const level = /(?:^|\s)(ERR|WRN|FTL|PNC|DBG|TRC)(?:\s|$)/.exec(line)?.[1];
+    if (level === undefined) continue;
+    const leaks = /(?:^|\s)WRN\s+leaks found: (\d+)\s*$/.exec(line);
+    if (leaks) {
+      leaksFound = Number(leaks[1]);
+      continue;
+    }
+    const pathMatch = /(?:^|\s)path=(?:"((?:[^"\\]|\\.)*)"|(\S+))/.exec(line);
+    const file = pathMatch ? (pathMatch[1] ?? pathMatch[2])! : undefined;
+    if (level === "ERR" && file !== undefined) {
+      const why = excuseFor(file, entries);
+      if (why !== undefined) {
+        excused.push({ file, why });
+        continue;
+      }
+    }
+    logProblems.push(
+      file === undefined
+        ? `Gitleaks logged ${level} (no path): it did not read everything it was given`
+        : `Gitleaks logged ${level} for ${file}: it could not read it, and nothing else scans it`,
+    );
+  }
   const findings: Array<{ rule: string; file: string }> = [];
   let rule: string | undefined;
   for (const line of run.out.split("\n")) {
@@ -162,7 +244,10 @@ export function judgeGitleaks(
   if (run.code === 1 && findings.length === 0)
     problems.push("Gitleaks exited 1 and listed no finding");
   if (run.code !== 0 && run.code !== 1) problems.push(`Gitleaks exited ${run.code}`);
-  return { findings, scannedBytes, problems };
+  if (leaksFound !== undefined && leaksFound !== findings.length)
+    problems.push(`Gitleaks counted ${leaksFound} leaks but listed ${findings.length}`);
+  problems.push(...logProblems);
+  return { findings, scannedBytes, problems, excused };
 }
 
 // --- the tar reader -----------------------------------------------------------------------------------------------------------------
@@ -170,6 +255,8 @@ export function judgeGitleaks(
 export interface TarEntry {
   name: string;
   type: string;
+  /** A link's target ("" for anything else). */
+  linkname: string;
   /** Where the entry's data starts in the file. */
   offset: number;
   size: number;
@@ -184,7 +271,8 @@ const text = (block: Buffer, from: number, to: number) =>
 
 /**
  * Every entry of an uncompressed tar file: ustar names with their prefix, GNU long names (type L) and pax `path` records (type x).
- * Reads headers only, and skips the data, so a layer of hundreds of megabytes costs a few reads.
+ * Reads headers only, and skips the data, so a layer of hundreds of megabytes costs a few reads. Fails closed: a bad size, an entry
+ * whose data runs past the end of the file, or no end block (a tar cut short, or not a tar at all) throws.
  */
 export function tarEntries(file: string): TarEntry[] {
   const entries: TarEntry[] = [];
@@ -192,12 +280,17 @@ export function tarEntries(file: string): TarEntry[] {
   const total = statSync(file).size;
   const header = Buffer.alloc(BLOCK);
   let offset = 0;
+  let ended = false;
   let longName: string | undefined;
   let paxPath: string | undefined;
+  let paxLinkpath: string | undefined;
   try {
     while (offset + BLOCK <= total) {
       readSync(fd, header, 0, BLOCK, offset);
-      if (header.every((byte) => byte === 0)) break;
+      if (header.every((byte) => byte === 0)) {
+        ended = true;
+        break;
+      }
       const sizeField = text(header, 124, 136).trim();
       const size = sizeField === "" ? 0 : parseInt(sizeField, 8);
       if (!Number.isFinite(size) || size < 0)
@@ -206,18 +299,31 @@ export function tarEntries(file: string): TarEntry[] {
       const ustar = header.subarray(257, 262).toString("latin1") === "ustar";
       const prefix = ustar ? text(header, 345, 500) : "";
       const dataOffset = offset + BLOCK;
-      if (type === "L" || type === "x") {
+      if (dataOffset + size > total)
+        throw new Error(`an entry at ${offset} runs past the end of the file (${total} bytes)`);
+      if (type === "L" || type === "K" || type === "x") {
         const data = Buffer.alloc(size);
         readSync(fd, data, 0, size, dataOffset);
         if (type === "L") longName = data.toString("utf8").replace(/\0[\s\S]*$/, "");
+        else if (type === "K") paxLinkpath = data.toString("utf8").replace(/\0[\s\S]*$/, "");
         else {
-          const record = /(?:^|\n)\d+ path=([^\n]*)\n/.exec(data.toString("utf8"));
+          const records = data.toString("utf8");
+          const record = /(?:^|\n)\d+ path=([^\n]*)\n/.exec(records);
           if (record) paxPath = record[1];
+          const link = /(?:^|\n)\d+ linkpath=([^\n]*)\n/.exec(records);
+          if (link) paxLinkpath = link[1];
         }
       } else {
         const own = prefix === "" ? text(header, 0, 100) : `${prefix}/${text(header, 0, 100)}`;
-        entries.push({ name: paxPath ?? longName ?? own, type, offset: dataOffset, size });
+        entries.push({
+          name: paxPath ?? longName ?? own,
+          type,
+          linkname: paxLinkpath ?? text(header, 157, 257),
+          offset: dataOffset,
+          size,
+        });
         paxPath = undefined;
+        paxLinkpath = undefined;
         longName = undefined;
       }
       offset = dataOffset + Math.ceil(size / BLOCK) * BLOCK;
@@ -225,6 +331,7 @@ export function tarEntries(file: string): TarEntry[] {
   } finally {
     closeSync(fd);
   }
+  if (!ended) throw new Error(`no end block in ${total} bytes: the tar is cut short, or not a tar`);
   return entries;
 }
 
@@ -240,8 +347,127 @@ function readEntry(file: string, entry: TarEntry): Buffer {
 }
 
 /**
+ * File names Gitleaks opens as compressed or archived, each with the first bytes that format starts with. A file with such a name and
+ * other bytes is copied as text (see the top of this file). A format with no magic number (brotli) is always copied: a copy made when
+ * not needed only scans a file twice. A name this list misses still fails closed: Gitleaks's ERR on it has no excuse.
+ */
+export const COMPRESSED_NAMES: ReadonlyArray<{
+  format: string;
+  pattern: RegExp;
+  matches: (head: Buffer) => boolean;
+}> = [
+  { format: "gzip", pattern: /\.(gz|tgz)$/i, matches: (h) => h[0] === 0x1f && h[1] === 0x8b },
+  {
+    format: "bzip2",
+    pattern: /\.(bz2|tbz2?)$/i,
+    matches: (h) => h.subarray(0, 3).toString("latin1") === "BZh",
+  },
+  {
+    format: "xz",
+    pattern: /\.(xz|txz)$/i,
+    matches: (h) => h.subarray(0, 6).equals(Buffer.from([0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00])),
+  },
+  {
+    format: "zstd",
+    pattern: /\.(zst|tzst)$/i,
+    matches: (h) => h.subarray(0, 4).equals(Buffer.from([0x28, 0xb5, 0x2f, 0xfd])),
+  },
+  {
+    format: "lz4",
+    pattern: /\.(lz4|tlz4)$/i,
+    matches: (h) => h.subarray(0, 4).equals(Buffer.from([0x04, 0x22, 0x4d, 0x18])),
+  },
+  {
+    format: "lzip",
+    pattern: /\.lz$/i,
+    matches: (h) => h.subarray(0, 4).toString("latin1") === "LZIP",
+  },
+  {
+    format: "snappy",
+    pattern: /\.(sz|tsz)$/i,
+    matches: (h) =>
+      h
+        .subarray(0, 10)
+        .equals(Buffer.from([0xff, 0x06, 0x00, 0x00, 0x73, 0x4e, 0x61, 0x50, 0x70, 0x59])),
+  },
+  {
+    format: "zlib",
+    pattern: /\.zz$/i,
+    matches: (h) => h.length >= 2 && (h[0]! & 0x0f) === 8 && (h[0]! * 256 + h[1]!) % 31 === 0,
+  },
+  { format: "brotli", pattern: /\.(br|tbr)$/i, matches: () => false },
+  {
+    format: "zip",
+    pattern: /\.zip$/i,
+    matches: (h) => h[0] === 0x50 && h[1] === 0x4b && [0x03, 0x05, 0x07].includes(h[2]!),
+  },
+  {
+    format: "7z",
+    pattern: /\.7z$/i,
+    matches: (h) => h.subarray(0, 6).equals(Buffer.from([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c])),
+  },
+  {
+    format: "rar",
+    pattern: /\.rar$/i,
+    matches: (h) => h.subarray(0, 6).toString("latin1") === "Rar!\x1a\x07",
+  },
+  {
+    format: "tar",
+    pattern: /\.tar$/i,
+    matches: (h) => h.subarray(257, 262).toString("latin1") === "ustar",
+  },
+];
+
+/** True when the name says compressed or archived and the first bytes say otherwise. */
+export function misnamedCompressed(name: string, head: Buffer): boolean {
+  const format = COMPRESSED_NAMES.find(({ pattern }) => pattern.test(name));
+  return format !== undefined && !format.matches(head);
+}
+
+/**
+ * Where a layer entry's copy as text goes, relative to the unpacked folder: `as-text/layer-NN/<name>.txt`, every dot of the name
+ * turned into `_` (Gitleaks opens any path that CONTAINS `.gz` and the like as compressed, seen in stop 4). An unsafe name (absolute,
+ * `..`, a backslash) throws, so a copy cannot leave the folder.
+ */
+export function asTextPath(layer: number, name: string): string {
+  const relative = name.replace(/^\.\//, "");
+  const parts = relative.split("/");
+  if (relative.startsWith("/") || parts.some((part) => part === ".." || part.includes("\\")))
+    throw new Error(`a layer entry with an unsafe name: ${JSON.stringify(name)}`);
+  return `as-text/layer-${String(layer).padStart(2, "0")}/${relative.replace(/\./g, "_")}.txt`;
+}
+
+/** The sha256 of a range of a file, streamed. */
+async function sha256Of(file: string, offset: number, size: number): Promise<string> {
+  const hash = createHash("sha256");
+  if (size > 0)
+    await pipeline(createReadStream(file, { start: offset, end: offset + size - 1 }), hash);
+  else hash.end();
+  return hash.digest("hex");
+}
+
+/** A blob of the saved image, refused unless its name is `blobs/sha256/<digest>` and its bytes hash to that digest. */
+async function verifiedBlob(
+  saved: string,
+  outer: Map<string, TarEntry>,
+  name: string,
+  what: string,
+): Promise<TarEntry> {
+  const digest = /^blobs\/sha256\/([0-9a-f]{64})$/.exec(name)?.[1];
+  if (digest === undefined)
+    throw new Error(`${what} is not named by a sha256 digest: ${JSON.stringify(name)}`);
+  const blob = outer.get(name);
+  if (blob === undefined) throw new Error(`the saved image has no blob for ${what}`);
+  if ((await sha256Of(saved, blob.offset, blob.size)) !== digest)
+    throw new Error(`${what} does not match its sha256 digest`);
+  return blob;
+}
+
+/**
  * Unpacks a `docker save` tarball: its config (the environment and the build history, as JSON) and each layer as a plain .tar, into
- * `outDir`, and lists every file of every layer. A gzip layer is decompressed; an uncompressed one is copied.
+ * `outDir`, and lists every file of every layer. Every blob is checked against its digest first. A gzip layer is decompressed; an
+ * uncompressed one is copied. A regular file whose name says compressed and whose bytes do not is also copied to
+ * `as-text/layer-NN/<name>.txt`.
  */
 export async function unpackSavedImage(saved: string, outDir: string): Promise<LayerEntry[]> {
   const outer = new Map(tarEntries(saved).map((entry) => [entry.name, entry]));
@@ -254,17 +480,16 @@ export async function unpackSavedImage(saved: string, outDir: string): Promise<L
   if (manifest.length !== 1)
     throw new Error(`the saved image holds ${manifest.length} images, expected 1`);
   const [image] = manifest;
-  const config = outer.get(image!.Config);
-  if (config === undefined) throw new Error("the saved image has no config blob");
+  const config = await verifiedBlob(saved, outer, image!.Config, "the config");
   mkdirSync(outDir, { recursive: true });
   writeFileSync(path.join(outDir, "config.json"), readEntry(saved, config));
   const listed: LayerEntry[] = [];
   let index = 0;
   for (const layerName of image!.Layers) {
     index += 1;
-    const layer = outer.get(layerName);
-    if (layer === undefined) throw new Error(`the saved image has no blob for layer ${index}`);
-    const target = path.join(outDir, `layer-${String(index).padStart(2, "0")}.tar`);
+    const number = String(index).padStart(2, "0");
+    const layer = await verifiedBlob(saved, outer, layerName, `layer ${index}`);
+    const target = path.join(outDir, `layer-${number}.tar`);
     const head = readEntry(saved, { ...layer, size: Math.min(2, layer.size) });
     const source = createReadStream(saved, {
       start: layer.offset,
@@ -273,8 +498,32 @@ export async function unpackSavedImage(saved: string, outDir: string): Promise<L
     if (head[0] === 0x1f && head[1] === 0x8b)
       await pipeline(source, createGunzip(), createWriteStream(target));
     else await pipeline(source, createWriteStream(target));
-    for (const entry of tarEntries(target))
-      listed.push({ layer: index, name: entry.name, size: entry.size });
+    for (const entry of tarEntries(target)) {
+      let asText = false;
+      if (
+        REGULAR_TYPES.has(entry.type) &&
+        COMPRESSED_NAMES.some(({ pattern }) => pattern.test(entry.name))
+      ) {
+        const first = readEntry(target, { ...entry, size: Math.min(512, entry.size) });
+        if (misnamedCompressed(entry.name, first)) {
+          const copy = path.join(outDir, ...asTextPath(index, entry.name).split("/"));
+          // Two names that map to one copy would leave one of them unscanned yet excused: refuse instead.
+          if (existsSync(copy))
+            throw new Error(`two entries of layer ${index} map to one copy as text: ${entry.name}`);
+          mkdirSync(path.dirname(copy), { recursive: true });
+          writeFileSync(copy, readEntry(target, entry));
+          asText = true;
+        }
+      }
+      listed.push({
+        layer: index,
+        name: entry.name,
+        size: entry.size,
+        type: entry.type,
+        linkname: entry.linkname,
+        asText,
+      });
+    }
   }
   return listed;
 }
@@ -303,6 +552,8 @@ export interface ScanResult {
   detail: string;
   /** Gitleaks's redacted output, for a failure. Never holds a matched value. */
   output: string;
+  /** The ERR lines excused by their entry's header (see excuseFor). */
+  excused: Array<{ file: string; why: Excuse }>;
 }
 
 /**
@@ -347,37 +598,44 @@ export async function scanImage(image: string, root: string, scratch: string): P
   mkdirSync(scratch, { recursive: true });
   const problems: string[] = [];
   const env = await run("docker", ["image", "inspect", "-f", "{{json .Config.Env}}", image], root);
-  if (env.code !== 0)
-    return {
-      problems: [`docker image inspect exited ${env.code}`],
-      findings: [],
-      detail: "",
-      output: env.out,
-    };
+  const failed = (problem: string, output: string): ScanResult => ({
+    problems: [problem],
+    findings: [],
+    detail: "",
+    output,
+    excused: [],
+  });
+  if (env.code !== 0) return failed(`docker image inspect exited ${env.code}`, env.out);
   problems.push(...imageEnvProblems(JSON.parse(env.out.trim()) as string[]));
 
   const saved = path.join(scratch, "image.tar");
   const save = await run("docker", ["save", "-o", saved, image], root);
-  if (save.code !== 0)
-    return {
-      problems: [`docker save exited ${save.code}`],
-      findings: [],
-      detail: "",
-      output: save.out,
-    };
+  if (save.code !== 0) return failed(`docker save exited ${save.code}`, save.out);
   const layersDir = path.join(scratch, "layers");
-  const entries = await unpackSavedImage(saved, layersDir);
+  let entries: LayerEntry[];
+  try {
+    entries = await unpackSavedImage(saved, layersDir);
+  } catch (error) {
+    // Our own messages (a digest, a tar structure, a name), never file contents: the scan fails and says why.
+    return failed(`the saved image could not be read: ${(error as Error).message}`, "");
+  }
   problems.push(...forbiddenFileProblems(entries));
 
   const scan = await run("docker", gitleaksArgs(layersDir, root), root);
-  const verdict = judgeGitleaks(scan);
+  const verdict = judgeGitleaks(scan, entries);
   problems.push(...verdict.problems);
   const layers = new Set(entries.map((entry) => entry.layer)).size;
+  const count = (why: Excuse) => verdict.excused.filter((one) => one.why === why).length;
+  const copies = entries.filter((entry) => entry.asText).length;
   return {
     problems,
     findings: verdict.findings,
-    detail: `${layers} layers, ${entries.length} files, ${verdict.scannedBytes ?? 0} bytes of text read by Gitleaks`,
+    detail:
+      `${layers} layers, ${entries.length} files, ${verdict.scannedBytes ?? 0} bytes of text read by Gitleaks; ` +
+      `${copies} file(s) copied as text; ERR excused: ${count("symlink")} symlink(s), ${count("hardlink")} hardlink(s), ` +
+      `${count("copied as text")} copied as text`,
     output: scan.out,
+    excused: verdict.excused,
   };
 }
 
@@ -399,9 +657,13 @@ export function plantedValues(): Planted {
 /** The environment name the control's image sets, which the allow-list does not hold. */
 export const PLANTED_ENV_NAME = "SAAS_PLANTED_SETTING";
 
+/** Where the copy of the planted text-named-.gz file is scanned. */
+const PLANTED_COPY = /^\/scan\/as-text\/layer-\d{2}\/tmp\/planted\/notes_gz\.txt$/;
+
 /**
- * What the control's scan must show: every one of the four plants caught by name, and no planted value in the output. Returns the
- * problems of the CONTROL (an empty list means the scanner works).
+ * What the control's scan must show: every plant caught by name (the key, the URL password, the key inside a text file named .gz,
+ * found through its copy; the .env; the environment name), the planted .gz symlink's and text file's ERR excused by their headers,
+ * no other problem, and no planted value in the output. Returns the problems of the CONTROL (an empty list means the scanner works).
  */
 export function plantedControlProblems(result: ScanResult, planted: Planted): string[] {
   const problems: string[] = [];
@@ -413,11 +675,34 @@ export function plantedControlProblems(result: ScanResult, planted: Planted): st
   if (!caught("url-credentials"))
     problems.push("the planted password inside a URL (our rule) was not found");
   if (
+    !result.findings.some(
+      (finding) => finding.rule === "aws-access-token" && PLANTED_COPY.test(finding.file),
+    )
+  )
+    problems.push(
+      "the planted key in a text file named .gz was not found (through its copy as text)",
+    );
+  if (
     !result.problems.some((problem) => problem.includes("tmp/planted/.env (an environment file)"))
   )
     problems.push("the planted .env was not found");
   if (!result.problems.some((problem) => problem.includes(`the image sets ${PLANTED_ENV_NAME}`)))
     problems.push("the planted environment name was not found");
+  const excused = (why: Excuse, name: string) =>
+    result.excused.some((one) => one.why === why && one.file.endsWith(`!tmp/planted/${name}`));
+  if (!excused("symlink", "link.gz"))
+    problems.push("the planted .gz symlink's ERR was not excused as a symlink");
+  if (!excused("copied as text", "notes.gz"))
+    problems.push("the planted text file named .gz was not excused as copied as text");
+  const explained = (problem: string) =>
+    problem.startsWith(`the image sets ${PLANTED_ENV_NAME},`) ||
+    problem.endsWith("holds tmp/planted/.env (an environment file)") ||
+    /^Gitleaks: (aws-access-token|url-credentials) in \/scan\/layer-\d{2}\.tar!tmp\/planted\/settings\.txt$/.test(
+      problem,
+    ) ||
+    PLANTED_COPY.test(/^Gitleaks: aws-access-token in (.+)$/.exec(problem)?.[1] ?? "");
+  for (const problem of result.problems.filter((one) => !explained(one)))
+    problems.push(`a problem the plants do not explain: ${problem}`);
   const everything = `${result.output}\n${result.problems.join("\n")}\n${result.detail}`;
   if (everything.includes(planted.awsKey) || everything.includes(planted.password))
     problems.push("a planted value appears in the output: the scan is not redacted");
@@ -441,6 +726,11 @@ export async function buildPlantedImage(
     `aws_access_key_id = ${planted.awsKey}\nDATABASE=${planted.url}\n`,
   );
   writeFileSync(path.join(folder, "planted", ".env"), "PLANTED=1\n");
+  // Plain text under a compressed name: Gitleaks cannot open it as gzip, so only its copy as text can find the key.
+  writeFileSync(
+    path.join(folder, "planted", "notes.gz"),
+    `aws_access_key_id = ${planted.awsKey}\n`,
+  );
   writeFileSync(
     path.join(folder, "Dockerfile"),
     [
@@ -448,6 +738,8 @@ export async function buildPlantedImage(
       "FROM ${BASE}",
       `ENV ${PLANTED_ENV_NAME}=planted`,
       "COPY --chown=node planted/ /tmp/planted/",
+      // A symlink under a compressed name: no data, so Gitleaks's ERR on it is excused by its header type, as for Debian's own.
+      "RUN ln -s settings.txt /tmp/planted/link.gz",
       "RUN rm -r /tmp/planted",
       "",
     ].join("\n"),

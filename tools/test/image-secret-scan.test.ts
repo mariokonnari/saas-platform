@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { afterAll, describe, expect, it } from "vitest";
 import {
+  COMPRESSED_NAMES,
+  asTextPath,
   FORBIDDEN_FILE_EXEMPTIONS,
   GITLEAKS_IMAGE,
   IMAGE_ENV_NAMES,
@@ -16,10 +18,12 @@ import {
   gitleaksArgs,
   imageEnvProblems,
   judgeGitleaks,
+  misnamedCompressed,
   plantedControlProblems,
   plantedValues,
   tarEntries,
   unpackSavedImage,
+  type LayerEntry,
   type ScanResult,
 } from "../src/image/secret-scan.js";
 import { EXPECTED_CASES } from "../src/image/check.js";
@@ -154,6 +158,7 @@ describe("reading Gitleaks's redacted output", () => {
       findings: [],
       scannedBytes: 28643627,
       problems: [],
+      excused: [],
     });
   });
 
@@ -186,6 +191,18 @@ describe("reading Gitleaks's redacted output", () => {
     expect(problems.join()).toContain(`read only 19916 bytes, under ${MIN_SCANNED_BYTES}`);
   });
 
+  it("negative control: a finding count that differs from the findings listed fails", () => {
+    const out = [
+      "RuleID:      generic-api-key",
+      "File:        /scan/layer-03.tar!app/x.js",
+      "10:54AM INF scanned ~28643627 bytes (28.64 MB) in 12.7s",
+      "10:54AM WRN leaks found: 2",
+    ].join("\n");
+    expect(judgeGitleaks({ code: 1, out }).problems).toContain(
+      "Gitleaks counted 2 leaks but listed 1",
+    );
+  });
+
   it("negative control: no size, an exit 1 with no finding, another exit code, or exit 0 without the verdict, each fails", () => {
     expect(judgeGitleaks({ code: 0, out: "INF no leaks found" }).problems).toEqual([
       "Gitleaks reported no scanned size",
@@ -200,10 +217,111 @@ describe("reading Gitleaks's redacted output", () => {
   });
 });
 
+describe("Gitleaks's log lines: a file it could not read fails the scan, unless its header says it has no data (fail closed)", () => {
+  // Gitleaks logs ERR for a file it cannot read, skips it, and still exits 0 with "no leaks found" (probed in stop 4).
+  const clean =
+    "11:45AM INF scanned ~28646748 bytes (28.65 MB) in 17.5s\n11:45AM INF no leaks found\n";
+  const err = (file: string) => `11:45AM ERR could read compressed file path=${file}\n`;
+  const entry = (name: string, type: string, extra: Partial<LayerEntry> = {}): LayerEntry => ({
+    layer: 1,
+    name,
+    size: 0,
+    type,
+    linkname: "",
+    asText: false,
+    ...extra,
+  });
+  const entries: LayerEntry[] = [
+    entry("etc/alternatives/awk.1.gz", "2", { linkname: "/usr/share/man/man1/mawk.1.gz" }),
+    entry("var/lib/dpkg/alternatives/builtins.7.gz", "0", { size: 83, asText: true }),
+    entry("usr/share/doc/a.gz", "0", { size: 40 }),
+    entry("usr/bin/real", "0", { size: 9 }),
+    entry("usr/bin/hard", "1", { linkname: "usr/bin/real" }),
+    entry("usr/bin/orphan", "1", { linkname: "usr/bin/missing" }),
+    entry("usr/bin/dirlink", "1", { linkname: "usr/share" }),
+    entry("usr/share", "5"),
+  ];
+  const judge = (out: string) => judgeGitleaks({ code: 0, out: out + clean }, entries);
+
+  it("CONTROL: an ERR on a symlink is excused by its header (no data), and counted", () => {
+    const verdict = judge(err("/scan/layer-01.tar!etc/alternatives/awk.1.gz"));
+    expect(verdict.problems).toEqual([]);
+    expect(verdict.excused).toEqual([
+      { file: "/scan/layer-01.tar!etc/alternatives/awk.1.gz", why: "symlink" },
+    ]);
+  });
+
+  it("CONTROL: an ERR on a regular file that was also copied as text is excused (its copy is scanned)", () => {
+    const verdict = judge(err("/scan/layer-01.tar!var/lib/dpkg/alternatives/builtins.7.gz"));
+    expect(verdict.problems).toEqual([]);
+    expect(verdict.excused.map((one) => one.why)).toEqual(["copied as text"]);
+  });
+
+  it("CONTROL: an ERR on a hardlink whose target is a regular file of the same layer is excused", () => {
+    expect(judge(err("/scan/layer-01.tar!usr/bin/hard")).problems).toEqual([]);
+    // A quoted path, and a leading ./ in the name, are read the same way.
+    expect(
+      judge('11:45AM ERR could read compressed file path="/scan/layer-01.tar!./usr/bin/hard"\n')
+        .problems,
+    ).toEqual([]);
+  });
+
+  it.each([
+    ["a regular file not copied", "/scan/layer-01.tar!usr/share/doc/a.gz"],
+    ["a hardlink whose target is not in the layer", "/scan/layer-01.tar!usr/bin/orphan"],
+    [
+      "a hardlink whose target is a folder, not a scanned file",
+      "/scan/layer-01.tar!usr/bin/dirlink",
+    ],
+    ["a symlink's name in another layer", "/scan/layer-02.tar!etc/alternatives/awk.1.gz"],
+    ["a file the tar reader never listed", "/scan/layer-01.tar!etc/unknown.gz"],
+    ["a file inside a nested archive", "/scan/layer-01.tar!usr/share/doc/a.gz!inner.txt"],
+    ["a copy in as-text", "/scan/as-text/layer-01/var/lib/dpkg/alternatives/builtins.7.gz.txt"],
+    ["the config", "/scan/config.json"],
+  ])("negative control: an ERR on %s fails", (_what, file) => {
+    expect(judge(err(file)).problems).toEqual([
+      `Gitleaks logged ERR for ${file}: it could not read it, and nothing else scans it`,
+    ]);
+  });
+
+  it("negative control: the probe's truncated member (an ERR with an error field) fails", () => {
+    const out = `11:45AM ERR error="could not read file: could not read until safe boundary: unexpected EOF" path=/scan/layer-01.tar!usr/share/doc/a.gz\n`;
+    expect(judge(out).problems.join()).toContain(
+      "Gitleaks logged ERR for /scan/layer-01.tar!usr/share/doc/a.gz",
+    );
+  });
+
+  it.each([
+    [
+      "WRN",
+      "11:45AM WRN something was skipped path=/scan/layer-01.tar!etc/alternatives/awk.1.gz\n",
+    ],
+    ["FTL", '11:45AM FTL Failed to load config error="bad"\n'],
+    ["ERR with no path", '11:45AM ERR error="failed to read directory"\n'],
+    ["DBG (never at info level)", "11:45AM DBG decoded a segment\n"],
+    [
+      "a level in a shape we do not know",
+      "2026-12-09T11:45:00Z ERR path=/scan/layer-01.tar!usr/share/doc/a.gz\n",
+    ],
+  ])("negative control: %s fails, whatever the file", (_what, out) => {
+    expect(judge(out).problems.length).toBeGreaterThan(0);
+  });
+
+  it("negative control: an excused symlink does not hide an unexcused file on the next line", () => {
+    const verdict = judge(
+      err("/scan/layer-01.tar!etc/alternatives/awk.1.gz") +
+        err("/scan/layer-01.tar!usr/share/doc/a.gz"),
+    );
+    expect(verdict.excused).toHaveLength(1);
+    expect(verdict.problems).toHaveLength(1);
+  });
+});
+
 // A minimal tar writer for the reader's tests: ustar headers, with a prefix, a GNU long name, or a pax path.
-function header(name: string, size: number, type: string, prefix = ""): Buffer {
+function header(name: string, size: number, type: string, prefix = "", linkname = ""): Buffer {
   const block = Buffer.alloc(512);
   block.write(name, 0, 100, "utf8");
+  block.write(linkname, 157, 100, "utf8");
   block.write("0000644\0", 100);
   block.write("0000000\0", 108);
   block.write("0000000\0", 116);
@@ -222,11 +340,19 @@ function header(name: string, size: number, type: string, prefix = ""): Buffer {
 const pad = (data: Buffer) =>
   Buffer.concat([data, Buffer.alloc((512 - (data.length % 512)) % 512)]);
 function tar(
-  files: Array<{ name: string; data: Buffer; style?: "prefix" | "gnu" | "pax" }>,
+  files: Array<{
+    name: string;
+    data: Buffer;
+    style?: "prefix" | "gnu" | "pax";
+    type?: string;
+    linkname?: string;
+  }>,
 ): Buffer {
   const parts: Buffer[] = [];
-  for (const { name, data, style } of files) {
-    if (style === "gnu") {
+  for (const { name, data, style, type, linkname } of files) {
+    if (type !== undefined) {
+      parts.push(header(name, data.length, type, "", linkname ?? ""));
+    } else if (style === "gnu") {
       const long = Buffer.from(`${name}\0`);
       parts.push(
         header("././@LongLink", long.length, "L"),
@@ -277,39 +403,203 @@ describe("the tar reader and the saved image's unpacking", () => {
     ]);
   });
 
+  it("reads a symlink's and a hardlink's target, from the header, a GNU long link (K) or a pax linkpath", () => {
+    const file = path.join(scratch, "links.tar");
+    const longTarget = `usr/share/man/${"m".repeat(120)}/page.1.gz`;
+    const longLink = Buffer.from(`${longTarget}\0`);
+    const paxBody = `linkpath=${longTarget}\n`;
+    const paxRecord = Buffer.from(`${paxBody.length + 4} ${paxBody}`);
+    writeFileSync(
+      file,
+      Buffer.concat([
+        header("etc/alternatives/awk.1.gz", 0, "2", "", "/usr/share/man/man1/mawk.1.gz"),
+        header("usr/bin/hard", 0, "1", "", "usr/bin/real"),
+        header("././@LongLink", longLink.length, "K"),
+        pad(longLink),
+        header("etc/alternatives/long.gz", 0, "2"),
+        header("PaxHeader", paxRecord.length, "x"),
+        pad(paxRecord),
+        header("etc/alternatives/pax.gz", 0, "2"),
+        Buffer.alloc(1024),
+      ]),
+    );
+    expect(tarEntries(file).map((entry) => [entry.name, entry.type, entry.linkname])).toEqual([
+      ["etc/alternatives/awk.1.gz", "2", "/usr/share/man/man1/mawk.1.gz"],
+      ["usr/bin/hard", "1", "usr/bin/real"],
+      ["etc/alternatives/long.gz", "2", longTarget],
+      ["etc/alternatives/pax.gz", "2", longTarget],
+    ]);
+  });
+
+  it("negative control: a truncated tar (an entry runs past the end of the file) is refused", () => {
+    const whole = tar([
+      { name: "app/big.txt", data: Buffer.from("plain text line\n".repeat(5000)) },
+    ]);
+    const file = path.join(scratch, "truncated.tar");
+    writeFileSync(file, whole.subarray(0, 30000));
+    expect(() => tarEntries(file)).toThrow("runs past the end of the file");
+  });
+
+  it("negative control: a tar cut at a block edge (no end block) is refused", () => {
+    const whole = tar([
+      { name: "app/a.txt", data: Buffer.from("a".repeat(512)) },
+      { name: "app/b.txt", data: Buffer.from("b".repeat(512)) },
+    ]);
+    const file = path.join(scratch, "cut.tar");
+    writeFileSync(file, whole.subarray(0, 1024)); // the first entry whole, nothing after it
+    expect(() => tarEntries(file)).toThrow("no end block");
+  });
+
+  it("negative control: a garbage file named .tar is refused, not read as empty", () => {
+    const file = path.join(scratch, "garbage.tar");
+    // Fixed bytes, so the run is the same every time: no zero block, sizes that are not octal.
+    writeFileSync(
+      file,
+      Buffer.from(Array.from({ length: 20000 }, (_, i) => (i * 37 + 11) % 251 || 1)),
+    );
+    expect(() => tarEntries(file)).toThrow();
+  });
+
+  // The saved image, as Docker 29 writes it: each blob named by the sha256 of its bytes.
+  const sha = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+  const blob = (data: Buffer) => ({ name: `blobs/sha256/${sha(data)}`, data });
+  function savedImage(
+    file: string,
+    layers: Buffer[],
+    change: (
+      blobs: Array<{ name: string; data: Buffer }>,
+      manifest: Array<{ Config: string; Layers: string[] }>,
+    ) => void = () => {},
+  ): string {
+    const config = blob(Buffer.from(JSON.stringify({ config: { Env: ["PORT=10000"] } })));
+    const layerBlobs = layers.map(blob);
+    const blobs = [...layerBlobs, config];
+    const manifest = [{ Config: config.name, Layers: layerBlobs.map((one) => one.name) }];
+    change(blobs, manifest);
+    writeFileSync(
+      file,
+      tar([...blobs, { name: "manifest.json", data: Buffer.from(JSON.stringify(manifest)) }]),
+    );
+    return file;
+  }
+
   it("unpacks a docker save tarball: the config, each layer as a plain .tar (gzip or not), and every file of every layer", async () => {
     const layer1 = tar([{ name: "app/one.js", data: Buffer.from("1") }]);
     const layer2 = tar([{ name: "tmp/planted/.env", data: Buffer.from("PLANTED=1\n") }]);
-    const config = Buffer.from(JSON.stringify({ config: { Env: ["PORT=10000"] } }));
-    const saved = path.join(scratch, "saved.tar");
-    writeFileSync(
-      saved,
-      tar([
-        { name: "blobs/sha256/aaa", data: gzipSync(layer1) },
-        { name: "blobs/sha256/bbb", data: layer2 },
-        { name: "blobs/sha256/ccc", data: config },
-        {
-          name: "manifest.json",
-          data: Buffer.from(
-            JSON.stringify([
-              { Config: "blobs/sha256/ccc", Layers: ["blobs/sha256/aaa", "blobs/sha256/bbb"] },
-            ]),
-          ),
-        },
-      ]),
-    );
+    const saved = savedImage(path.join(scratch, "saved.tar"), [gzipSync(layer1), layer2]);
     const out = path.join(scratch, "unpacked");
     const entries = await unpackSavedImage(saved, out);
+    const plain = { type: "0", linkname: "", asText: false };
     expect(entries).toEqual([
-      { layer: 1, name: "app/one.js", size: 1 },
-      { layer: 2, name: "tmp/planted/.env", size: 10 },
+      { layer: 1, name: "app/one.js", size: 1, ...plain },
+      { layer: 2, name: "tmp/planted/.env", size: 10, ...plain },
     ]);
-    expect(readFileSync(path.join(out, "config.json"))).toEqual(config);
+    expect(JSON.parse(readFileSync(path.join(out, "config.json"), "utf8"))).toEqual({
+      config: { Env: ["PORT=10000"] },
+    });
     expect(readFileSync(path.join(out, "layer-01.tar"))).toEqual(layer1);
     expect(existsSync(path.join(out, "layer-02.tar"))).toBe(true);
     expect(forbiddenFileProblems(entries)).toEqual([
       "layer 2 holds tmp/planted/.env (an environment file)",
     ]);
+  });
+
+  it("copies a text file named .gz (a planted key in it) to as-text/, and leaves a real gzip and a .gz symlink alone", async () => {
+    const planted = plantedValues();
+    const text = Buffer.from(`aws_access_key_id = ${planted.awsKey}\n`);
+    const layer = tar([
+      { name: "tmp/planted/notes.gz", data: text },
+      { name: "usr/share/man/man1/real.1.gz", data: gzipSync(Buffer.from("a manual page")) },
+      {
+        name: "etc/alternatives/awk.1.gz",
+        data: Buffer.alloc(0),
+        type: "2",
+        linkname: "/usr/share/man/man1/real.1.gz",
+      },
+      { name: "var/lib/dpkg/empty.gz", data: Buffer.alloc(0) },
+    ]);
+    const out = path.join(scratch, "as-text-case");
+    const entries = await unpackSavedImage(
+      savedImage(path.join(scratch, "as-text.tar"), [layer]),
+      out,
+    );
+    expect(entries.map((entry) => [entry.name, entry.type, entry.asText])).toEqual([
+      ["tmp/planted/notes.gz", "0", true],
+      ["usr/share/man/man1/real.1.gz", "0", false],
+      ["etc/alternatives/awk.1.gz", "2", false],
+      ["var/lib/dpkg/empty.gz", "0", true],
+    ]);
+    expect(
+      readFileSync(path.join(out, "as-text", "layer-01", "tmp", "planted", "notes_gz.txt")),
+    ).toEqual(text);
+    expect(
+      existsSync(
+        path.join(out, "as-text", "layer-01", "usr", "share", "man", "man1", "real_1_gz.txt"),
+      ),
+    ).toBe(false);
+  });
+
+  it("knows each compressed name by its first bytes: a real file is not copied, a text file under its name is", () => {
+    const real: Array<[string, Buffer]> = [
+      ["a.gz", gzipSync(Buffer.from("x"))],
+      ["a.bz2", Buffer.from("BZh91AY")],
+      ["a.xz", Buffer.from([0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00])],
+      ["a.zst", Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00])],
+      ["a.zip", Buffer.from("PK\x03\x04", "latin1")],
+      ["a.zz", Buffer.from([0x78, 0x9c, 0x00])],
+      ["a.tar", tar([{ name: "x", data: Buffer.from("x") }])],
+    ];
+    for (const [name, head] of real)
+      expect([name, misnamedCompressed(name, head)]).toEqual([name, false]);
+    for (const [name] of real)
+      expect([name, misnamedCompressed(name, Buffer.from("plain text\n"))]).toEqual([name, true]);
+    expect(misnamedCompressed("a.br", Buffer.from("anything"))).toBe(true); // no magic number: always copied
+    expect(misnamedCompressed("a.txt", Buffer.from("plain text\n"))).toBe(false);
+    expect(COMPRESSED_NAMES.map((one) => one.format)).toContain("gzip");
+  });
+
+  it("names each copy with no dot left in it (Gitleaks opens any path that contains .gz as gzip), and refuses two entries that map to one copy", async () => {
+    expect(asTextPath(1, "var/lib/dpkg/alternatives/builtins.7.gz")).toBe(
+      "as-text/layer-01/var/lib/dpkg/alternatives/builtins_7_gz.txt",
+    );
+    expect(asTextPath(12, "./a.b/c.tar.gz")).toBe("as-text/layer-12/a_b/c_tar_gz.txt");
+    for (const name of ["/etc/x.gz", "a/../../x.gz", "a\\b.gz"])
+      expect(() => asTextPath(1, name)).toThrow("unsafe name");
+    const layer = tar([
+      { name: "a.b.gz", data: Buffer.from("one\n") },
+      { name: "a_b.gz", data: Buffer.from("two\n") },
+    ]);
+    const saved = savedImage(path.join(scratch, "collide.tar"), [layer]);
+    await expect(unpackSavedImage(saved, path.join(scratch, "collide"))).rejects.toThrow(
+      "map to one copy as text",
+    );
+  });
+
+  it("negative control: a layer whose bytes do not match its sha256 digest is refused before it is read", async () => {
+    const layer = tar([{ name: "app/one.js", data: Buffer.from("1") }]);
+    const saved = savedImage(path.join(scratch, "wrong-digest.tar"), [layer], (blobs) => {
+      blobs[0] = { ...blobs[0]!, data: tar([{ name: "app/one.js", data: Buffer.from("2") }]) };
+    });
+    await expect(unpackSavedImage(saved, path.join(scratch, "wrong-digest"))).rejects.toThrow(
+      "layer 1 does not match its sha256 digest",
+    );
+  });
+
+  it("negative control: a blob not named by a sha256 digest, or a layer entry that would escape the copy folder, is refused", async () => {
+    const layer = tar([{ name: "app/one.js", data: Buffer.from("1") }]);
+    const unnamed = savedImage(path.join(scratch, "unnamed.tar"), [layer], (blobs, manifest) => {
+      blobs[0] = { ...blobs[0]!, name: "blobs/sha256/aaa" };
+      manifest[0]!.Layers[0] = "blobs/sha256/aaa";
+    });
+    await expect(unpackSavedImage(unnamed, path.join(scratch, "unnamed"))).rejects.toThrow(
+      "is not named by a sha256 digest",
+    );
+    const escaping = tar([{ name: "../../../outside.gz", data: Buffer.from("plain text\n") }]);
+    const saved = savedImage(path.join(scratch, "escaping.tar"), [escaping]);
+    await expect(unpackSavedImage(saved, path.join(scratch, "escaping"))).rejects.toThrow(
+      "unsafe name",
+    );
+    expect(existsSync(path.join(scratch, "outside.gz.txt"))).toBe(false);
   });
 
   it("negative control: a tarball without a manifest is refused", async () => {
@@ -323,19 +613,27 @@ describe("the tar reader and the saved image's unpacking", () => {
 
 describe("the planted control's verdict", () => {
   const planted = plantedValues();
+  const copy = "/scan/as-text/layer-19/tmp/planted/notes_gz.txt";
   const caughtAll = (): ScanResult => ({
     findings: [
       { rule: "aws-access-token", file: "/scan/layer-19.tar!tmp/planted/settings.txt" },
       { rule: "url-credentials", file: "/scan/layer-19.tar!tmp/planted/settings.txt" },
+      { rule: "aws-access-token", file: copy },
     ],
     problems: [
       `the image sets ${PLANTED_ENV_NAME}, which is not on the allow-list`,
       "layer 19 holds tmp/planted/.env (an environment file)",
       "Gitleaks: aws-access-token in /scan/layer-19.tar!tmp/planted/settings.txt",
       "Gitleaks: url-credentials in /scan/layer-19.tar!tmp/planted/settings.txt",
+      `Gitleaks: aws-access-token in ${copy}`,
     ],
-    detail: "20 layers",
+    detail: "21 layers",
     output: "Secret:      REDACTED\n",
+    excused: [
+      { file: "/scan/layer-01.tar!etc/alternatives/awk.1.gz", why: "symlink" },
+      { file: "/scan/layer-20.tar!tmp/planted/link.gz", why: "symlink" },
+      { file: "/scan/layer-19.tar!tmp/planted/notes.gz", why: "copied as text" },
+    ],
   });
 
   it("the planted values are fresh, and match the shapes the two rules look for", () => {
@@ -386,6 +684,43 @@ describe("the planted control's verdict", () => {
         findings: r.findings.map((f) => ({ ...f, file: "/scan/layer-03.tar!app/x.js" })),
       }),
       "planted key",
+    ],
+    [
+      "the key in the text file named .gz missed (no copy as text)",
+      (r: ScanResult) => ({ ...r, findings: r.findings.filter((f) => f.file !== copy) }),
+      "text file named .gz was not found",
+    ],
+    [
+      "the planted .gz symlink not excused as a symlink",
+      (r: ScanResult) => ({ ...r, excused: r.excused.filter((e) => !e.file.endsWith("link.gz")) }),
+      "symlink's ERR was not excused",
+    ],
+    [
+      "the planted text file named .gz not excused as copied",
+      (r: ScanResult) => ({ ...r, excused: r.excused.filter((e) => e.why !== "copied as text") }),
+      "not excused as copied as text",
+    ],
+    [
+      "an unexcused ERR in the control's scan",
+      (r: ScanResult) => ({
+        ...r,
+        problems: [
+          ...r.problems,
+          "Gitleaks logged ERR for /scan/layer-20.tar!tmp/planted/link.gz: it could not read it, and nothing else scans it",
+        ],
+      }),
+      "a problem the plants do not explain",
+    ],
+    [
+      "a finding outside the planted files",
+      (r: ScanResult) => ({
+        ...r,
+        problems: [
+          ...r.problems,
+          "Gitleaks: generic-api-key in /scan/layer-03.tar!usr/local/include/node/v8-internal.h",
+        ],
+      }),
+      "a problem the plants do not explain",
     ],
     [
       "the password printed",
