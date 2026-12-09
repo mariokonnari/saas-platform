@@ -4,6 +4,7 @@ import {
   EXIT_CONFIG,
   EXIT_FAILURE,
   runtimeIdentityExitCode,
+  startMemoryLog,
   warmUpPasswords,
 } from "@saas/core";
 import { checkRuntimeIdentity, createDatabase } from "@saas/db";
@@ -96,3 +97,7 @@ try {
   app.log.fatal({ err: error }, "could not start listening");
   process.exit(EXIT_FAILURE);
 }
+
+// The process's memory in its log, now and every minute (going-public stop 4, the owner's Q3 = B, N444): Render's free instance has no
+// shell, so this is how each process's size is read there. The timer is unref'd: it never keeps the process alive or delays a shutdown.
+startMemoryLog({ log: app.log });

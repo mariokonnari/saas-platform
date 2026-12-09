@@ -1,6 +1,7 @@
 sequenceDiagram
     %% ADR 0013, stop 3a: how the API starts, and what the worker does not do (2026-11-08).
     %% Updated 2026-12-07 (going-public stop 2, note N435): the startup identity check before the warm-up, and the sign-up setting in the environment.
+    %% Updated 2026-12-09 (going-public stop 4, note N445): the memory log once the API listens.
     %% Living source. The copy embedded in docs/adr/0013-auth-mechanics.md is the dated snapshot of 2026-11-08 (CLAUDE.md rule 10).
     participant P as Process (apps/api main.ts)
     participant E as loadEnv (Zod fragments of @saas/shared)
@@ -25,5 +26,6 @@ sequenceDiagram
     else made
         H-->>P: ready
         P->>P: app.listen
+        P->>P: startMemoryLog: one memory line now and every 60 s, from an unref'd timer (the owner's Q3 = B)
     end
     Note over W: the worker never calls warmUpPasswords and never pays for the dummy hash (a scan of its main.ts holds that)

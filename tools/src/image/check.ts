@@ -356,6 +356,8 @@ export const EXPECTED_CASES = [
   "image: built",
   "image: no test, no dev code, required files present",
   "image: runs as a user that is not root",
+  "secrets: the scan finds what is planted (a default rule, the URL rule, a .env, an environment name, in a deleted layer)",
+  "secrets: the image holds none (every layer's files and contents, and its environment)",
   "database: ops bootstrap from the image over verify-full",
   "database: ops migrate from the image over verify-full",
   "container: starts with the production settings",
@@ -405,4 +407,27 @@ export function receivedMailProblems(accepted: unknown, address: string): string
 /** The expected cases that were not run. */
 export function missingCases(ran: readonly string[]): string[] {
   return EXPECTED_CASES.filter((label) => !ran.includes(label));
+}
+
+/**
+ * The memory log of going-public stop 4 (the owner's Q3 = B, N444): the container's log holds a "memory" line from the API and one from
+ * the worker, each with a positive resident size in MiB. Each Node process writes one at start, so a ready container has both.
+ */
+export function memoryLogProblems(log: string): string[] {
+  const seen = new Set<string>();
+  for (const line of log.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    let entry: Record<string, unknown>;
+    try {
+      entry = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (entry["msg"] === "memory" && typeof entry["rssMiB"] === "number" && entry["rssMiB"] > 0) {
+      seen.add(String(entry["service"]));
+    }
+  }
+  return ["api", "worker"]
+    .filter((service) => !seen.has(service))
+    .map((service) => `no memory line from the ${service}`);
 }

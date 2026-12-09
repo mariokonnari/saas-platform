@@ -3,6 +3,7 @@
 %% The 2026-12-01 version (Northflank) stays only in ADR 0016's Diagram section. The owner's answers (N427): O1 A, O2 A, O3 B, O4 A.
 %% Updated 2026-12-07 (stop 1, notes N429 to N431): PostgreSQL 18 on Neon, no IP allow list on Neon's free plan, the image a public GHCR package deployed by digest.
 %% Updated 2026-12-08 (stop 7, notes N440 and N441): Resend's HTTP API from its test sender, no domain for now (D2 revised), the landing page on github.io.
+%% Updated 2026-12-09 (stop 4, notes N444 and N445): the publish workflow on a pushed image-* tag, the image scanned for secrets before the push, GHCR.
 flowchart LR
     visitor["Visitor, from the CV link"]
     subgraph PAGES["GitHub Pages from this repository, on its github.io address (no domain for now, D2 revised), once the repository is public (O4 A)"]
@@ -28,7 +29,11 @@ flowchart LR
         deploy["Deploy workflow<br/>ops migrate, then the Render deploy,<br/>the smoke test, the rollback"]
         partitions["Scheduled workflow<br/>ops audit-partitions, exit 1 is an alarm"]
         secret[["Environment secret, main only:<br/>the migration URL, never in the container"]]
+        publish["Publish workflow, on a pushed image-* tag (stop 4)<br/>build, the secret scan of every layer with a planted control,<br/>then push by commit SHA, the only job with packages write"]
     end
+    ghcr[("GHCR: the image, a public package<br/>deployed by digest, never by tag")]
+    publish -->|"push, then the digest"| ghcr
+    ghcr -->|"pulled by digest, no credential"| ingress
     visitor --> landing
     landing -->|"GET /api/health, no-cors, polled until it answers"| ingress
     api --> db

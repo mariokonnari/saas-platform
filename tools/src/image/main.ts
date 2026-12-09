@@ -17,6 +17,7 @@ import {
   judgeKillRun,
   judgeRefusalRun,
   judgeTermRun,
+  memoryLogProblems,
   missingCases,
   receivedMailProblems,
   responseProblems,
@@ -24,6 +25,7 @@ import {
   startedPids,
   type ProcessName,
 } from "./check.js";
+import { secretScanCases } from "./secret-scan.js";
 
 // The production image, built and run (going-public stop 3, notes N437 and N438; ADR 0016 D6 and O1 A, the owner's Q1 = A and Q2 = A).
 //
@@ -544,6 +546,9 @@ async function main(): Promise<number> {
       `USER ${user}, uid ${uid}`,
     );
 
+    // 2b. The image holds no secret (stop 4, N444): the control with planted values, then the image's layers, files and environment.
+    await secretScanCases(IMAGE, root, path.join(scratch, "secret-scan"), record);
+
     // 3. The throwaway database and the fake mail provider, with this run's certificates.
     if (!(await makeCertificates(scratch))) {
       record(
@@ -837,11 +842,16 @@ async function main(): Promise<number> {
     const stillRunning = (
       await docker(["inspect", "-f", "{{.State.Running}} {{.State.OOMKilled}}", app.name])
     ).out.trim();
+    // Stop 4 (Q3 = B): each Node process logs its own memory, which is how the sizes are read on Render (no shell there).
+    const memoryLines = memoryLogProblems(await logsOf(app.name));
     record(
       "memory: information only",
-      stillRunning === "true false"
-        ? []
-        : [`the container is not running after the load: ${stillRunning}`],
+      [
+        ...(stillRunning === "true false"
+          ? []
+          : [`the container is not running after the load: ${stillRunning}`]),
+        ...memoryLines,
+      ],
       [
         `at rest: ${PROCESS_NAMES.map((name) => `${name} ${mib(idle.get(name))}`).join(", ")}; container ${idleTotal}`,
         `      peak under load (12 logins and 30 script requests, ${loadSeconds.toFixed(1)} s, statuses ${statuses}): ${PROCESS_NAMES.map((name) => `${name} ${mib(peak.get(name))}`).join(", ")}; container after ${peakTotal}`,

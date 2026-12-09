@@ -1,0 +1,24 @@
+# Gitleaks configuration for the IMAGE scan (going-public stop 4, note N444; tools/src/image/secret-scan.ts).
+#
+# It extends the repository's .gitleaks.toml, so the default rules and our url-credentials rule apply unchanged (the image check's
+# control proves both fire through this file: a planted key and a planted password inside a URL must each be found). The scanner sees
+# the image's layers unpacked as /scan/layer-NN.tar and its config as /scan/config.json, and the repository configuration mounted at
+# /config/gitleaks.toml. The repository's own entries name repository paths, so none of them can match a path inside the image.
+#
+# The entries below are the image's own, built from what Gitleaks flagged on the whole image in stop 4, each as narrow as the finding
+# allows (one file inside a layer AND one pattern on the match), with the reason it is not a secret. No global entry, no stopword.
+
+title = "saas-platform image: the repository's rules plus the image's entries"
+
+[extend]
+path = "/config/gitleaks.toml"
+
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "Node's public C++ header v8-internal.h, from the Node base image: a constant whose name holds Api, set to another constant"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^/scan/layer-\d{2}\.tar!usr/local/include/node/v8-internal\.h$''']
+regexes = ['''^kApiTaggedSize = kApi(Int32Size|SystemPointerSize);$''']

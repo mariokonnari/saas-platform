@@ -779,3 +779,89 @@ This stop also updated the living sources `0016-hosting-decision.mmd`, `0016-dep
 **How I'd explain this in an interview:** "The free host blocks SMTP, so the worker sends through Resend's HTTP API with plain `fetch`, behind the same mail interface and the same header-injection guard as before. Two details matter. A retried job sends the same idempotency key, derived from the job id, so a send whose answer was lost is not repeated. And before the worker takes a job it checks its key without sending anything: Resend answers a send-only key on a read endpoint with a specific 'restricted' error, which proves the key works and that it can only send; a wrong key stops the worker with a restartable exit code, and a full-access key is refused like a superuser database URL. I proved that behaviour against the real API with the real key and a deliberately wrong one before building on it. There is no domain yet, so mail comes from the provider's test sender and reaches only my address; that is a recorded risk with a landing row to add the domain later."
 
 **Περίληψη:** Ο owner αποφάσισε να μην αγοραστεί domain τώρα (το D2 αναθεωρείται): η εφαρμογή μένει στο `onrender.com`, που είναι στο Public Suffix List, οπότε το cookie `__Host-` και το CSRF ισχύουν όπως είναι, και το landing page πάει στο `github.io`. Το email στέλνεται μέσω του HTTP API του Resend, με `fetch`, από τον δοκιμαστικό αποστολέα, και φτάνει μόνο στη διεύθυνση του owner, κάτι που καταγράφεται ως ρίσκο μαζί με το ότι ο αποστολέας είναι μόνο για δοκιμές. Η παραγωγή δέχεται μόνο HTTP (Q1 A), και το nodemailer μένει στο image ως κώδικας που δεν τρέχει, με landing row για το hardening. Στην εκκίνηση ο worker ελέγχει το key χωρίς να στείλει τίποτα: λάθος key δίνει 69, key με πλήρη πρόσβαση δίνει 78. Και τα δύο αποδείχθηκαν πρώτα στο πραγματικό API.
+
+### 2026-12-09: stop 4, the publish workflow, the image's secret scan and the memory log
+
+**Status of this amendment:** built on `feat/going-public` (brief, notes N444 and N445); the owner's answers Q1 to Q7 of 2026-12-09 are recorded below. Accepted by the owner when this record is approved. **Nothing is pushed or deployed by this commit:** the first tag, the package, the Neon migration and the Render service follow it, one owner step at a time, and their measurements go in a second amendment.
+
+- **What it records:** how the image reaches GHCR (Q1), where `ops bootstrap` and `ops migrate` run for the first deploy (Q2, **a departure from the stops table**), where each process's memory comes from on a free instance with no shell (Q3), and what moves out of stop 4 (Q5, Q6). **Unchanged:** D1 to D8, O1 to O4, and the decisions of the amendments above.
+- **Why it was needed:** the record said the image is "a public GHCR package deployed by digest" and "proven to hold no secret before it is pushed", but not what pushes it or how the proof runs; and two of its stop 4 items cannot run from this branch: a `workflow_dispatch` runs only when "the workflow file exists on the default branch" (N444), and an environment limited to `main` is not readable from `feat/going-public` (N444).
+
+Everyday analogy: the parcel is packed in a sealed room (the runner), X-rayed before it leaves (the scan), and the X-ray machine is first shown a test parcel with a knife in it, so a broken machine cannot wave a real parcel through. Only then does the courier get the key to the depot (the job's token), for that one trip. The depot gives a receipt with the parcel's fingerprint (the digest), and the shop (Render) is told to collect that fingerprint, never "the latest parcel".
+
+**The decisions (the owner, 2026-12-09):**
+
+1. **Q1 = A: `publish-image.yml`, started by a pushed tag `image-*`.** One job, the only place in the repository that may write a package (`contents: read`, `packages: write`; the workflow itself has none); the actions pinned to ci.yml's SHAs; the checkout keeps no credential. Build, then `pnpm image:scan`, then log in with the job token on standard input, push by commit SHA (never `latest`), log out, and print the digest. **Confirmed in GitHub's docs first, verbatim** (2026-12-09): "Each workflow run will use the version of the workflow that is present in the associated commit SHA or Git ref of the event", and `push` "includes workflows that are not merged into the default branch"; also "Events will not be created for tags when more than three tags are pushed at once" (one tag at a time). **Options:** A (chosen); B, `workflow_dispatch`, which would need a pull request to `main` before stop 10; C, a push from the operator machine with a classic token holding `write:packages`, which reaches every package of the account (N429's reason against it). **The strongest argument against A:** a tag is a public ref, and anyone can read which commit was published; nothing secret is in that.
+2. **Q2 = A: `ops bootstrap` and `ops migrate` from the operator machine** over `verify-full`, each secret read only inside its command (as in stop 1, N431), announced to the owner just before. **A departure from the record, kept on the record as the owner asked:** the Actions migrate, its environment limited to `main` and `ops`'s `sslmode` check move to stop 5. **The reason:** the environment limited to `main` is what keeps the migration secret's reach narrow; making it readable from this branch would widen it, and stop 5 runs on `main`, where the narrow rule holds.
+3. **Q3 = B: each Node process logs its memory every 60 s** (`startMemoryLog` in `@saas/core`: `rssMiB`, `heapUsedMiB`, `externalMiB`, once at start and then on a timer that is unref'd, so it never keeps a process alive or delays a shutdown; a child-process test proves the process exits at once with the real 60 s interval). **The caveat:** resident size counts the pages the processes share (the Node binary, the libraries) once per process, so the sum is an upper bound; the container's total (Render's Metrics) is what the 512 MB limit counts.
+4. **Q4:** a new Resend key, `saas-worker-production`, with Sending access (never the local one).
+5. **Q5:** the live `__Host-` cookie check moves to stop 6 (no account exists on the live site until the demo).
+6. **Q6:** the image's CSP browser spec runs against the live URL; the full journey cannot run there (sign-up is off and there is no Mailpit), so the landing row's "journey run once against the hosted build" stays open.
+7. **Q7:** the cold start broken down coarsely from the log's timestamps; where the data cannot support moving a phase after `listen`, it is recorded as undecided with what would decide it, never guessed.
+
+**The secret scan, as built** (`tools/src/image/secret-scan.ts`, `pnpm image:scan <image>`, run by the publish job before any login and by `pnpm image` locally and in CI's `image` job):
+
+- **The scanner is the CI scanner:** the same Gitleaks image pinned by digest (a test compares it with ci.yml's), `--network none`, `--cap-drop ALL`, `no-new-privileges`, read-only mounts, `--redact`, always at `info` level, with `--verbose` so a finding names its rule and file.
+- **What it reads:** `docker save`, then every layer unpacked to a plain `.tar` and the image's config. **Found while building:** Docker 29 saves gzip-compressed layers with no extension, and Gitleaks skips them as binary: the first scan "passed" after reading 19.9 KB of a 28 MB image. Hence the unpacking, `--max-archive-depth 2` (Gitleaks then reads every file inside each layer tar), and a guard that fails under 10 MB read.
+- **Three judges besides Gitleaks:** the environment's names against an allow-list (names only, never a value); every file name of every layer against forbidden names (`.env*`, keys and keystores, `.ssh`, `.npmrc` and other credential files, `.git`, histories), with one exemption: npm's own empty `.npmrc`, at size 0 only; and the image config through Gitleaks.
+- **A control before every scan:** an image derived from the one being scanned, with a planted AWS-shaped key and a password inside a URL (fresh random values each run, N84) in a file deleted in a later layer, a planted `.env`, and a planted environment name. The control must be caught on all four, with no planted value in the output, or the real scan does not run. It proves that the default rules and our `url-credentials` rule fire through the image configuration, and that a deleted file is still read.
+- **The image's own entries** (`deploy/gitleaks-image.toml`, which extends `.gitleaks.toml`): one, built from the only finding on the whole image: `generic-api-key` on the line that sets the C++ constant `kApiTaggedSize` to another constant, in Node's public header `usr/local/include/node/v8-internal.h`, allowed for that file AND that pattern only. A test fails on any entry that is not one file inside a layer and one anchored pattern.
+
+**Required tests of this ADR met here:** "the image holds no secret, before it is pushed" (ADR 0016's amendment of 2026-12-07, N437): the control and the scan above, in CI's `image` job on every pull request and in the publish job before the push; the publish workflow's policy (`tools/test/publish-image-workflow.test.ts`, with a negative control for each point).
+
+How the image reaches GHCR (source: [docs/diagrams/0016-image-publish-sequence.mmd](../diagrams/0016-image-publish-sequence.mmd)), a dated snapshot:
+
+```mermaid
+sequenceDiagram
+    %% ADR 0016, going-public stop 4 (2026-12-09, notes N444 and N445; the owner's Q1 = A): how the production image reaches GHCR, scanned for secrets before it leaves the runner, and deployed by digest.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-09: stop 4, the publish workflow".
+    autonumber
+    participant O as Owner
+    participant G as GitHub (tag push)
+    participant J as Job publish (contents read, packages write)
+    participant S as pnpm image:scan (tools/src/image/secret-scan.ts)
+    participant L as Gitleaks v8.30.1 (pinned by digest, no network)
+    participant R as GHCR (ghcr.io)
+    participant RD as Render (the owner's dashboard)
+
+    O->>G: push one tag image-* on a commit of the branch
+    Note over G: the run uses the workflow file of the tagged commit, also off the default branch (GitHub's docs, N444)
+    G->>J: start, no workflow-wide permission, actions pinned to ci.yml's SHAs, checkout keeps no credential
+    J->>J: pnpm install --frozen-lockfile, then docker build with the source and revision labels
+    J->>S: the built image, BEFORE any login
+    S->>S: control: a derived image with a planted key, a password in a URL, a .env and an environment name, deleted or set above the real layers
+    S->>L: every layer of the control, unpacked as plain tar files, redacted, verbose, info level
+    L-->>S: the planted key (a default rule) and the password (our URL rule) found
+    alt any of the four plants not caught, or a planted value in the output
+        S-->>J: FAIL, the scanner is not trusted
+        J-->>O: the run fails, nothing is pushed
+    else the control caught all four
+        S->>S: the image: its environment names against the allow-list, every file name of every layer
+        S->>L: every layer and the config, with deploy/gitleaks-image.toml (the repository rules plus one narrow entry)
+        alt a finding, a forbidden name, an unknown variable, or under 10 MB of text read
+            L-->>S: the rule and the file, never the value
+            S-->>J: FAIL
+            J-->>O: the run fails, nothing is pushed
+        else clean
+            S-->>J: PASS
+            J->>R: docker login with the job token on standard input
+            J->>R: push ghcr.io/(owner)/(repository):(commit SHA), never latest
+            R-->>J: the digest
+            J->>R: docker logout
+            J-->>O: the digest in the run's summary
+        end
+    end
+    O->>R: before the package is made public: re-read that it cannot be made private again and when a version can be deleted, then make it public
+    O->>RD: the web service from ghcr.io/(owner)/(repository)@sha256:(digest), never by tag
+    RD->>R: pull by digest, no credential (a public package)
+```
+
+This stop also updated the living sources `0016-deployment-topology.mmd`, `0016-image-check-sequence.mmd`, `0013-api-startup.mmd` and `core-process-lifecycle.mmd`; their current copies are in the brief.
+
+**Risks, recorded:** (R1) **the package's visibility on its first push is not certain**: GitHub's docs disagree (N444), and the repository is public, so the first push may make the package public at once. The owner therefore re-reads the package docs (whether a public package can be made private again; when a version can be deleted) **before pushing the first tag**, not after. (R2) The scan matches patterns and entropy, like the repository's (ADR 0017): a secret in a shape no rule knows passes; every secret the image runs with comes from Render's environment at run time, never from the build. (R3) The job token can write every package of this repository for the run's length; the token appears in one step, on standard input.
+
+**Sources of this amendment** (read on 2026-12-09): docs.github.com "Workflows" (section "Workflow triggers") and "Events that trigger workflows" (`push`), quoted verbatim above; GitHub Packages' pages on deleting a package version and on a package's visibility, read for the plan and re-read verbatim by the owner before the first tag (N444); Gitleaks v8.30.1 (`dir`, `--max-archive-depth`, `[extend]`), checked by running it.
+
+**How I'd explain this in an interview:** "The image is published by a tag-triggered workflow whose one job is the only thing allowed to write a package. Before it logs in, it scans every layer for secrets, and the first scan taught me something: Docker 29 saves compressed layers, Gitleaks skipped them as binary, and a 28 MB image 'passed' after 20 KB were read. So the scan now unpacks the layers, fails if it read too little, and before each run it must catch secrets planted in a throwaway image, including one in a file deleted in a later layer. A scanner that is never shown a failure is a scanner you cannot trust."
+
+**Περίληψη:** Το image ανεβαίνει στο GHCR από ένα workflow που ξεκινά με tag `image-*` (επιβεβαιώθηκε στα docs ότι τρέχει το workflow του tagged commit, ακόμα κι εκτός `main`). Πριν από κάθε login γίνεται έλεγχος για secrets σε κάθε layer, με Gitleaks pinned by digest. Πρώτα όμως ο έλεγχος πρέπει να πιάσει secrets που φυτεύονται σε ένα δοκιμαστικό image. Βρέθηκε ότι το Docker 29 αποθηκεύει τα layers συμπιεσμένα και το Gitleaks τα προσπερνούσε, γι' αυτό τώρα αποσυμπιέζονται και υπάρχει όριο στα bytes που διαβάστηκαν. Το migrate της Neon τρέχει από το operator machine. Το Actions migrate πάει στο stop 5, ώστε το secret να μένει σε environment μόνο για `main`. Κάθε διεργασία Node γράφει τη μνήμη της κάθε 60 s.

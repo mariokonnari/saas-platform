@@ -34,6 +34,14 @@ export {
 
 export { MAIL_KEY_VARIABLE, mailKeyExitCode, type MailKeyGateOptions } from "./mail-key-gate.js";
 
+export {
+  MEMORY_LOG_INTERVAL_MS,
+  MEMORY_LOG_MESSAGE,
+  startMemoryLog,
+  type MemoryLog,
+  type MemoryLogOptions,
+} from "./memory-log.js";
+
 export { hmacSha256, sha256 } from "./digest.js";
 export { emailTokenDigest, isWellFormedEmailToken, newEmailToken } from "./email-token.js";
 export * from "./mail/index.js";

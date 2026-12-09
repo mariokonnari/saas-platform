@@ -1,0 +1,42 @@
+sequenceDiagram
+    %% ADR 0016, going-public stop 4 (2026-12-09, notes N444 and N445; the owner's Q1 = A): how the production image reaches GHCR, scanned for secrets before it leaves the runner, and deployed by digest.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-09: stop 4, the publish workflow".
+    autonumber
+    participant O as Owner
+    participant G as GitHub (tag push)
+    participant J as Job publish (contents read, packages write)
+    participant S as pnpm image:scan (tools/src/image/secret-scan.ts)
+    participant L as Gitleaks v8.30.1 (pinned by digest, no network)
+    participant R as GHCR (ghcr.io)
+    participant RD as Render (the owner's dashboard)
+
+    O->>G: push one tag image-* on a commit of the branch
+    Note over G: the run uses the workflow file of the tagged commit, also off the default branch (GitHub's docs, N444)
+    G->>J: start, no workflow-wide permission, actions pinned to ci.yml's SHAs, checkout keeps no credential
+    J->>J: pnpm install --frozen-lockfile, then docker build with the source and revision labels
+    J->>S: the built image, BEFORE any login
+    S->>S: control: a derived image with a planted key, a password in a URL, a .env and an environment name, deleted or set above the real layers
+    S->>L: every layer of the control, unpacked as plain tar files, redacted, verbose, info level
+    L-->>S: the planted key (a default rule) and the password (our URL rule) found
+    alt any of the four plants not caught, or a planted value in the output
+        S-->>J: FAIL, the scanner is not trusted
+        J-->>O: the run fails, nothing is pushed
+    else the control caught all four
+        S->>S: the image: its environment names against the allow-list, every file name of every layer
+        S->>L: every layer and the config, with deploy/gitleaks-image.toml (the repository rules plus one narrow entry)
+        alt a finding, a forbidden name, an unknown variable, or under 10 MB of text read
+            L-->>S: the rule and the file, never the value
+            S-->>J: FAIL
+            J-->>O: the run fails, nothing is pushed
+        else clean
+            S-->>J: PASS
+            J->>R: docker login with the job token on standard input
+            J->>R: push ghcr.io/(owner)/(repository):(commit SHA), never latest
+            R-->>J: the digest
+            J->>R: docker logout
+            J-->>O: the digest in the run's summary
+        end
+    end
+    O->>R: before the package is made public: re-read that it cannot be made private again and when a version can be deleted, then make it public
+    O->>RD: the web service from ghcr.io/(owner)/(repository)@sha256:(digest), never by tag
+    RD->>R: pull by digest, no credential (a public package)

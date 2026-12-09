@@ -16,6 +16,7 @@ import {
   judgeKillRun,
   judgeRefusalRun,
   judgeTermRun,
+  memoryLogProblems,
   missingCases,
   receivedMailProblems,
   responseProblems,
@@ -490,5 +491,28 @@ describe("the image check's throwaway services", () => {
     // No Mailpit in the image check since stop 7 (production accepts the http transport only); its fake runs on the image's own Node.
     expect(main).not.toContain("mailpit");
     expect(main).toMatch(/"--entrypoint",\s*"node",\s*IMAGE,\s*"\/srv\/fake-mail-api\.js"/);
+  });
+});
+
+describe("going-public stop 4: each Node process logs its memory (Q3 = B)", () => {
+  const line = (service: string, rssMiB: unknown) =>
+    JSON.stringify({ level: 30, service, rssMiB, heapUsedMiB: 10, externalMiB: 1, msg: "memory" });
+
+  it("CONTROL: a memory line from the API and one from the worker", () => {
+    const log = [
+      "supervisor: started api (pid 7)",
+      line("api", 97.3),
+      line("worker", 98.8),
+      "not json {",
+    ].join("\n");
+    expect(memoryLogProblems(log)).toEqual([]);
+  });
+
+  it("negative control: a process without its line, or a line without a size, fails by name", () => {
+    expect(memoryLogProblems(line("api", 97.3))).toEqual(["no memory line from the worker"]);
+    expect(memoryLogProblems([line("api", "97"), line("worker", 0)].join("\n"))).toEqual([
+      "no memory line from the api",
+      "no memory line from the worker",
+    ]);
   });
 });

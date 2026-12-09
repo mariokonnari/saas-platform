@@ -12,6 +12,7 @@ import {
   EXIT_UNAVAILABLE,
   mailKeyExitCode,
   runtimeIdentityExitCode,
+  startMemoryLog,
   type Mailer,
 } from "@saas/core";
 import { checkRuntimeIdentity, createDatabase, createJobWorker, jobWorkerPoolSize } from "@saas/db";
@@ -156,3 +157,7 @@ try {
   await database.close().catch(() => undefined);
   process.exit(EXIT_UNAVAILABLE);
 }
+
+// The process's memory in its log, now and every minute (going-public stop 4, the owner's Q3 = B, N444): Render's free instance has no
+// shell, so this is how each process's size is read there. The timer is unref'd: it never keeps the process alive or delays a shutdown.
+startMemoryLog({ log });
