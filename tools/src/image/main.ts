@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  BASE_FACTS_COMMAND,
   EXIT_CONFIG,
   EXIT_FAILED,
   EXIT_OK,
@@ -13,7 +14,10 @@ import {
   PROCESS_NAMES,
   RESPONSE_EXPECTATIONS,
   assetPaths,
+  dockerfileBases,
   inventoryProblems,
+  parseBaseFacts,
+  runtimeBaseProblems,
   judgeKillRun,
   judgeRefusalRun,
   judgeTermRun,
@@ -539,11 +543,78 @@ async function main(): Promise<number> {
     const user = (await docker(["image", "inspect", "-f", "{{.Config.User}}", IMAGE])).out.trim();
     const uid = (await docker(["run", "--rm", "--entrypoint", "id", IMAGE, "-u"])).out.trim();
     record(
-      "image: runs as a user that is not root",
-      user !== "" && user !== "root" && user !== "0" && uid !== "0" && /^\d+$/.test(uid)
-        ? []
-        : [`USER is "${user}", uid ${uid}`],
+      "image: runs as the user node, uid 1000, not root",
+      user === "node" && uid === "1000" ? [] : [`USER is "${user}", uid ${uid}`],
       `USER ${user}, uid ${uid}`,
+    );
+
+    // 2a. The runtime base (stop 4, option A, N445): Debian slim of the Node image's release, with the Node image's node binary only.
+    const nodeImage =
+      dockerfileBases(readFileSync(path.join(root, "Dockerfile"), "utf8")).NODE_IMAGE ?? "";
+    const pinnedVersion = /^node:([\d.]+)-/.exec(nodeImage)?.[1] ?? "";
+    const facts = async (image: string) =>
+      docker([
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--entrypoint",
+        "sh",
+        image,
+        "-c",
+        BASE_FACTS_COMMAND,
+      ]);
+    const imageFacts = await facts(IMAGE);
+    const nodeFacts = await facts(nodeImage);
+    const ours = parseBaseFacts(imageFacts.out);
+    const theirs = parseBaseFacts(nodeFacts.out);
+    record(
+      "image: the runtime base is the Node image's Debian release and glibc, with the Node image's node",
+      imageFacts.code !== 0 || nodeFacts.code !== 0
+        ? [`reading the facts exited ${imageFacts.code} (image) and ${nodeFacts.code} (Node image)`]
+        : runtimeBaseProblems(ours, theirs, pinnedVersion),
+      `Debian ${ours.codename} ${ours.debian}, ${ours.glibc}, node ${ours.node}; the Node image: ${theirs.codename} ${theirs.debian}, node ${theirs.node}`,
+      `${imageFacts.out}\n${nodeFacts.out}`,
+    );
+
+    // 2a, continued. argon2 is Node's own (node:crypto, auth stop 2, N200), not a native module: the app's compiled password module, in the image,
+    // hashes a password made in the container and checks it, right and wrong. Nothing is mounted and no network is given.
+    const argon2Script = [
+      'const { randomBytes } = await import("node:crypto");',
+      'const passwords = await import("/app/packages/core/dist/src/password/index.js");',
+      'const password = randomBytes(18).toString("base64url");',
+      "const started = performance.now();",
+      "const stored = await passwords.hashPassword(password);",
+      "const hashMs = Math.round(performance.now() - started);",
+      "const right = await passwords.checkPassword(password, stored);",
+      'const wrong = await passwords.checkPassword(password + "x", stored);',
+      'console.log(JSON.stringify({ phc: stored.startsWith("$argon2id$"), right: right.ok, wrong: wrong.ok, hashMs }));',
+    ].join("\n");
+    const argon2Run = await docker([
+      "run",
+      "--rm",
+      "--network",
+      "none",
+      "--entrypoint",
+      "node",
+      IMAGE,
+      "--input-type=module",
+      "-e",
+      argon2Script,
+    ]);
+    let argon2: { phc?: boolean; right?: boolean; wrong?: boolean; hashMs?: number } = {};
+    try {
+      argon2 = JSON.parse(argon2Run.out.trim().split("\n").at(-1) ?? "{}") as typeof argon2;
+    } catch {
+      argon2 = {};
+    }
+    record(
+      "image: Node's own argon2 (node:crypto) hashes and checks a password with the app's code",
+      argon2Run.code === 0 && argon2.phc === true && argon2.right === true && argon2.wrong === false
+        ? []
+        : [`exit ${argon2Run.code}: ${JSON.stringify(argon2)}`],
+      `an argon2id PHC string in ${argon2.hashMs ?? "?"} ms (no CPU limit here); the right password accepted, a wrong one refused`,
+      argon2Run.out,
     );
 
     // 2b. The image holds no secret (stop 4, N444): the control with planted values, then the image's layers, files and environment.

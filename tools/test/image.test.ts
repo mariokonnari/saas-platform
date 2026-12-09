@@ -4,6 +4,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  BASE_FACTS_COMMAND,
+  BASE_MIN_AGE_DAYS,
   CONTENT_SECURITY_POLICY,
   EXPECTED_CASES,
   REQUIRED_FILES,
@@ -11,8 +13,13 @@ import {
   ROBOTS_TXT,
   SECURITY_HEADERS,
   assetPaths,
+  dockerfileBaseProblems,
+  dockerfileBases,
   exitedProcesses,
   inventoryProblems,
+  parseBaseFacts,
+  runtimeBaseProblems,
+  type BaseFacts,
   judgeKillRun,
   judgeRefusalRun,
   judgeTermRun,
@@ -364,12 +371,12 @@ describe("the Dockerfile and .dockerignore", () => {
 
   it("pins every base image by tag and digest, the Node one at the version of .node-version", () => {
     const bases = [...dockerfile.matchAll(/^ARG (\w+_IMAGE)=(\S+)$/gm)].map((match) => match[2]!);
-    expect(bases).toHaveLength(2);
+    expect(bases).toHaveLength(3);
     for (const base of bases)
       expect(base).toMatch(/^[a-z][a-z0-9./-]*:[\w.-]+@sha256:[0-9a-f]{64}$/);
     expect(bases[0]).toContain(`node:${read(".node-version").trim()}-`);
     for (const from of lines.filter((line) => line.startsWith("FROM "))) {
-      expect(from).toMatch(/^FROM \$\{(NODE|CADDY)_IMAGE\}( AS \w+)?$/);
+      expect(from).toMatch(/^FROM \$\{(NODE|CADDY|DEBIAN)_IMAGE\}( AS \w+)?$/);
     }
   });
 
@@ -412,6 +419,119 @@ describe("the Dockerfile and .dockerignore", () => {
     expect(assemble).toContain("! -name '*.test.js' ! -path './test-support/*'");
     expect(assemble).toContain('find "$out" -type d -name dev -prune -exec rm -rf {} +');
     expect(assemble).toContain("find \"$out\" -type f -name '*.test.js' -delete");
+  });
+});
+
+describe("the runtime base (stop 4, the owner's option A): Debian slim of the Node image's release, with the node binary only", () => {
+  const dockerfile = read("Dockerfile");
+  const change = (from: string, to: string) => {
+    expect(dockerfile.split(from)).toHaveLength(2);
+    return dockerfile.replace(from, to);
+  };
+
+  it("CONTROL: the Dockerfile as built passes, and names its three bases", () => {
+    expect(dockerfileBaseProblems(dockerfile)).toEqual([]);
+    expect(Object.keys(dockerfileBases(dockerfile)).sort()).toEqual([
+      "CADDY_IMAGE",
+      "DEBIAN_IMAGE",
+      "NODE_IMAGE",
+    ]);
+  });
+
+  it("negative control: a Debian pin of another release than the Node image's fails (not the same glibc)", () => {
+    const trixie = change(
+      "ARG DEBIAN_IMAGE=debian:bookworm-",
+      "ARG DEBIAN_IMAGE=debian:trixie-",
+    ).replace("bookworm-20261123-slim, pushed", "trixie-20261123-slim, pushed");
+    expect(dockerfileBaseProblems(trixie)).toEqual([
+      "the Debian pin is trixie, the Node image's release is bookworm: not the same glibc",
+    ]);
+  });
+
+  it("negative control: a Debian pin under 14 days old when read fails, and so does one whose dates are not stated", () => {
+    expect(
+      dockerfileBaseProblems(
+        change("pushed 2026-11-24, read on 2026-12-09", "pushed 2026-11-30, read on 2026-12-09"),
+      ),
+    ).toEqual([`bookworm-20261123-slim was 9 days old when read, under ${BASE_MIN_AGE_DAYS}`]);
+    expect(
+      dockerfileBaseProblems(change("pushed 2026-11-24, read on 2026-12-09", "read on 2026-12-09")),
+    ).toEqual(["the Dockerfile does not state when bookworm-20261123-slim was pushed and read"]);
+  });
+
+  it("negative control: an unpinned or unreleased Debian base fails", () => {
+    const unpinned = change(
+      "ARG DEBIAN_IMAGE=debian:bookworm-20261123-slim@sha256:",
+      "ARG DEBIAN_IMAGE=debian:bookworm-slim@sha256:",
+    );
+    expect(dockerfileBaseProblems(unpinned)).toContain(
+      "DEBIAN_IMAGE is not a pinned debian:<release>-<date>-slim image",
+    );
+  });
+
+  it("negative control: the final stage FROM the Node image again (npm, corepack and yarn back in its layers) fails", () => {
+    expect(
+      dockerfileBaseProblems(change("\nFROM ${DEBIAN_IMAGE}\n", "\nFROM ${NODE_IMAGE}\n")),
+    ).toContain("the final stage is not FROM ${DEBIAN_IMAGE}");
+  });
+
+  it("negative control: copying anything more from the Node image (its npm) fails", () => {
+    const more = change(
+      "COPY --from=node /usr/local/bin/node /usr/local/bin/node\n",
+      "COPY --from=node /usr/local/bin/node /usr/local/bin/node\nCOPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules\n",
+    );
+    expect(dockerfileBaseProblems(more)).toEqual([
+      "the final stage must copy exactly one thing from the Node image: /usr/local/bin/node",
+    ]);
+  });
+
+  it("negative control: the user node at another uid fails", () => {
+    expect(
+      dockerfileBaseProblems(
+        change("useradd --uid 1000 --gid node", "useradd --uid 1001 --gid node"),
+      ),
+    ).toEqual(["the final stage does not make the user node at uid 1000"]);
+  });
+});
+
+describe("the runtime base as run: the image against the Node image", () => {
+  const node: BaseFacts = {
+    codename: "bookworm",
+    debian: "12.15",
+    glibc: "ldd (Debian GLIBC 2.36-9+deb12u14) 2.36",
+    node: "v24.22.0",
+  };
+
+  it("reads the facts the command prints, whatever the line endings", () => {
+    expect(
+      parseBaseFacts(
+        "codename=bookworm\r\ndebian=12.15\r\nglibc=ldd (Debian GLIBC 2.36-9+deb12u14) 2.36\r\nnode=v24.22.0\r\n",
+      ),
+    ).toEqual(node);
+    expect(BASE_FACTS_COMMAND).toContain("node --version");
+  });
+
+  it("CONTROL: the same release, glibc and node, at the pinned version, passes", () => {
+    expect(runtimeBaseProblems({ ...node, debian: "12.16" }, node, "24.22.0")).toEqual([]);
+  });
+
+  it("negative control: another glibc, another node, a node off the pin, or a fact not read, each fails", () => {
+    expect(
+      runtimeBaseProblems({ ...node, glibc: "ldd (Debian GLIBC 2.41-12) 2.41" }, node, "24.22.0"),
+    ).toEqual([
+      "glibc: the image has ldd (Debian GLIBC 2.41-12) 2.41, the Node image has ldd (Debian GLIBC 2.36-9+deb12u14) 2.36",
+    ]);
+    expect(runtimeBaseProblems({ ...node, codename: "trixie" }, node, "24.22.0")).toEqual([
+      "codename: the image has trixie, the Node image has bookworm",
+    ]);
+    expect(runtimeBaseProblems({ ...node, node: "v24.21.0" }, node, "24.22.0")).toEqual([
+      "node: the image has v24.21.0, the Node image has v24.22.0",
+      "node is v24.21.0, the pin is v24.22.0",
+    ]);
+    expect(runtimeBaseProblems(node, node, "24.23.0")).toEqual([
+      "node is v24.22.0, the pin is v24.23.0",
+    ]);
+    expect(runtimeBaseProblems({ ...node, node: "" }, node, "24.22.0")).toContain("no node read");
   });
 });
 

@@ -4,6 +4,7 @@ sequenceDiagram
     %% Updated 2026-12-08 (going-public stop 7, notes N440 and N441; the owner's Q1 = A): Mailpit replaced by a fake of the mail provider's API over HTTPS, and a fourth refusal (a wrong mail API key, 69).
     %% Updated 2026-12-09 (going-public stop 4, notes N444 and N445): the secret scan of the image with its planted control, and each Node process's memory line.
     %% Updated 2026-12-09 (going-public stop 4, note N445, the owner's option A): the scan fails closed: blob digests, a cut or broken tar refused, text under a compressed name copied as text, and any ERR, WRN or FTL from Gitleaks fails unless the entry's header says it has no data.
+    %% Updated 2026-12-09 (going-public stop 4, note N445 (10), the owner's option A for minimatch): the image runs on Debian slim with only the Node image's node binary; the base compared with the Node image, argon2 run in the image, and no package manager in any layer.
     autonumber
     participant K as pnpm image (tools/src/image)
     participant D as Docker
@@ -13,9 +14,12 @@ sequenceDiagram
     participant B as Chromium (apps/web/e2e-image)
 
     K->>D: docker build (the Dockerfile, every base pinned by digest)
-    K->>D: list /app in the image: dist/src only, no test, dev or spike, and USER node
+    K->>D: list /app in the image: dist/src only, no test, dev or spike, and USER node at uid 1000
+    K->>D: the Debian release, glibc and node --version of the image and of the pinned Node image: equal, and node the pinned version
+    K->>I: hash and check a random password with the app's password module (Node's own argon2, node:crypto): an argon2id string, the right password accepted, a wrong one refused
     K->>D: control: a derived image with a planted key, a password in a URL, a key in a text file named .gz, a .gz symlink, a .env and an environment name, deleted or set above the real layers: each must be caught or excused, nothing else may fail
     K->>D: docker save, every blob checked against its sha256, every layer unpacked (a cut or broken tar fails), text under a compressed name copied as text: the environment names on the allow-list, no forbidden file name, Gitleaks clean on every layer (redacted), and no ERR, WRN or FTL line except on a symlink, a hardlink to a scanned file or a file copied as text
+    K->>D: from the same layer listing: no npm, npx, corepack, yarn or pnpm in any layer (an empty listing fails)
     K->>D: openssl in the postgres image: a CA for this run, certificates for db and mail
     K->>P: start with ssl=on, its certificate and key (mounted, then installed for the postgres user)
     K->>M: start with its certificate and the run's mail key (-e MAIL_API_KEY), HTTPS on 8443, its list of accepted messages on 8025

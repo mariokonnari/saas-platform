@@ -22,7 +22,8 @@ import { createGunzip } from "node:zlib";
 //   2. Its file names, in EVERY layer: no file whose name says it holds credentials (.env, a private key, .npmrc, .git, ...). A file
 //      deleted in a later layer is still in the image's layers, and still published, so the layers are read, not the final file system.
 //   3. Its contents, in every layer, through the same pinned Gitleaks as CI (ADR 0017), with deploy/gitleaks-image.toml: the repository's
-//      configuration (the default rules and our URL rule) plus the image's own narrow entries. Redacted, no network, no report.
+//      configuration (the default rules and our URL rule), with no entry of its own since option A (N445 (10)). Redacted, no network, no
+//      report.
 //
 // A control runs first: a derived image with a planted key, a password inside a URL, a .env and an environment name, all deleted or set
 // in layers above the real image, must fail all three checks by name. A scan that sees nothing would otherwise look clean.
@@ -49,13 +50,12 @@ export const GITLEAKS_IMAGE =
   "ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f";
 
 /**
- * The names the image may set in its environment: the Node base image's own three, and the Dockerfile's (where things listen,
- * production mode, Caddy's folders). None is a secret. A new name fails the check until it is added here, in a reviewed change.
+ * The names the image may set in its environment: Debian's PATH, and the Dockerfile's (where things listen, production mode, Caddy's
+ * folders). None is a secret. A new name fails the check until it is added here, in a reviewed change. Since stop 4's option A the
+ * image is Debian slim with the node binary only, so the Node image's NODE_VERSION and YARN_VERSION are gone.
  */
 export const IMAGE_ENV_NAMES = [
   "PATH",
-  "NODE_VERSION",
-  "YARN_VERSION",
   "NODE_ENV",
   "PORT",
   "API_HOST",
@@ -138,6 +138,40 @@ export function forbiddenFileProblems(
     if (!exempt) problems.push(`layer ${entry.layer} holds ${name} (${rule.reason})`);
   }
   return problems;
+}
+
+/**
+ * Package managers, which nothing in production runs (going-public stop 4, the owner's option A, note N445): the Node image ships npm
+ * (with its own dependencies, minimatch 10.2.5 among them), npx, corepack and yarn. The image that runs is Debian slim with the node
+ * binary only, so none of them may appear in ANY layer, deleted or not: a file deleted in a later layer is still published.
+ */
+export const PACKAGE_MANAGER_RULES: ReadonlyArray<{ tool: string; pattern: RegExp }> = [
+  { tool: "npm", pattern: /(^|\/)node_modules\/npm(\/|$)/ },
+  { tool: "npm", pattern: /(^|\/)bin\/(npm|npx)$/ },
+  { tool: "corepack", pattern: /(^|\/)node_modules\/corepack(\/|$)/ },
+  { tool: "corepack", pattern: /(^|\/)bin\/corepack$/ },
+  {
+    tool: "yarn",
+    pattern: /(^|\/)node_modules\/yarn(\/|$)|(^|\/)bin\/(yarn|yarnpkg)$|(^|\/)opt\/yarn-/,
+  },
+  { tool: "pnpm", pattern: /(^|\/)node_modules\/pnpm(\/|$)|(^|\/)bin\/(pnpm|pnpx)$/ },
+];
+
+/** Each package manager found, once per tool and layer, with the first path that shows it. An empty listing fails: nothing was read. */
+export function packageManagerProblems(
+  entries: ReadonlyArray<Pick<LayerEntry, "layer" | "name">>,
+): string[] {
+  if (entries.length === 0) return ["no layer listing: the image's layers were not read"];
+  const seen = new Map<string, string>();
+  for (const entry of entries) {
+    const name = entry.name.replace(/^\.?\//, "");
+    for (const { tool, pattern } of PACKAGE_MANAGER_RULES) {
+      const key = `${entry.layer}:${tool}`;
+      if (pattern.test(name) && !seen.has(key))
+        seen.set(key, `layer ${entry.layer} holds ${tool} (${name})`);
+    }
+  }
+  return [...seen.values()];
 }
 
 /** Below this many bytes of text, Gitleaks did not read inside the layers (the first try read 19.9 KB of a 28.6 MB image). */
@@ -554,6 +588,8 @@ export interface ScanResult {
   output: string;
   /** The ERR lines excused by their entry's header (see excuseFor). */
   excused: Array<{ file: string; why: Excuse }>;
+  /** Every entry of every layer, as the tar reader listed them (empty when the image could not be read). */
+  entries: LayerEntry[];
 }
 
 /**
@@ -604,6 +640,7 @@ export async function scanImage(image: string, root: string, scratch: string): P
     detail: "",
     output,
     excused: [],
+    entries: [],
   });
   if (env.code !== 0) return failed(`docker image inspect exited ${env.code}`, env.out);
   problems.push(...imageEnvProblems(JSON.parse(env.out.trim()) as string[]));
@@ -636,6 +673,7 @@ export async function scanImage(image: string, root: string, scratch: string): P
       `${count("copied as text")} copied as text`,
     output: scan.out,
     excused: verdict.excused,
+    entries,
   };
 }
 
@@ -750,10 +788,12 @@ export async function buildPlantedImage(
 export const SECRET_SCAN_CASES = [
   "secrets: the scan finds what is planted (a default rule, the URL rule, a .env, an environment name, in a deleted layer)",
   "secrets: the image holds none (every layer's files and contents, and its environment)",
+  "image: no package manager in any layer (npm, npx, corepack, yarn, pnpm)",
 ] as const;
 
 /**
- * The control, then the real image. Each case is reported through `record`, as the image check does. Returns true when both pass.
+ * The control, then the real image, then the real image's layer listing against the package managers. Each case is reported through
+ * `record`, as the image check does. Returns true when all three pass.
  */
 export async function secretScanCases(
   image: string,
@@ -761,7 +801,7 @@ export async function secretScanCases(
   scratch: string,
   record: (label: string, problems: readonly string[], detail: string, output?: string) => void,
 ): Promise<boolean> {
-  const [controlLabel, realLabel] = SECRET_SCAN_CASES;
+  const [controlLabel, realLabel, toolsLabel] = SECRET_SCAN_CASES;
   const planted = plantedValues();
   const plantedTag = `saas-platform:planted-${randomBytes(4).toString("hex")}`;
   let controlOk = false;
@@ -792,5 +832,11 @@ export async function secretScanCases(
   }
   const real = await scanImage(image, root, path.join(scratch, "image-scan"));
   record(realLabel, real.problems, real.detail, real.problems.length === 0 ? "" : real.output);
-  return controlOk && real.problems.length === 0;
+  const tools = packageManagerProblems(real.entries);
+  record(
+    toolsLabel,
+    tools,
+    `${real.entries.length} entries in ${new Set(real.entries.map((entry) => entry.layer)).size} layers, none of npm, npx, corepack, yarn or pnpm`,
+  );
+  return controlOk && real.problems.length === 0 && tools.length === 0;
 }

@@ -19,6 +19,7 @@ import {
   imageEnvProblems,
   judgeGitleaks,
   misnamedCompressed,
+  packageManagerProblems,
   plantedControlProblems,
   plantedValues,
   tarEntries,
@@ -65,7 +66,7 @@ describe("the scanner is the CI scanner, run safely", () => {
     expect(joined).not.toMatch(/debug|trace|--report|-r /);
   });
 
-  it("the image check requires both cases, so a run that skips them fails", () => {
+  it("the image check requires every case of the scan, so a run that skips one fails", () => {
     for (const label of SECRET_SCAN_CASES) expect(EXPECTED_CASES).toContain(label);
   });
 });
@@ -73,8 +74,6 @@ describe("the scanner is the CI scanner, run safely", () => {
 describe("the image's environment", () => {
   const real = [
     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-    "NODE_VERSION=24.22.0",
-    "YARN_VERSION=1.22.22",
     "NODE_ENV=production",
     "PORT=10000",
     "API_HOST=127.0.0.1",
@@ -83,9 +82,16 @@ describe("the image's environment", () => {
     "XDG_CONFIG_HOME=/tmp/caddy/config",
   ];
 
-  it("CONTROL: accepts the image's environment as built in stop 3, every name on the allow-list", () => {
+  it("CONTROL: accepts the image's environment as built since stop 4's option A (Debian's PATH and the Dockerfile's), every name on the allow-list", () => {
     expect(imageEnvProblems(real)).toEqual([]);
     expect([...IMAGE_ENV_NAMES].sort()).toEqual(real.map((entry) => entry.split("=")[0]).sort());
+  });
+
+  it("negative control: the Node image's NODE_VERSION and YARN_VERSION are off the list now (option A: the node binary only)", () => {
+    expect(imageEnvProblems([...real, "NODE_VERSION=24.22.0", "YARN_VERSION=1.22.22"])).toEqual([
+      "the image sets NODE_VERSION, which is not on the allow-list",
+      "the image sets YARN_VERSION, which is not on the allow-list",
+    ]);
   });
 
   it("negative control: a name off the list fails, naming the name and never the value", () => {
@@ -96,6 +102,60 @@ describe("the image's environment", () => {
       "an environment entry without a name",
     ]);
     expect(problems.join("\n")).not.toContain(value);
+  });
+});
+
+describe("no package manager in any layer (stop 4, option A)", () => {
+  const entry = (name: string, layer = 1) => ({ layer, name });
+  // The paths the Node image's layers held before option A (read from the scan's listing in stop 4).
+  const nodeImage = [
+    entry("usr/local/lib/node_modules/npm/package.json"),
+    entry("usr/local/lib/node_modules/npm/node_modules/minimatch/package.json"),
+    entry("usr/local/bin/npm"),
+    entry("usr/local/bin/npx"),
+    entry("usr/local/lib/node_modules/corepack/dist/corepack.js"),
+    entry("usr/local/bin/corepack"),
+    entry("opt/yarn-v1.22.22/lib/cli.js"),
+    entry("usr/local/bin/yarn"),
+    entry("usr/local/bin/yarnpkg"),
+  ];
+
+  it("CONTROL: the app's own files, node, Caddy and tini pass", () => {
+    expect(
+      packageManagerProblems([
+        entry("usr/local/bin/node", 4),
+        entry("usr/local/bin/caddy", 5),
+        entry("usr/bin/tini", 2),
+        entry("app/node_modules/.pnpm/pg@8.16.3/node_modules/pg/package.json", 6),
+        entry("app/apps/api/dist/src/main.js", 9),
+        entry("usr/share/doc/npm-notes.txt", 1),
+      ]),
+    ).toEqual([]);
+  });
+
+  it("negative control: the Node image's npm, npx, corepack and yarn each fail, once per tool and layer, naming the path", () => {
+    expect(packageManagerProblems(nodeImage)).toEqual([
+      "layer 1 holds npm (usr/local/lib/node_modules/npm/package.json)",
+      "layer 1 holds corepack (usr/local/lib/node_modules/corepack/dist/corepack.js)",
+      "layer 1 holds yarn (opt/yarn-v1.22.22/lib/cli.js)",
+    ]);
+    for (const one of nodeImage)
+      expect([one.name, packageManagerProblems([one]).length]).toEqual([one.name, 1]);
+  });
+
+  it("negative control: pnpm, and a tool in a later layer only, fail too", () => {
+    expect(packageManagerProblems([entry("usr/local/bin/pnpm", 7)])).toEqual([
+      "layer 7 holds pnpm (usr/local/bin/pnpm)",
+    ]);
+    expect(
+      packageManagerProblems([entry("usr/local/bin/node"), entry("usr/local/bin/npx", 12)]),
+    ).toEqual(["layer 12 holds npm (usr/local/bin/npx)"]);
+  });
+
+  it("negative control: an empty listing fails (the layers were not read), it does not pass", () => {
+    expect(packageManagerProblems([])).toEqual([
+      "no layer listing: the image's layers were not read",
+    ]);
   });
 });
 
@@ -164,11 +224,11 @@ describe("reading Gitleaks's redacted output", () => {
 
   it("lists each finding by rule and file, never by value", () => {
     const out = [
-      "Finding:     kApiTaggedSize = REDACTED;",
+      "Finding:     kSample = REDACTED;",
       "Secret:      REDACTED",
       "RuleID:      generic-api-key",
       "Entropy:     3.546594",
-      "File:        /scan/layer-03.tar!usr/local/include/node/v8-internal.h",
+      "File:        /scan/layer-03.tar!usr/share/sample/file.h",
       "Line:        187",
       "",
       "10:54AM INF scanned ~28643627 bytes (28.64 MB) in 12.7s",
@@ -176,10 +236,10 @@ describe("reading Gitleaks's redacted output", () => {
     ].join("\n");
     const verdict = judgeGitleaks({ code: 1, out });
     expect(verdict.findings).toEqual([
-      { rule: "generic-api-key", file: "/scan/layer-03.tar!usr/local/include/node/v8-internal.h" },
+      { rule: "generic-api-key", file: "/scan/layer-03.tar!usr/share/sample/file.h" },
     ]);
     expect(verdict.problems).toEqual([
-      "Gitleaks: generic-api-key in /scan/layer-03.tar!usr/local/include/node/v8-internal.h",
+      "Gitleaks: generic-api-key in /scan/layer-03.tar!usr/share/sample/file.h",
     ]);
   });
 
@@ -629,6 +689,7 @@ describe("the planted control's verdict", () => {
     ],
     detail: "21 layers",
     output: "Secret:      REDACTED\n",
+    entries: [],
     excused: [
       { file: "/scan/layer-01.tar!etc/alternatives/awk.1.gz", why: "symlink" },
       { file: "/scan/layer-20.tar!tmp/planted/link.gz", why: "symlink" },
@@ -717,7 +778,7 @@ describe("the planted control's verdict", () => {
         ...r,
         problems: [
           ...r.problems,
-          "Gitleaks: generic-api-key in /scan/layer-03.tar!usr/local/include/node/v8-internal.h",
+          "Gitleaks: generic-api-key in /scan/layer-03.tar!usr/share/sample/file.h",
         ],
       }),
       "a problem the plants do not explain",
@@ -743,6 +804,19 @@ describe("deploy/gitleaks-image.toml", () => {
     .split("[[rules.allowlists]]")
     .slice(1)
     .map((block) => block.trim().split("\n"));
+  // The image has no entry of its own since option A (N445 (10)); the rules below are what a future entry must keep, checked on this
+  // sample, which names no real file of the image.
+  const withEntry = `${config}${String.raw`
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "A sample for the rules' tests: one file inside a layer and one anchored pattern"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^/scan/layer-\d{2}\.tar!usr/share/sample/file\.h$''']
+regexes = ['''^kSample = kOther;$''']
+`}`;
 
   /** Why the image configuration breaks its rules; empty when it keeps them. */
   function imageConfigProblems(text: string): string[] {
@@ -758,7 +832,6 @@ describe("deploy/gitleaks-image.toml", () => {
       .split("[[rules.allowlists]]")
       .slice(1)
       .map((block) => block.trim().split("\n"));
-    if (entries.length === 0) problems.push("no entry");
     entries.forEach((block, index) => {
       const name = `entry ${index + 1}`;
       if (!block.some((line) => /^description = ".+"$/.test(line)))
@@ -784,9 +857,14 @@ describe("deploy/gitleaks-image.toml", () => {
     return problems;
   }
 
-  it("extends the repository configuration and holds only narrow entries, each a file inside a layer and an anchored pattern", () => {
+  it("extends the repository configuration and holds no entry of its own (the one for Node's headers left with them, N445 (10))", () => {
     expect(imageConfigProblems(config)).toEqual([]);
-    expect(blocks).toHaveLength(1);
+    expect(blocks).toHaveLength(0);
+    expect(config.replace(/^#.*$/gm, "")).not.toMatch(/\[\[rules|v8-internal|kApiTaggedSize/);
+  });
+
+  it("CONTROL: a narrow entry (one file inside a layer, one anchored pattern, AND on the match) keeps the rules", () => {
+    expect(imageConfigProblems(withEntry)).toEqual([]);
   });
 
   it.each([
@@ -803,12 +881,12 @@ describe("deploy/gitleaks-image.toml", () => {
     ["a global allow-list", (t: string) => `${t}\n[[allowlists]]\npaths = ['''.*''']\n`, "global"],
     [
       "an entry for a whole layer",
-      (t: string) => t.replace("!usr/local/include/node/v8-internal\\.h$", "!.*$"),
+      (t: string) => t.replace("!usr/share/sample/file\\.h$", "!.*$"),
       "does not name exactly one anchored file",
     ],
     [
       "an entry for a folder",
-      (t: string) => t.replace("v8-internal\\.h$", "[^/]+$"),
+      (t: string) => t.replace("file\\.h$", "[^/]+$"),
       "does not name exactly one anchored file",
     ],
     [
@@ -822,8 +900,8 @@ describe("deploy/gitleaks-image.toml", () => {
       "not narrowed",
     ],
   ])("negative control: %s fails", (_what, mutate, expected) => {
-    const changed = mutate(config);
-    expect(changed).not.toBe(config);
+    const changed = mutate(withEntry);
+    expect(changed).not.toBe(withEntry);
     expect(imageConfigProblems(changed).join("\n")).toContain(expected);
   });
 });

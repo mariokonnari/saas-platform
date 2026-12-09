@@ -5,20 +5,13 @@
 # the image's layers unpacked as /scan/layer-NN.tar and its config as /scan/config.json, and the repository configuration mounted at
 # /config/gitleaks.toml. The repository's own entries name repository paths, so none of them can match a path inside the image.
 #
-# The entries below are the image's own, built from what Gitleaks flagged on the whole image in stop 4, each as narrow as the finding
-# allows (one file inside a layer AND one pattern on the match), with the reason it is not a secret. No global entry, no stopword.
+# The image has no entry of its own. Its one entry, for a constant in Node's C++ header v8-internal.h, was removed when the image
+# stopped shipping Node's headers (stop 4, the owner's option A for the minimatch finding; brief, N445 (10)): an entry must be proven
+# needed (stop 9, N442), and the scan of the image is clean without it. A new entry is added only from a finding on the whole image, as
+# narrow as the finding allows (one file inside a layer AND one anchored pattern on the match), with the reason it is not a secret; no
+# global entry, no stopword (tools/test/image-secret-scan.test.ts holds the rules).
 
-title = "saas-platform image: the repository's rules plus the image's entries"
+title = "saas-platform image: the repository's rules, with no entry of its own"
 
 [extend]
 path = "/config/gitleaks.toml"
-
-[[rules]]
-id = "generic-api-key"
-
-[[rules.allowlists]]
-description = "Node's public C++ header v8-internal.h, from the Node base image: a constant whose name holds Api, set to another constant"
-condition = "AND"
-regexTarget = "match"
-paths = ['''^/scan/layer-\d{2}\.tar!usr/local/include/node/v8-internal\.h$''']
-regexes = ['''^kApiTaggedSize = kApi(Int32Size|SystemPointerSize);$''']

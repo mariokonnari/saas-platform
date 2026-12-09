@@ -355,9 +355,12 @@ export function judgeRefusalRun(
 export const EXPECTED_CASES = [
   "image: built",
   "image: no test, no dev code, required files present",
-  "image: runs as a user that is not root",
+  "image: runs as the user node, uid 1000, not root",
+  "image: the runtime base is the Node image's Debian release and glibc, with the Node image's node",
+  "image: Node's own argon2 (node:crypto) hashes and checks a password with the app's code",
   "secrets: the scan finds what is planted (a default rule, the URL rule, a .env, an environment name, in a deleted layer)",
   "secrets: the image holds none (every layer's files and contents, and its environment)",
+  "image: no package manager in any layer (npm, npx, corepack, yarn, pnpm)",
   "database: ops bootstrap from the image over verify-full",
   "database: ops migrate from the image over verify-full",
   "container: starts with the production settings",
@@ -374,6 +377,107 @@ export const EXPECTED_CASES = [
   "refusal: no CADDY_TRUSTED_PROXIES stops the container with 78",
   "refusal: a wrong mail API key stops the container with 69",
 ] as const;
+
+/** The base images the Dockerfile pins, by their ARG names. */
+export function dockerfileBases(text: string): Record<string, string> {
+  return Object.fromEntries(
+    [...text.matchAll(/^ARG (\w+_IMAGE)=(\S+)$/gm)].map((match) => [match[1]!, match[2]!]),
+  );
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** The Node pin's age rule, applied to the Debian pin too (going-public stop 4, option A): at least this many days old when read. */
+export const BASE_MIN_AGE_DAYS = 14;
+
+/**
+ * The runtime base as the owner set it in stop 4 (option A, N445): the final stage is FROM the Debian pin, a dated slim tag of the SAME
+ * Debian release as the Node pin (so the same glibc), at least 14 days old when it was read (the date and the push date stated in the
+ * Dockerfile's comment), with the user node made at uid 1000, and the only thing copied from the Node image is its node binary.
+ */
+export function dockerfileBaseProblems(text: string): string[] {
+  const problems: string[] = [];
+  const bases = dockerfileBases(text);
+  const node = /^node:[\d.]+-([a-z]+)-slim@sha256:[0-9a-f]{64}$/.exec(bases.NODE_IMAGE ?? "");
+  const debian = /^debian:([a-z]+)-(\d{8})-slim@sha256:[0-9a-f]{64}$/.exec(
+    bases.DEBIAN_IMAGE ?? "",
+  );
+  if (!node) problems.push("NODE_IMAGE is not a pinned node:<version>-<release>-slim image");
+  if (!debian) problems.push("DEBIAN_IMAGE is not a pinned debian:<release>-<date>-slim image");
+  if (node && debian && node[1] !== debian[1])
+    problems.push(
+      `the Debian pin is ${debian[1]}, the Node image's release is ${node[1]}: not the same glibc`,
+    );
+  if (debian) {
+    const tag = `${debian[1]}-${debian[2]}-slim`;
+    const stated = new RegExp(
+      `${tag}, pushed (\\d{4}-\\d{2}-\\d{2}), read on (\\d{4}-\\d{2}-\\d{2})`,
+    ).exec(text);
+    if (!stated) problems.push(`the Dockerfile does not state when ${tag} was pushed and read`);
+    else {
+      const age = (Date.parse(stated[2]!) - Date.parse(stated[1]!)) / DAY_MS;
+      if (!(age >= BASE_MIN_AGE_DAYS))
+        problems.push(`${tag} was ${age} days old when read, under ${BASE_MIN_AGE_DAYS}`);
+    }
+  }
+  const code = text.split("\n").filter((line) => line.trim() !== "" && !line.startsWith("#"));
+  const froms = code.filter((line) => line.startsWith("FROM "));
+  if (froms.at(-1) !== "FROM ${DEBIAN_IMAGE}")
+    problems.push("the final stage is not FROM ${DEBIAN_IMAGE}");
+  if (!froms.includes("FROM ${NODE_IMAGE} AS node"))
+    problems.push("no stage `node` FROM ${NODE_IMAGE}");
+  const final = code.slice(code.lastIndexOf(froms.at(-1) ?? ""));
+  const fromNode = final.filter((line) => line.startsWith("COPY --from=node "));
+  if (
+    fromNode.length !== 1 ||
+    fromNode[0] !== "COPY --from=node /usr/local/bin/node /usr/local/bin/node"
+  )
+    problems.push(
+      "the final stage must copy exactly one thing from the Node image: /usr/local/bin/node",
+    );
+  if (!final.some((line) => line.includes("useradd --uid 1000 --gid node")))
+    problems.push("the final stage does not make the user node at uid 1000");
+  return problems;
+}
+
+/** What `pnpm image` reads from an image to compare runtime bases: the Debian release, the glibc line and node's version. */
+export interface BaseFacts {
+  codename: string;
+  debian: string;
+  glibc: string;
+  node: string;
+}
+
+/** The shell command that prints the facts, one `key=value` per line. */
+export const BASE_FACTS_COMMAND =
+  'echo "codename=$(. /etc/os-release; echo $VERSION_CODENAME)"; echo "debian=$(cat /etc/debian_version)"; echo "glibc=$(ldd --version | head -n 1)"; echo "node=$(node --version)"';
+
+export function parseBaseFacts(out: string): BaseFacts {
+  const value = (key: string) =>
+    new RegExp(`^${key}=(.*)$`, "m").exec(out.replace(/\r/g, ""))?.[1]?.trim() ?? "";
+  return {
+    codename: value("codename"),
+    debian: value("debian"),
+    glibc: value("glibc"),
+    node: value("node"),
+  };
+}
+
+/** The image's runtime base against the Node image's: the same release and glibc, and the same node, at the pinned version. */
+export function runtimeBaseProblems(
+  image: BaseFacts,
+  node: BaseFacts,
+  pinnedVersion: string,
+): string[] {
+  const problems: string[] = [];
+  for (const key of ["codename", "glibc", "node"] as const) {
+    if (image[key] === "" || node[key] === "") problems.push(`no ${key} read`);
+    else if (image[key] !== node[key])
+      problems.push(`${key}: the image has ${image[key]}, the Node image has ${node[key]}`);
+  }
+  if (image.node !== `v${pinnedVersion}`)
+    problems.push(`node is ${image.node}, the pin is v${pinnedVersion}`);
+  return problems;
+}
 
 /**
  * What the fake provider accepted for `address` (going-public stop 7): exactly one message, to that address alone, from the test sender,

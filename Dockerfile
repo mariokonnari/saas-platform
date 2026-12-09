@@ -3,7 +3,14 @@
 # in CI's image job.
 #
 # Every base is pinned by tag AND digest. The digests are the multi-platform index digests read on 2026-12-07; the Node one is the
-# image of the argon2 timing in N430. tini is pinned to Debian bookworm's exact package version. The build installs only from the
+# image of the argon2 timing in N430. tini is pinned to Debian bookworm's exact package version.
+#
+# The image that runs is Debian slim with the Node image's node binary copied in, and nothing else of the Node image (going-public
+# stop 4, the owner's option A, note N445): no npm, npx, corepack or yarn in ANY layer. The Node image ships npm with its own
+# dependencies (minimatch 10.2.5, with open advisories in stop 4) and yarn as one bundled file; nothing in production runs them, and a
+# file deleted in a later layer would still be published in the base layer. The Debian pin follows the Node pin's age rule (at least
+# 14 days old: bookworm-20261123-slim, pushed 2026-11-24, read on 2026-12-09) and is the Node image's release (Debian 12.15, glibc
+# 2.36-9+deb12u14, the same libstdc++6 and libgcc-s1, compared on 2026-12-09). tools/test/image.test.ts and `pnpm image` check both. The build installs only from the
 # lockfile (--frozen-lockfile, so pnpm's release-age rule applies as in CI). The image is NOT claimed to be reproducible bit for bit
 # (timestamps and apt's index differ between builds); stops 4 and 5 deploy it by its own digest.
 #
@@ -12,6 +19,7 @@
 
 ARG NODE_IMAGE=node:24.22.0-bookworm-slim@sha256:91acba91b842bec0bf7ea6f5e09c644c7ccad72c4996ed9616d861d1c7cd60d4
 ARG CADDY_IMAGE=caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
+ARG DEBIAN_IMAGE=debian:bookworm-20261123-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 # Build: the whole workspace with its development dependencies, compiled as CI compiles it (`pnpm build`: tsc -b, then vite build).
 FROM ${NODE_IMAGE} AS build
@@ -56,11 +64,17 @@ RUN pnpm install --prod --frozen-lockfile --filter "@saas/api..." --filter "@saa
 
 FROM ${CADDY_IMAGE} AS caddy
 
-# The image that runs.
-FROM ${NODE_IMAGE}
+# The Node image, only as the source of its node binary.
+FROM ${NODE_IMAGE} AS node
+
+# The image that runs: Debian slim, the user `node` made as the Node image makes it (uid and gid 1000), tini, and the node binary.
+FROM ${DEBIAN_IMAGE}
 RUN apt-get update \
   && apt-get install -y --no-install-recommends tini=0.19.0-1+b3 \
-  && rm -rf /var/lib/apt/lists/*
+  && rm -rf /var/lib/apt/lists/* \
+  && groupadd --gid 1000 node \
+  && useradd --uid 1000 --gid node --shell /bin/bash --create-home node
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=caddy /usr/bin/caddy /usr/local/bin/caddy
 WORKDIR /app
 COPY --from=deps /repo/node_modules ./node_modules
