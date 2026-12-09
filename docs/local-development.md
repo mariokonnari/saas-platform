@@ -889,7 +889,7 @@ The lint rules and the guard are proven by fixtures in `tools/` (see `docs/proje
 
 ## Continuous integration
 
-The workflow is [.github/workflows/ci.yml](../.github/workflows/ci.yml); the decisions are in the brief (notes N39 to N46, N248 to N250 for `e2e`, and N437 and N438 for `image`) and the diagram is [docs/diagrams/ci-pipeline.mmd](diagrams/ci-pipeline.mmd). It runs on a push to `main` and on pull requests, with five jobs:
+The workflow is [.github/workflows/ci.yml](../.github/workflows/ci.yml); the decisions are in the brief (notes N39 to N46, N248 to N250 for `e2e`, N437 and N438 for `image`, and N442 and N443 for `secret-scan`, with [ADR 0017](adr/0017-secret-scanning.md)) and the diagram is [docs/diagrams/ci-pipeline.mmd](diagrams/ci-pipeline.mmd). It runs on a push to `main` and on pull requests, with six jobs:
 
 | Job | What it runs |
 |---|---|
@@ -898,6 +898,18 @@ The workflow is [.github/workflows/ci.yml](../.github/workflows/ci.yml); the dec
 | `signals` | The same PostgreSQL service as `check`, frozen install, `pnpm exec tsc -b`, `ops bootstrap` (the four URLs, this step only), `ops migrate` (the migration URL only), then `pnpm signals` (the runtime URL only): a real SIGTERM and SIGINT to the compiled api and worker (the worker starts on the database and exits 0), an unreachable database that must exit 69, and a bad configuration that must exit 78. |
 | `e2e` | The same PostgreSQL service as `check` and a Mailpit service (`axllent/mailpit:v1.31.6`, the tag of `compose.yaml`, on 1025 and 8025), frozen install, the Chromium of the lockfile's `playwright-core` version from the cache (key: that exact version, no fallback key) or downloaded, `playwright install --with-deps chromium` (the system libraries, every run), `pnpm build` (no credential), then `pnpm --filter @saas/web run e2e` (the four URLs, this step only): the two halves of `pnpm e2e`. **Only when the job failed**, the evidence folder `reports/e2e/` is uploaded as the artifact `e2e-evidence-attempt-<n>`, kept 7 days: open the run's Summary page on GitHub, download it, and read `last-run.txt`, then the run folder's `artifacts/` (open a `trace.zip` with `pnpm --filter @saas/web exec playwright show-trace <file>`), `logs/` and `results.json`. |
 | `image` | No service and no variable: frozen install, `playwright install --with-deps chromium`, then `pnpm image` (going-public stop 3): it builds the production image and runs it with the production settings against a throwaway PostgreSQL with TLS and a Mailpit that requires STARTTLS, both on a Docker network of its own, trusted through a CA made for the run and mounted, never in the image. See "Run the production image" above for every case it checks. |
+| `secret-scan` | No service, no install: a checkout with the whole history, then Gitleaks v8.30.1 from its image pinned by digest (going-public stop 9, [ADR 0017](adr/0017-secret-scanning.md)) over every commit the pull request adds (`base..head`), or the push adds on `main` (`before..after`, the whole history on a first push). Configuration: [.gitleaks.toml](../.gitleaks.toml) (the default rules, a rule for a password inside a URL, and the allow-list built from the history scan). The scanner gets only `.git` and the configuration, read-only, with no network; its output is redacted and it writes no report. A tracked `.gitleaksignore` fails the job, inline `gitleaks:allow` comments are ignored, and the job fails when Gitleaks scanned a different number of commits than the range adds. Its own `permissions: contents: read`, repeating the workflow's. |
+
+**Run the secret scan locally** (any shell with Docker; the same image and flags as the job, over every branch of your clone). From the repository root in Git Bash:
+
+```bash
+MSYS_NO_PATHCONV=1 docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+  -v "$(pwd -W)/.git:/repo.git:ro" -v "$(pwd -W)/.gitleaks.toml:/config/gitleaks.toml:ro" \
+  ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+  git /repo.git --log-opts="--all" --config /config/gitleaks.toml --redact --ignore-gitleaks-allow --no-banner
+```
+
+Exit 0 means no finding; exit 1 lists each finding redacted (rule, file, commit, line). A test value that is flagged gets a narrow entry in `.gitleaks.toml` (a file and a pattern that names the user and host, or a file and the commits that added it), with a description saying why it is safe; never a `.gitleaksignore`, a stopword or a global entry. Before the repository went public, the whole history was scanned this way from a mirror clone that also held the pull request refs (`git clone --mirror`), which keep the commits of squash-merged branches (note N443).
 
 **Run the signals check on Windows, in a Linux container.** The worker needs a migrated PostgreSQL, so the command below is not enough on its own any more: start a throwaway `postgres:18.6-trixie` on a private Docker network, run `pnpm --filter @saas/ops bootstrap` and `pnpm --filter @saas/ops migrate` in the container with the four URLs pointing at it (the sequence of the `signals` job, note N178), and pass `RUNTIME_DATABASE_URL` to `pnpm signals`. The command below shows the container and the copy only. It mounts the repository read-only and works on a **copy** inside the container, so nothing can write to your `node_modules` (a Linux container must never share it: the native binaries are platform-specific). Docker Desktop must be running.
 

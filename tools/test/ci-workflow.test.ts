@@ -28,9 +28,13 @@ const ALLOWED_ACTIONS = [
   "actions/upload-artifact",
 ];
 // image: going-public stop 3 (notes N437 and N438), the production image built and run.
-const JOB_NAMES = ["check", "guard", "signals", "e2e", "image"];
 /** The jobs that set up a repository: checkout, pnpm, Node and a frozen install each. */
-const SETUP_JOBS = JOB_NAMES.length;
+const SETUP_JOB_NAMES = ["check", "guard", "signals", "e2e", "image"];
+const SETUP_JOBS = SETUP_JOB_NAMES.length;
+// secret-scan: going-public stop 9 (ADR 0017, notes N442 and N443), Gitleaks over every new commit. It checks out the
+// repository with its whole history and runs a pinned image; it sets up neither pnpm nor Node.
+const SCAN_JOB = "secret-scan";
+const JOB_NAMES = [...SETUP_JOB_NAMES, SCAN_JOB];
 
 interface Step {
   job: string;
@@ -143,7 +147,8 @@ function auditGateProblems(workflowText: string): string[] {
     [/audit.?level/i, "an audit level"],
     [/npm_config_/i, "a pnpm_config_ or npm_config_ variable"],
     [/--ignore-registry-errors/, "--ignore-registry-errors"],
-    [/--ignore\b/, "an --ignore flag"],
+    // Gitleaks' --ignore-gitleaks-allow (the secret scan, N443) turns an allowance OFF, so it is the one exempt spelling.
+    [/--ignore\b(?!-gitleaks-allow\b)/, "an --ignore flag"],
   ] as const) {
     if (lines.some((line) => pattern.test(line))) problems.push(`the workflow sets ${what}`);
   }
@@ -176,12 +181,20 @@ describe("ADR 0008: the CI workflow, triggers and permissions", () => {
     }
   });
 
-  it("gives the whole workflow read-only contents and nothing else", () => {
+  // The workflow-wide block is the single source; the secret scan repeats it on its own job (the owner's decision in stop 9,
+  // N443), and no other permissions block may exist.
+  it("gives the whole workflow read-only contents and nothing else; secret-scan repeats exactly that", () => {
     const at = codeLines.indexOf("permissions:");
     expect(at).toBeGreaterThan(-1);
     expect(codeLines[at + 1]).toBe("  contents: read");
     expect(codeLines[at + 2]).toMatch(/^\S/); // no further permission after contents: read
-    expect(codeLines.filter((line) => /^\s*permissions:/.test(line))).toHaveLength(1);
+    const blocks = codeLines.filter((line) => /^\s*permissions:/.test(line));
+    expect(blocks).toEqual(["permissions:", "    permissions:"]);
+    const scan = jobs().get(SCAN_JOB)!;
+    const own = scan.indexOf("    permissions:");
+    expect(own).toBeGreaterThan(-1);
+    expect(scan[own + 1]).toBe("      contents: read");
+    expect(scan[own + 2]).toMatch(/^ {4}\S/); // no further permission in the job's block
     expect(code).not.toMatch(/:\s*write\b/);
     expect(code).not.toContain("write-all");
   });
@@ -200,7 +213,7 @@ describe("ADR 0008: the CI workflow, triggers and permissions", () => {
 });
 
 describe("ADR 0008: the CI workflow, jobs", () => {
-  it("has exactly the jobs check, guard, signals, e2e and image", () => {
+  it("has exactly the jobs check, guard, signals, e2e, image and secret-scan", () => {
     expect([...jobs().keys()]).toEqual(JOB_NAMES);
   });
 
@@ -306,6 +319,12 @@ describe("ADR 0008: the CI workflow, jobs", () => {
       "an advisory ignored on the command",
       (s: string) =>
         s.replace("run: pnpm audit --prod", "run: pnpm audit --prod --ignore GHSA-35jh-r3h4-6jhm"),
+      "an --ignore flag",
+    ],
+    [
+      "an advisory ignored with --ignore= (the exemption is only Gitleaks' --ignore-gitleaks-allow)",
+      (s: string) =>
+        s.replace("run: pnpm audit --prod", "run: pnpm audit --prod --ignore=GHSA-35jh-r3h4-6jhm"),
       "an --ignore flag",
     ],
     [
@@ -427,7 +446,8 @@ describe("ADR 0008: the CI workflow, supply chain", () => {
   const usesLines = codeLines.filter((line) => /\buses:/.test(line));
 
   it("uses only first-party actions, each pinned to a full commit SHA with its version in a comment", () => {
-    expect(usesLines).toHaveLength(SETUP_JOBS * 3 + 2); // three setup actions per job, and e2e's cache and upload
+    // three setup actions per setup job, e2e's cache and upload, and secret-scan's checkout
+    expect(usesLines).toHaveLength(SETUP_JOBS * 3 + 2 + 1);
     for (const line of usesLines) {
       const match = /^\s+- ?name: .*$|^\s+uses: ([\w./-]+)@([0-9a-f]{40}) # (v\d+\.\d+\.\d+)$/.exec(
         line,
@@ -451,7 +471,7 @@ describe("ADR 0008: the CI workflow, supply chain", () => {
     const checkouts = codeLines.flatMap((line, index) =>
       line.includes("actions/checkout@") ? [index] : [],
     );
-    expect(checkouts).toHaveLength(SETUP_JOBS);
+    expect(checkouts).toHaveLength(SETUP_JOBS + 1); // and secret-scan's
     for (const index of checkouts) {
       expect(codeLines.slice(index + 1, index + 3)).toContain(
         "          persist-credentials: false",
@@ -1023,5 +1043,317 @@ describe("ADR 0008: the database in CI (sub-step D, reworked in step c2)", () =>
     const changed = mutate(workflow);
     expect(changed).not.toBe(workflow); // the change really happened
     expect(databasePolicyProblems(changed).join("\n")).toContain(expected);
+  });
+});
+
+// The secret scan (going-public stop 9, ADR 0017, notes N442 and N443): Gitleaks from its image pinned by digest, over every commit
+// a pull request or a push to main adds, with redacted output, no report, no network and no working tree. Each rule is a function of
+// the text, so it is shown to fail on a changed copy. That the job really scans and fails on a planted value is shown by the stop's
+// proofs (N443), not here.
+const scannerConfig = read(".gitleaks.toml");
+const IMAGE_PIN = /ghcr\.io\/gitleaks\/gitleaks:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}(?=\s|$)/g;
+
+function scanJobProblems(workflowText: string): string[] {
+  const { jobs: perJob, steps } = parseWorkflow(workflowText);
+  const problems: string[] = [];
+  const job = perJob.get(SCAN_JOB);
+  if (job === undefined) return [`no ${SCAN_JOB} job`];
+  const text = job.join("\n");
+  const all = [...perJob.values()].flat().join("\n");
+  const mentions = all.match(/gitleaks\/gitleaks[^\s]*/g) ?? [];
+  const pinned = text.match(IMAGE_PIN) ?? [];
+  if (mentions.length !== 1 || pinned.length !== 1) {
+    problems.push(`the Gitleaks image is not named once, pinned by digest, in ${SCAN_JOB}`);
+  }
+  if (/gitleaks-action/.test(all)) problems.push("gitleaks-action is used");
+  const own = job.indexOf("    permissions:");
+  if (
+    own === -1 ||
+    job[own + 1] !== "      contents: read" ||
+    !/^ {4}\S/.test(job[own + 2] ?? "")
+  ) {
+    problems.push("the job's permissions are not exactly contents: read");
+  }
+  if (job.some((line) => /^ {4}if:/.test(line))) problems.push("the job has an if:");
+  const checkout = steps.find(
+    (step) => step.job === SCAN_JOB && step.lines.some((l) => l.includes("actions/checkout@")),
+  );
+  if (!checkout?.lines.includes("          fetch-depth: 0")) {
+    problems.push("the checkout does not fetch the whole history");
+  }
+  for (const line of [
+    "          EVENT: ${{ github.event_name }}",
+    "          BASE_SHA: ${{ github.event.pull_request.base.sha }}",
+    "          HEAD_SHA: ${{ github.event.pull_request.head.sha }}",
+    "          BEFORE_SHA: ${{ github.event.before }}",
+    "          AFTER_SHA: ${{ github.event.after }}",
+  ]) {
+    if (!job.includes(line)) problems.push(`the step lacks the variable line "${line.trim()}"`);
+  }
+  const required: Array<[string, string]> = [
+    ["set -euo pipefail", "the script does not stop on an error"],
+    ['pull_request) range="$BASE_SHA..$HEAD_SHA"', "a pull request is not scanned base..head"],
+    ['range="$BEFORE_SHA..$AFTER_SHA"', "a push is not scanned before..after"],
+    ["zero=0000000000000000000000000000000000000000", "no all-zero before is recognised"],
+    ['then range="$AFTER_SHA"', "a first push does not scan the whole history"],
+    ['--log-opts="$range"', "the scan is not given the range"],
+    ["--redact ", "the output is not fully redacted"],
+    ["--ignore-gitleaks-allow", "inline gitleaks:allow comments are honoured"],
+    ["--network none", "the scanner has a network"],
+    ["--cap-drop ALL", "the scanner keeps its capabilities"],
+    ["--security-opt no-new-privileges", "the scanner may gain privileges"],
+    ['-v "$GITHUB_WORKSPACE/.git:/repo.git:ro"', "the scanner does not get .git alone, read-only"],
+    [
+      '-v "$GITHUB_WORKSPACE/.gitleaks.toml:/config/gitleaks.toml:ro"',
+      "the scanner does not get the configuration file alone, read-only",
+    ],
+    ["--config /config/gitleaks.toml", "the scan does not use .gitleaks.toml"],
+    [
+      "git ls-files -- .gitleaksignore '*/.gitleaksignore'",
+      "a tracked .gitleaksignore is not refused",
+    ],
+    ['if [ "$scanned" != "$expected" ]', "the scanned-commit count is not checked"],
+  ];
+  for (const [needle, problem] of required) if (!text.includes(needle)) problems.push(problem);
+  const forbidden: Array<[RegExp, string]> = [
+    [/--report-(path|format|template)|\s-[rf]\s/, "a report is written"],
+    [/--redact=/, "the output is only partly redacted"],
+    [/--baseline-path|\s-b\s/, "a baseline hides findings"],
+    [/--gitleaks-ignore-path|\s-i\s/, "an ignore file is read"],
+    [
+      /--exit-code|--enable-rule|--max-target-megabytes|--max-decode-depth/,
+      "a flag weakens the scan",
+    ],
+    [/GITHUB_WORKSPACE:\/|\$PWD:\//, "the whole working tree is mounted"],
+    [/upload-artifact|continue-on-error|\|\| true/, "a failure or a report can escape"],
+  ];
+  for (const [pattern, problem] of forbidden) if (pattern.test(text)) problems.push(problem);
+  return problems;
+}
+
+/** The allow-list blocks of a Gitleaks configuration, each as its lines. */
+function allowlistBlocks(toml: string): string[][] {
+  const lines = toml.replace(/\r\n/g, "\n").split("\n");
+  const blocks: string[][] = [];
+  let current: string[] | undefined;
+  for (const line of lines) {
+    if (line === "[[rules.allowlists]]") blocks.push((current = []));
+    else if (/^\[/.test(line) || /^# /.test(line)) current = undefined;
+    else if (current && line.trim() !== "") current.push(line);
+  }
+  return blocks;
+}
+
+function scannerConfigProblems(toml: string): string[] {
+  const text = toml.replace(/\r\n/g, "\n");
+  const problems: string[] = [];
+  if (!/^\[extend\]\nuseDefault = true$/m.test(text))
+    problems.push("the default rules are not extended");
+  if (/^\s*path\s*=/m.test(text))
+    problems.push("the configuration extends a file instead of the defaults");
+  if (/^\s*disabledRules\s*=/m.test(text)) problems.push("a rule is disabled");
+  if (/^\s*stopwords\s*=/m.test(text)) problems.push("a stopword is used");
+  if (/^\[\[allowlists\]\]|^\[allowlist\]/m.test(text)) problems.push("a global allow-list exists");
+  if (/^\s*\[rules\.allowlist\]/m.test(text)) problems.push("an old-style rule allow-list is used");
+  if (!/^\[\[rules\]\]\nid = "url-credentials"\n/m.test(text))
+    problems.push("the URL credential rule is missing");
+  const blocks = allowlistBlocks(text);
+  if (blocks.length === 0) problems.push("no allow-list entry was found");
+  blocks.forEach((block, index) => {
+    const name = `entry ${index + 1}`;
+    const has = (pattern: RegExp) => block.some((line) => pattern.test(line));
+    if (!has(/^description = ".+"$/)) problems.push(`${name} has no description`);
+    if (!block.includes('condition = "AND"'))
+      problems.push(`${name} is not narrowed with condition AND`);
+    const paths = block.filter((line) => line.startsWith("paths = "));
+    if (paths.length !== 1 || !/^paths = \['''\^[^']+\$'''\]$/.test(paths[0]!)) {
+      problems.push(`${name} does not name exactly one anchored path`);
+    }
+    const regexes = block.filter((line) => line.startsWith("regexes = "));
+    const commits = block.filter((line) => /^ {2}"[0-9a-f]{40}",$/.test(line));
+    if (regexes.length === 1) {
+      if (!block.includes('regexTarget = "match"'))
+        problems.push(`${name}'s pattern is not on the match`);
+      if (!/^regexes = \['''\^[^']+'''\]$/.test(regexes[0]!)) {
+        problems.push(`${name} does not have exactly one anchored pattern`);
+      }
+      if (commits.length > 0) problems.push(`${name} mixes a pattern and commits`);
+    } else if (regexes.length > 1 || commits.length === 0) {
+      problems.push(`${name} has neither one pattern nor the commits that added the literal`);
+    }
+  });
+  return problems;
+}
+
+describe("ADR 0017: the secret scan in CI (going-public stop 9)", () => {
+  it("secret-scan exists, runs on every pull request and every push to main, read-only, and scans every new commit with the pinned image", () => {
+    expect([...jobs().keys()]).toContain(SCAN_JOB);
+    expect(code).toMatch(/^on:\n {2}push:\n {4}branches: \[main\]\n {2}pull_request:\n/m);
+    expect(scanJobProblems(workflow)).toEqual([]);
+  });
+
+  it("names the image by its digest, and the digest is a full sha256", () => {
+    const pins = workflow.match(IMAGE_PIN) ?? [];
+    expect(pins).toHaveLength(1);
+    expect(pins[0]).toMatch(/@sha256:[0-9a-f]{64}$/);
+  });
+
+  it(".gitleaks.toml keeps the default rules, adds the URL rule, and every allow-list entry is narrowed to a path and a pattern or commits", () => {
+    expect(scannerConfigProblems(scannerConfig)).toEqual([]);
+    expect(allowlistBlocks(scannerConfig).length).toBeGreaterThan(10);
+  });
+
+  it("the repository holds no .gitleaksignore (Gitleaks reads one from the working tree whatever its flags say)", () => {
+    expect(existsSync(path.join(repoRoot, ".gitleaksignore"))).toBe(false);
+  });
+
+  const DIGEST = /@sha256:[0-9a-f]{64}/;
+  it.each([
+    ["the digest removed (a tag only)", (s: string) => s.replace(DIGEST, ""), "pinned by digest"],
+    [
+      "gitleaks-action instead of the image",
+      (s: string) => s.replace("ghcr.io/gitleaks/gitleaks:v", "ghcr.io/gitleaks/gitleaks-action:v"),
+      "gitleaks-action is used",
+    ],
+    [
+      "the job's own permissions widened",
+      (s: string) =>
+        s.replace(
+          "    permissions:\n      contents: read\n    steps:",
+          "    permissions:\n      contents: read\n      pull-requests: read\n    steps:",
+        ),
+      "not exactly contents: read",
+    ],
+    [
+      "a skip condition on the job",
+      (s: string) =>
+        s.replace(
+          "    name: secret-scan\n",
+          "    name: secret-scan\n    if: github.event_name == 'push'\n",
+        ),
+      "the job has an if:",
+    ],
+    [
+      "a shallow checkout",
+      (s: string) => s.replace("          fetch-depth: 0\n", ""),
+      "does not fetch the whole history",
+    ],
+    [
+      "only the tip of a pull request scanned",
+      (s: string) =>
+        s.replace(
+          'pull_request) range="$BASE_SHA..$HEAD_SHA"',
+          'pull_request) range="$HEAD_SHA^..$HEAD_SHA"',
+        ),
+      "not scanned base..head",
+    ],
+    [
+      "a first push that fails instead of scanning the whole history",
+      (s: string) => s.replace('then range="$AFTER_SHA"', "then exit 1"),
+      "does not scan the whole history",
+    ],
+    ["redaction removed", (s: string) => s.replace("--redact ", ""), "not fully redacted"],
+    [
+      "partial redaction",
+      (s: string) => s.replace("--redact ", "--redact=50 "),
+      "only partly redacted",
+    ],
+    [
+      "a report written",
+      (s: string) => s.replace("--redact ", "--redact --report-path /repo.git/r.json "),
+      "a report is written",
+    ],
+    [
+      "inline allow comments honoured",
+      (s: string) => s.replace("--ignore-gitleaks-allow ", ""),
+      "gitleaks:allow comments are honoured",
+    ],
+    ["the network allowed", (s: string) => s.replace("--network none ", ""), "has a network"],
+    [
+      "the whole working tree mounted",
+      (s: string) =>
+        s.replace('-v "$GITHUB_WORKSPACE/.git:/repo.git:ro"', '-v "$GITHUB_WORKSPACE:/repo:ro"'),
+      "whole working tree is mounted",
+    ],
+    [
+      "an ignore file read",
+      (s: string) =>
+        s.replace(
+          "--config /config/gitleaks.toml",
+          "--config /config/gitleaks.toml --gitleaks-ignore-path /repo.git",
+        ),
+      "an ignore file is read",
+    ],
+    [
+      "the .gitleaksignore refusal removed",
+      (s: string) => s.replace("git ls-files -- .gitleaksignore '*/.gitleaksignore'", "true"),
+      "a tracked .gitleaksignore is not refused",
+    ],
+    [
+      "the count check removed",
+      (s: string) => s.replace('if [ "$scanned" != "$expected" ]', "if false"),
+      "count is not checked",
+    ],
+    [
+      "a failure swallowed",
+      (s: string) => s.replace('| tee "$log" || status=$?', '| tee "$log" || true'),
+      "can escape",
+    ],
+  ])("negative control (workflow): %s is rejected", (_name, change, expected) => {
+    const changed = change(workflow);
+    expect(changed).not.toBe(workflow);
+    expect(scanJobProblems(changed).join("\n")).toContain(expected);
+  });
+
+  it.each([
+    [
+      "the default rules dropped",
+      (s: string) => s.replace("useDefault = true", "useDefault = false"),
+      "not extended",
+    ],
+    [
+      "a default rule disabled",
+      (s: string) =>
+        s.replace("useDefault = true", 'useDefault = true\ndisabledRules = ["generic-api-key"]'),
+      "a rule is disabled",
+    ],
+    [
+      "a global allow-list",
+      (s: string) => `${s}\n[[allowlists]]\npaths = ['''.*''']\n`,
+      "a global allow-list exists",
+    ],
+    [
+      "a stopword",
+      (s: string) => s.replace('condition = "AND"', 'condition = "AND"\nstopwords = ["fake"]'),
+      "a stopword is used",
+    ],
+    [
+      "an entry widened to OR",
+      (s: string) => s.replace('condition = "AND"', 'condition = "OR"'),
+      "not narrowed with condition AND",
+    ],
+    [
+      "an unanchored path",
+      (s: string) => s.replace("paths = ['''^\\.env\\.example$''']", "paths = ['''env''']"),
+      "anchored path",
+    ],
+    [
+      "a whole file allowed (the pattern removed)",
+      (s: string) =>
+        s.replace(
+          "regexes = ['''^postgres://saas_dev:[^\\x40]+\\x40127\\.0\\.0\\.1:54320$''']\n",
+          "",
+        ),
+      "neither one pattern nor the commits",
+    ],
+    [
+      "the URL rule removed",
+      (s: string) => s.replace('id = "url-credentials"', 'id = "url-credentials-off"'),
+      "URL credential rule is missing",
+    ],
+  ])("negative control (.gitleaks.toml): %s is rejected", (_name, change, expected) => {
+    const changed = change(scannerConfig);
+    expect(changed).not.toBe(scannerConfig);
+    expect(scannerConfigProblems(changed).join("\n")).toContain(expected);
   });
 });

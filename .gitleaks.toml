@@ -1,0 +1,363 @@
+# Gitleaks configuration (ADR 0017, going-public stop 9, notes N442 and N443).
+#
+# The scanner is Gitleaks v8.30.1, run from its image pinned by digest (.github/workflows/ci.yml, job
+# secret-scan). Its default rules stay on, and one rule of ours is added: a password inside a URL's
+# user-info, which no default rule flags (checked on 2026-12-08 with three URL shapes and high- and
+# low-entropy passwords: no finding).
+#
+# The allow-list was built from what this configuration flags across every ref of the repository
+# (branches, and the pull request refs that keep the commits of squash-merged branches). Each entry
+# is as narrow as the finding allows, and every one is needed: removing any single entry, or any
+# single commit or pattern inside one, makes the full scan fail (proven in stop 9, N443). There is
+# no global allow-list and no stopword.
+#
+# Two kinds of entry:
+# - a file and a pattern (condition AND, the pattern on the whole match): a literal that is still in
+#   the file. The pattern names the scheme, the user and the host, never the password, and writes
+#   the at sign as \x40 so this file does not match its own rule;
+# - a file and the commits that added it (condition AND): a literal that exists only in history.
+#   Those commits are fixed, so the entry cannot hide anything written later.
+#
+# Every password allowed here belongs to a test, a CI service or the local example file: it points at
+# 127.0.0.1, a placeholder host ("host", "h") or the reserved .test domain, and none of them equals a
+# real value (stop 9 counted every real value from the operator's secrets folder in every object of
+# the history: zero in every file).
+
+title = "saas-platform: Gitleaks defaults plus credentials inside URLs"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "url-credentials"
+description = "A password inside a URL's user-info, before the at sign and after the user name"
+regex = '''[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s:/@'"`]+:([^\s@/'"`$][^\s@/'"`]*)@[^\s/'"`?#]+'''
+secretGroup = 1
+keywords = ["://"]
+
+# --- .env.example: the local compose database (127.0.0.1:54320). The example file is copied to .env
+# by every developer; its passwords are the documented local ones, the same for everyone.
+
+[[rules.allowlists]]
+description = ".env.example: the local admin user saas_dev, on the compose port"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^\.env\.example$''']
+regexes = ['''^postgres://saas_dev:[^\x40]+\x40127\.0\.0\.1:54320$''']
+
+[[rules.allowlists]]
+description = ".env.example: the local runtime role"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^\.env\.example$''']
+regexes = ['''^postgres://saas_runtime:[^\x40]+\x40127\.0\.0\.1:54320$''']
+
+[[rules.allowlists]]
+description = ".env.example: the local migration role"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^\.env\.example$''']
+regexes = ['''^postgres://saas_migration:[^\x40]+\x40127\.0\.0\.1:54320$''']
+
+[[rules.allowlists]]
+description = ".env.example: the local erasure role"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^\.env\.example$''']
+regexes = ['''^postgres://saas_erasure:[^\x40]+\x40127\.0\.0\.1:54320$''']
+
+# --- .github/workflows/ci.yml: the throwaway PostgreSQL service of each CI job (127.0.0.1:5432).
+# The passwords are the fixed "ci-...-not-a-secret" values that tools/test/ci-workflow.test.ts requires.
+
+[[rules.allowlists]]
+description = "ci.yml: the CI service's own superuser"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^\.github/workflows/ci\.yml$''']
+regexes = ['''^postgres://ci:[^\x40]+\x40127\.0\.0\.1:5432$''']
+
+[[rules.allowlists]]
+description = "ci.yml: the runtime role on the CI service"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^\.github/workflows/ci\.yml$''']
+regexes = ['''^postgres://saas_runtime:[^\x40]+\x40127\.0\.0\.1:5432$''']
+
+[[rules.allowlists]]
+description = "ci.yml: the migration role on the CI service"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^\.github/workflows/ci\.yml$''']
+regexes = ['''^postgres://saas_migration:[^\x40]+\x40127\.0\.0\.1:5432$''']
+
+[[rules.allowlists]]
+description = "ci.yml: the erasure role on the CI service"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^\.github/workflows/ci\.yml$''']
+regexes = ['''^postgres://saas_erasure:[^\x40]+\x40127\.0\.0\.1:5432$''']
+
+# --- Environment-schema tests: fixtures that the schemas parse; nothing connects with them.
+
+[[rules.allowlists]]
+description = "apps/api env-session test: a runtime URL fixture on loopback"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^apps/api/src/env-session\.test\.ts$''']
+regexes = ['''^postgres://runtime:[^\x40]+\x40127\.0\.0\.1:5432$''']
+
+[[rules.allowlists]]
+description = "apps/api env test: the runtime URL fixture on loopback"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^apps/api/src/env\.test\.ts$''']
+regexes = ['''^postgres://runtime:[^\x40]+\x40127\.0\.0\.1:5432$''']
+
+[[rules.allowlists]]
+description = "apps/api env test: the migration URL fixture on loopback"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^apps/api/src/env\.test\.ts$''']
+regexes = ['''^postgres://migration:[^\x40]+\x40127\.0\.0\.1:5432$''']
+
+[[rules.allowlists]]
+description = "apps/api env test: the erasure URL fixture on loopback"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^apps/api/src/env\.test\.ts$''']
+regexes = ['''^postgres://erasure:[^\x40]+\x40127\.0\.0\.1:5432$''']
+
+[[rules.allowlists]]
+description = "apps/api env test: the admin URL fixture on loopback"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^apps/api/src/env\.test\.ts$''']
+regexes = ['''^postgres://admin:[^\x40]+\x40127\.0\.0\.1:5432$''']
+
+[[rules.allowlists]]
+description = "apps/api env test: a MySQL URL the schema must refuse, on a placeholder host"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^apps/api/src/env\.test\.ts$''']
+regexes = ['''^mysql://user:[^\x40]+\x40host$''']
+
+[[rules.allowlists]]
+description = "apps/ops env test: the runtime URL fixture on loopback"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^apps/ops/src/env\.test\.ts$''']
+regexes = ['''^postgres://runtime:[^\x40]+\x40127\.0\.0\.1:5432$''']
+
+[[rules.allowlists]]
+description = "apps/ops env test: the migration URL fixture on loopback"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^apps/ops/src/env\.test\.ts$''']
+regexes = ['''^postgres://migration:[^\x40]+\x40127\.0\.0\.1:5432$''']
+
+[[rules.allowlists]]
+description = "apps/ops env test: the erasure URL fixture on loopback"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^apps/ops/src/env\.test\.ts$''']
+regexes = ['''^postgres://erasure:[^\x40]+\x40127\.0\.0\.1:5432$''']
+
+[[rules.allowlists]]
+description = "apps/ops env test: the admin URL fixture on loopback"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^apps/ops/src/env\.test\.ts$''']
+regexes = ['''^postgres://admin:[^\x40]+\x40127\.0\.0\.1:5432$''']
+
+[[rules.allowlists]]
+description = "apps/ops env test: a MySQL URL the schema must refuse, on a placeholder host"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^apps/ops/src/env\.test\.ts$''']
+regexes = ['''^mysql://user:[^\x40]+\x40host$''']
+
+[[rules.allowlists]]
+description = "apps/ops env test: a MySQL root URL the schema must refuse, on a placeholder host"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^apps/ops/src/env\.test\.ts$''']
+regexes = ['''^mysql://root:[^\x40]+\x40host$''']
+
+[[rules.allowlists]]
+description = "apps/worker env test: the runtime URL fixture on loopback"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^apps/worker/src/env\.test\.ts$''']
+regexes = ['''^postgres://runtime:[^\x40]+\x40127\.0\.0\.1:5432$''']
+
+[[rules.allowlists]]
+description = "apps/worker env test: the migration URL fixture on loopback"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^apps/worker/src/env\.test\.ts$''']
+regexes = ['''^postgres://migration:[^\x40]+\x40127\.0\.0\.1:5432$''']
+
+[[rules.allowlists]]
+description = "apps/worker env test: the erasure URL fixture on loopback"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^apps/worker/src/env\.test\.ts$''']
+regexes = ['''^postgres://erasure:[^\x40]+\x40127\.0\.0\.1:5432$''']
+
+[[rules.allowlists]]
+description = "apps/worker env test: the admin URL fixture on loopback"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^apps/worker/src/env\.test\.ts$''']
+regexes = ['''^postgres://admin:[^\x40]+\x40127\.0\.0\.1:5432$''']
+
+[[rules.allowlists]]
+description = "apps/worker env test: a MySQL URL the schema must refuse, on a placeholder host"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^apps/worker/src/env\.test\.ts$''']
+regexes = ['''^mysql://user:[^\x40]+\x40host$''']
+
+[[rules.allowlists]]
+description = "apps/worker env test: an app URL with user-info that the schema must refuse, on the reserved .test domain"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^apps/worker/src/env\.test\.ts$''']
+regexes = ['''^https://user:[^\x40]+\x40app\.example\.test$''']
+
+[[rules.allowlists]]
+description = "apps/web dev-env test: the runtime URL fixture on loopback"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^apps/web/test/dev-env\.test\.ts$''']
+regexes = ['''^postgres://runtime:[^\x40]+\x40127\.0\.0\.1:5432$''']
+
+[[rules.allowlists]]
+description = "apps/web dev-env test: the migration URL fixture on loopback"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^apps/web/test/dev-env\.test\.ts$''']
+regexes = ['''^postgres://migration:[^\x40]+\x40127\.0\.0\.1:5432$''']
+
+# --- Mail tests: URLs with user-info that the code must refuse, on the reserved .test domain.
+
+[[rules.allowlists]]
+description = "packages/core mail-http test: a mail API URL with user-info that the transport must refuse"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^packages/core/test/mail-http\.test\.ts$''']
+regexes = ['''^https://user:[^\x40]+\x40api\.example\.test$''']
+
+[[rules.allowlists]]
+description = "packages/core mail-link test: an app URL with user-info that the link builder must refuse"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^packages/core/test/mail-link\.test\.ts$''']
+regexes = ['''^https://user:[^\x40]+\x40app\.example\.test$''']
+
+# --- Tools: the policy scan's own documentation, and the workflow and signals tests.
+
+[[rules.allowlists]]
+description = "tools test-secret-literals: a comment's example of what the name-based scan cannot see, on a placeholder host"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^tools/src/policy/test-secret-literals\.ts$''']
+regexes = ['''^postgres://user:[^\x40]+\x40host$''']
+
+[[rules.allowlists]]
+description = "tools ci-workflow test: the CI service's superuser URL that the test requires, on loopback"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^tools/test/ci-workflow\.test\.ts$''']
+regexes = ['''^postgres://ci:[^\x40]+\x40127\.0\.0\.1:5432$''']
+
+[[rules.allowlists]]
+description = "tools ci-workflow test: the CI runtime-role URL that the test requires, on loopback"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^tools/test/ci-workflow\.test\.ts$''']
+regexes = ['''^postgres://saas_runtime:[^\x40]+\x40127\.0\.0\.1:5432$''']
+
+[[rules.allowlists]]
+description = "tools signals test: a URL fixture on a placeholder host"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^tools/test/signals\.test\.ts$''']
+regexes = ['''^postgres://u:[^\x40]+\x40h$''']
+
+# --- History only: literals since replaced by values generated at run time (CLAUDE.md rule 15).
+# Where two commits are listed, one is the branch's own commit (kept by a pull request ref) and the
+# other the squash of that branch on main, which carried the same line.
+
+[[rules.allowlists]]
+description = "apps/ops commands test before N84: fixture URLs on a placeholder host, replaced by run-time values in 9129d1e on the same branch before its squash"
+condition = "AND"
+paths = ['''^apps/ops/test/commands\.test\.ts$''']
+commits = [
+  "b9eb0e1bcc48806d44a8812c5be50914dbf5050b",
+]
+
+[[rules.allowlists]]
+description = "packages/db roles test before N225: an erasure URL on loopback whose password was a fixed test value"
+condition = "AND"
+paths = ['''^packages/db/test/roles\.test\.ts$''']
+commits = [
+  "b9eb0e1bcc48806d44a8812c5be50914dbf5050b",
+  "ba82f4b63ae9cba3336817667781e0536d44a1ca",
+]
+
+[[rules.allowlists]]
+description = "tools signals main before the fake URL was built at run time: the throwaway signals database on loopback"
+condition = "AND"
+paths = ['''^tools/src/signals/main\.ts$''']
+commits = [
+  "3bda9f6f401b2b6ca62befe2b04ed8c18489496d",
+  "961efb32dcd47a895908846d9ec616db4b05b092",
+]
+
+# The default rule generic-api-key, extended with allow-list entries only (every attribute of the
+# default rule is inherited).
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+description = "tools signals main: INVALID_SECRET, the password of a deliberately invalid MySQL URL; the signals check proves the process exits 78 and never prints it"
+condition = "AND"
+regexTarget = "match"
+paths = ['''^tools/src/signals/main\.ts$''']
+regexes = ['''^INVALID_SECRET = "''']
+
+[[rules.allowlists]]
+description = "apps/api error-handler test before N225: a token the test proves never reaches a client, since generated at run time"
+condition = "AND"
+paths = ['''^apps/api/test/error-handler\.test\.ts$''']
+commits = [
+  "129ab19df8798cf82838986ddda81fb91fccf63b",
+  "dd0b11f11db2a4b06766e9bf9f42582329b78845",
+]
+
+[[rules.allowlists]]
+description = "apps/api redaction test before N225: a password the test proves is redacted from logs, since generated at run time"
+condition = "AND"
+paths = ['''^apps/api/test/redaction\.test\.ts$''']
+commits = [
+  "129ab19df8798cf82838986ddda81fb91fccf63b",
+  "dd0b11f11db2a4b06766e9bf9f42582329b78845",
+]
+
+[[rules.allowlists]]
+description = "apps/ops commands test before N84: the erasure role's fixed test password, replaced by a run-time value in 9129d1e on the same branch before its squash"
+condition = "AND"
+paths = ['''^apps/ops/test/commands\.test\.ts$''']
+commits = [
+  "b9eb0e1bcc48806d44a8812c5be50914dbf5050b",
+]
+
+[[rules.allowlists]]
+description = "packages/db ops-commands test before N225: a deliberately wrong admin password, since generated at run time"
+condition = "AND"
+paths = ['''^packages/db/test/ops-commands\.test\.ts$''']
+commits = [
+  "b9eb0e1bcc48806d44a8812c5be50914dbf5050b",
+  "ba82f4b63ae9cba3336817667781e0536d44a1ca",
+]

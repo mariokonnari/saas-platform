@@ -371,3 +371,69 @@ jobs:
 
       - name: Build and run the production image
         run: pnpm image
+
+  # The secret scan (going-public stop 9, ADR 0017, notes N442 and N443): Gitleaks v8.30.1 from its image, pinned by digest, over
+  # EVERY commit the pull request adds (base..head), or the push adds on main (before..after; the whole history of the new tip when
+  # before is all zeros, a first push). Its configuration is .gitleaks.toml: the default rules, the URL credential rule, and the
+  # allow-list built from the history scan. The scanner gets only the .git folder and the configuration file, read-only, with no
+  # network, no capability and no new privilege; it prints redacted findings only and writes no report, so nothing is uploaded.
+  # Inline `gitleaks:allow` comments are ignored. Gitleaks reads a .gitleaksignore from the working tree whatever its flags say
+  # (found in stop 9), so it is given no working tree, and a tracked .gitleaksignore fails the job: a finding can be allowed only
+  # by a reviewed change to .gitleaks.toml. The job fails
+  # if Gitleaks scanned a different number of commits than the range holds with added lines. The workflow-wide read-only permission applies; this job repeats it
+  # (the owner's decision, N443). The GitGuardian GitHub app stays installed as a second, independent check.
+  secret-scan:
+    name: secret-scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository with its whole history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Scan every new commit for secrets (Gitleaks, pinned by digest)
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.event.after }}
+        run: |
+          set -euo pipefail
+          zero=0000000000000000000000000000000000000000
+          case "$EVENT" in
+            pull_request) range="$BASE_SHA..$HEAD_SHA"; ends="$BASE_SHA $HEAD_SHA" ;;
+            push)
+              if [ "$BEFORE_SHA" = "$zero" ]; then range="$AFTER_SHA"; ends="$AFTER_SHA"
+              else range="$BEFORE_SHA..$AFTER_SHA"; ends="$BEFORE_SHA $AFTER_SHA"; fi ;;
+            *) echo "secret-scan: unexpected event $EVENT"; exit 1 ;;
+          esac
+          for sha in $ends; do
+            git cat-file -e "$sha^{commit}" || { echo "secret-scan: $sha is not in the clone"; exit 1; }
+          done
+          if [ -n "$(git ls-files -- .gitleaksignore '*/.gitleaksignore')" ]; then
+            echo "secret-scan: a .gitleaksignore is tracked; allow a finding in .gitleaks.toml instead"; exit 1
+          fi
+          # Gitleaks counts the commits whose patch adds at least one line (a merge, or a commit that only deletes, adds none).
+          expected=$(git log -p -U0 --format='commit %H' "$range" | awk '
+            /^commit [0-9a-f]+$/ { c = $2; next }
+            /^\+\+\+ (a\/|b\/|\/dev\/null)/ { next }
+            /^\+/ { seen[c] = 1 }
+            END { n = 0; for (k in seen) n++; print n }')
+          echo "secret-scan: $expected commit(s) with added lines to scan in $range"
+          log="$RUNNER_TEMP/gitleaks.log"
+          status=0
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            -v "$GITHUB_WORKSPACE/.git:/repo.git:ro" -v "$GITHUB_WORKSPACE/.gitleaks.toml:/config/gitleaks.toml:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git /repo.git --log-opts="$range" --config /config/gitleaks.toml \
+            --redact --ignore-gitleaks-allow --no-banner --no-color --log-level info 2>&1 | tee "$log" || status=$?
+          if [ "$status" -ne 0 ]; then echo "secret-scan: Gitleaks exited $status"; exit "$status"; fi
+          scanned=$(sed -nE 's/^.* ([0-9]+) commits scanned.*$/\1/p' "$log")
+          if [ "$scanned" != "$expected" ]; then
+            echo "secret-scan: Gitleaks scanned ${scanned:-no} commit(s), expected $expected"; exit 1
+          fi
