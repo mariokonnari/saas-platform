@@ -329,6 +329,7 @@ describe("the route audit: no GET handler changes data", () => {
     async () => {
       expect((await realGets()).sort()).toEqual([
         "/auth/me",
+        "/auth/options", // going-public stop 2: whether sign-up is open, read from the setting, no database
         "/health",
         "/organizations",
         "/organizations/:organizationId/audit-events",

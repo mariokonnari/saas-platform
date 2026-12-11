@@ -877,6 +877,13 @@ export const DB_EXCEPTIONS = [
     reason:
       "The audit erasure (ops erasure) runs on its own client under the erasure role, which the application's pool never holds: the read-only lookup of register row 1 and one DELETE on audit.audit_subjects per organization, with organization_id and subject_user_id in every statement; the audit tables are not described in schema.ts.",
   },
+  {
+    file: "packages/db/src/runtime-identity.ts",
+    lifts: [RAW_CALL.tag],
+    register: 34,
+    reason:
+      "The startup identity check of the API and the worker (going-public stop 2) runs ONE read-only SELECT of current_user, rolsuper and the two timeouts from pg_roles and pg_settings, on a client the database module checked out: catalog views the query builder does not describe. It imports no driver.",
+  },
 ];
 
 const exceptionBlocks = DB_EXCEPTIONS.map(({ file, lifts }) => ({

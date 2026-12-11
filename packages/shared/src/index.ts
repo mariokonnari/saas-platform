@@ -3,10 +3,12 @@ export {
   DEFAULT_API_PORT,
   DEFAULT_SHUTDOWN_TIMEOUT_MS,
   DEFAULT_WEB_PORT,
+  booleanSettingSchema,
   databaseUrlSchema,
   hostSchema,
   logLevelSchema,
   portSchema,
+  productionDatabaseUrlProblem,
   shutdownTimeoutMsSchema,
 } from "./env.js";
 export { healthResponseSchema, type HealthResponse } from "./health.js";
@@ -20,6 +22,7 @@ export {
   USER_NAME_MAX_LENGTH,
   authMeQuerySchema,
   authMeResponseSchema,
+  authOptionsResponseSchema,
   changePasswordBodySchema,
   changePasswordResponseSchema,
   checkEmailResponseSchema,

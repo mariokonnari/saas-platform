@@ -1,0 +1,14 @@
+flowchart TD
+    %% ADR 0016, amended 2026-12-07 (going-public stop 2, note N435): the CI gate pnpm audit --prod and its one exception route.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-07: stop 2".
+    install["check job: pnpm install --frozen-lockfile"] --> audit["pnpm audit --prod<br/>exactly this command: no level, no --ignore, no config variable<br/>(tools/test/ci-workflow.test.ts)"]
+    audit --> reached{"Did the registry answer?"}
+    reached -->|"no"| red1["The job fails<br/>(no --ignore-registry-errors)"]
+    reached -->|"yes"| any{"Any advisory on a production dependency,<br/>of any severity?"}
+    any -->|"no"| lint["pnpm lint, typecheck, build, test"]
+    any -->|"yes"| listed{"Is its GHSA id in auditConfig.ignoreGhsas<br/>of pnpm-workspace.yaml?"}
+    listed -->|"no"| red2["The job fails: upgrade the package<br/>(the first run: react-router 8.4.0, two advisories, fixed by 8.5.2)"]
+    listed -->|"yes"| note{"Does a decision note of the brief hold<br/>'Audit exception' and that id, then 'revisit when'?<br/>(tools/test/pnpm-policy.test.ts)"}
+    note -->|"no"| red3["The test suite fails, in the same job"]
+    note -->|"yes"| lint
+    dev["Development-only advisories"] -.->|"outside --prod by design"| risk["Recorded as accepted risks with a revisit condition (N52, N435)"]

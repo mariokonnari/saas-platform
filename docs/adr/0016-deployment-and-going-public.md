@@ -438,3 +438,436 @@ flowchart TD
 **How I'd explain this in an interview:** "Before anything depended on the free hosts, I ran a gate: no card on Render, a deploy and a rollback through its API with a throwaway service, and on Neon the same bootstrap and migrations as CI, then a comparison of every grant and every catalog object with the files the tests use. Zero differences. Two findings changed the plan: Render's rollback endpoint leaves the service pointing at the newer image, so we roll back by deploying the previous digest; and a private registry would need an account-wide GitHub token, so the image is public, which made me move the history scan before the first deploy and add a secret scanner to every pull request."
 
 **Περίληψη:** Το stop 1 πέρασε: Render χωρίς κάρτα, deploy και rollback μέσω API, Neon με PostgreSQL 18.7, bootstrap και migrate χωρίς καμία διαφορά από το grants manifest και το catalog. Το image γίνεται public πακέτο στο GHCR, για να μη χρειάζεται το Render token με πρόσβαση σε όλα τα πακέτα του λογαριασμού. Γι' αυτό το history scan (stop 9) μπαίνει πριν από το πρώτο deploy, και repository και image γίνονται public μαζί. Από εκεί και πέρα κάθε pull request περνά από secret scanner. Τα rollbacks γίνονται με deploy του προηγούμενου digest. Το restore window των 6 ωρών γίνεται δεκτό για το demo.
+
+### 2026-12-07: stop 2, the production prerequisites in code
+
+**Status of this amendment:** built on `feat/going-public` (brief, notes N434 and N435); the owner's answers of 2026-12-07 are recorded below. Accepted by the owner when this record is approved. Nothing is deployed.
+
+- **What it records:** the owner's answers to the three questions the record left open for stop 2 (Q1 to Q3), the hop count rule, and the audit gate's exception rule. **Unchanged:** D1 to D8 and O1 to O4; D4's "sign-up off behind a production setting" is built as decided.
+- **Why it was needed:** the landing rows of stop 2 allowed two places for the timeouts and said nothing about how the web client learns the sign-up setting, or about `ops` and `sslmode`.
+
+Everyday analogy: a night watchman who checks his own badge before he unlocks the shop. If the badge says "manager" or "owner" instead of "night watchman", he does not open, because with that badge every inner door would open for him too. The shop's doors also close by themselves when someone leaves one ajar for half a minute.
+
+**The decisions (the owner, 2026-12-07):**
+
+1. **Q1 = A: the timeouts are role settings, set by `ops bootstrap`.** `ALTER ROLE saas_runtime SET statement_timeout = '15s'` and `idle_in_transaction_session_timeout = '30s'`, applied on every run; the startup identity check reads the session's effective values and refuses to start (78) when either is 0. **Options:** A, `ALTER ROLE ... SET` in `ops bootstrap` (chosen: it covers the app pool, the job sender, pg-boss and any later pool); B, pool options in the three places that open a pool (code only, but a new pool can forget them). A migration cannot set them: `saas_migration` has no `CREATEROLE`. **Strongest argument against A:** the bootstrap must be re-run on Neon before stop 4, and that step can be forgotten; the startup check turns a forgotten run into a refusal to start, not a silent gap. The values were fixed after checking that no transaction holds a connection while hashing a password.
+2. **Q2 = A: `GET /auth/options`, failing closed.** A public route answers `{"signUp": <boolean>}` from `SIGNUP_ENABLED`; the web client shows the sign-up link only on an answer of exactly `true`, and treats an error, a network failure or another shape as off. **Options:** A, the route (chosen: one source of truth, and the image does not depend on the setting); B, a value fixed when the web app is built (no route, but the API and the web can disagree: a link to a 404, or a working route with no link); C, a file Caddy serves, written at container start (stop 3's work). **Strongest argument against A:** one more public route (ADR 0011's amendment of 2026-12-07), and the login page waits for the answer before it can show the link.
+3. **Q3: `ops` and `sslmode`, deferred to stop 4.** `ops` has no `NODE_ENV`, so "in production" means nothing to it; its URLs are checked when its Actions secret is made. **Strongest argument against:** `ops migrate`, the most powerful connection, stays unchecked until then; today only the owner runs it, over `verify-full` (N431).
+4. **`TRUSTED_PROXY_HOPS`:** required in production and at least 1 (Caddy stands in front of the API, D6). Render's own load balancer most likely sits in front of Caddy, so the real count may be 2: it is measured on the real service in stop 4, with a test that a forged `X-Forwarded-For` does not change the rate-limit key (a landing row).
+5. **The audit gate's exception rule:** `pnpm audit --prod` in the `check` job fails on any advisory of a production dependency and on a registry error. An accepted advisory is an entry in `auditConfig.ignoreGhsas` of `pnpm-workspace.yaml`, admitted by a test only when a decision note of the brief holds `Audit exception <id>` followed by `revisit when`. **The first run found two high advisories in react-router 8.4.0 (GHSA-2rq8-3rm6-2w8f, GHSA-qhgm-jj2j-75wj); they were fixed by upgrading to 8.5.2, not excepted.**
+
+**Built, with its tests** (the evidence is in the brief, N435):
+
+- the startup identity check of the API and the worker: exit 78 with the migration role's URL, with a superuser's, and with either timeout at 0; exit 69 with no database; CONTROL: the runtime role starts; each run is the compiled program, as a supervisor starts it;
+- the timeouts: a 16 s statement is cancelled at 15 s, a transaction idle for 30 s is ended and its client destroyed, and the next transaction works on a pool of one;
+- `sslmode=verify-full` exactly once in production, for the API and the worker;
+- `TRUSTED_PROXY_HOPS` and `SIGNUP_ENABLED` required in production;
+- sign-up off: the route is not registered (the generic 404) and the web client shows no link; on: as before;
+- the audit gate, with a negative control on a fixture and the bypasses found there refused by the workflow and policy tests.
+
+The startup identity check (source: [docs/diagrams/0016-startup-identity-sequence.mmd](../diagrams/0016-startup-identity-sequence.mmd)), a dated snapshot:
+
+```mermaid
+sequenceDiagram
+    %% ADR 0016, amended 2026-12-07 (going-public stop 2, notes N434 and N435): the startup identity check of the API and the worker, and the two timeouts ops bootstrap puts on the runtime role.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-07: stop 2".
+    autonumber
+    participant O as Operator (ops bootstrap)
+    participant P as Process (apps/api or apps/worker, main.ts)
+    participant E as loadEnv (Zod)
+    participant G as runtimeIdentityExitCode (@saas/core)
+    participant D as checkRuntimeIdentity (@saas/db)
+    participant PG as PostgreSQL
+
+    O->>PG: ALTER ROLE saas_runtime SET statement_timeout = '15s', idle_in_transaction_session_timeout = '30s'
+    Note over O,PG: role-wide, re-applied on every run (a hand change is put back), the migration role gets neither
+    P->>E: read the environment
+    alt production, and RUNTIME_DATABASE_URL lacks exactly one sslmode=verify-full
+        E-->>P: EnvError naming the variable and the rule, never the URL
+        P->>P: exit 78
+    else valid
+        E-->>P: env (the API also needs TRUSTED_PROXY_HOPS >= 1 and SIGNUP_ENABLED in production)
+    end
+    P->>G: before warmUp (API) or jobWorker.start() (worker)
+    G->>D: check(database)
+    D->>PG: SELECT current_user, rolsuper, and the session's effective statement_timeout and idle_in_transaction_session_timeout
+    alt the database cannot be reached
+        PG-->>D: connection error
+        D-->>G: throws (the client is destroyed, not returned to the pool)
+        G->>P: log "<service> failed to start" (error class and code only)
+        P->>P: exit 69, restartable
+    else a user other than saas_runtime, a superuser, or a timeout of 0
+        PG-->>D: the row
+        D-->>G: problems, each a fixed sentence
+        G->>P: log RUNTIME_DATABASE_URL and the problems, never the URL
+        P->>P: close the database, exit 78, do not restart
+    else saas_runtime, not a superuser, both timeouts set
+        PG-->>D: the row
+        D-->>G: no problem
+        G-->>P: undefined
+        P->>P: the API warms up and listens, the worker starts its queues
+    end
+    Note over P,PG: later, a statement past 15 s is cancelled (57014), a transaction idle for 30 s is ended by the server, and runInTransaction destroys that client
+```
+
+Public sign-up behind `SIGNUP_ENABLED` (source: [docs/diagrams/0016-sign-up-option-sequence.mmd](../diagrams/0016-sign-up-option-sequence.mmd)), a dated snapshot:
+
+```mermaid
+sequenceDiagram
+    %% ADR 0016 D4, built in going-public stop 2 (2026-12-07, notes N434 and N435; the owner's Q2 = A): public sign-up behind SIGNUP_ENABLED, and how the web client learns it.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-07: stop 2".
+    autonumber
+    participant B as Browser (apps/web)
+    participant API as API (Fastify)
+
+    Note over API: at start: SIGNUP_ENABLED is required in production (true or false), outside production it defaults to true
+    alt SIGNUP_ENABLED=false
+        Note over API: POST /auth/sign-up is NOT registered, POST /invitations/register still is
+    else SIGNUP_ENABLED=true
+        Note over API: POST /auth/sign-up is registered, with its limits as before
+    end
+    B->>API: GET /auth/options (public, no session, no database)
+    alt the answer is exactly {"signUp": true}
+        API-->>B: 200 {"signUp": true}
+        B->>B: show "Create an account" on /login and /verify, /sign-up renders the form
+        B->>API: POST /auth/sign-up {name, email}
+        API-->>B: 202, as before
+    else {"signUp": false}, an error, a network failure, or any other shape
+        API-->>B: 200 {"signUp": false}, or nothing usable
+        B->>B: fail closed: no link, /sign-up shows the page-not-found screen (while waiting: Loading, no link)
+        B->>API: POST /auth/sign-up (a hand-made request)
+        API-->>B: 404, the same body as any unknown path
+    end
+```
+
+The audit gate (source: [docs/diagrams/0016-audit-gate-flowchart.mmd](../diagrams/0016-audit-gate-flowchart.mmd)), a dated snapshot:
+
+```mermaid
+flowchart TD
+    %% ADR 0016, amended 2026-12-07 (going-public stop 2, note N435): the CI gate pnpm audit --prod and its one exception route.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-07: stop 2".
+    install["check job: pnpm install --frozen-lockfile"] --> audit["pnpm audit --prod<br/>exactly this command: no level, no --ignore, no config variable<br/>(tools/test/ci-workflow.test.ts)"]
+    audit --> reached{"Did the registry answer?"}
+    reached -->|"no"| red1["The job fails<br/>(no --ignore-registry-errors)"]
+    reached -->|"yes"| any{"Any advisory on a production dependency,<br/>of any severity?"}
+    any -->|"no"| lint["pnpm lint, typecheck, build, test"]
+    any -->|"yes"| listed{"Is its GHSA id in auditConfig.ignoreGhsas<br/>of pnpm-workspace.yaml?"}
+    listed -->|"no"| red2["The job fails: upgrade the package<br/>(the first run: react-router 8.4.0, two advisories, fixed by 8.5.2)"]
+    listed -->|"yes"| note{"Does a decision note of the brief hold<br/>'Audit exception' and that id, then 'revisit when'?<br/>(tools/test/pnpm-policy.test.ts)"}
+    note -->|"no"| red3["The test suite fails, in the same job"]
+    note -->|"yes"| lint
+    dev["Development-only advisories"] -.->|"outside --prod by design"| risk["Recorded as accepted risks with a revisit condition (N52, N435)"]
+```
+
+This stop also updated the living sources `0013-api-startup.mmd`, `0013-auth-flows-sequence.mmd`, `0013-web-client-flow.mmd`, `jobs-worker-lifecycle.mmd`, `core-process-lifecycle.mmd`, `ci-pipeline.mmd` and `0011-route-classes.mmd`; their current copies are in the brief (and the last also in ADR 0011's amendment of 2026-12-07).
+
+**How I'd explain this in an interview:** "Before the first deploy, each process asks the database who it is. If it is not the runtime role, or it is a superuser, or its session has no timeouts, it refuses to start with a 'do not restart' exit code, because every isolation guarantee rests on that role's grants and a superuser passes them all. The timeouts are role settings, so every pool gets them, and the check is what makes a forgotten re-run visible. Sign-up is a setting the API owns; the client asks for it and fails closed. CI now fails on any advisory of a production dependency; its first run found two in our router, and we upgraded instead of writing an exception."
+
+**Περίληψη:** Στο stop 2 το API και ο worker ελέγχουν στην εκκίνηση τον χρήστη της βάσης: αν δεν είναι ο runtime ρόλος, αν είναι superuser ή αν λείπουν τα timeouts, δεν ξεκινούν (78). Τα timeouts είναι ρυθμίσεις του ρόλου και τα βάζει το `ops bootstrap`, που πρέπει να ξανατρέξει στη Neon πριν από το stop 4. Το web μαθαίνει από το `GET /auth/options` αν η εγγραφή είναι ανοιχτή και, αν η κλήση αποτύχει, κρύβει το link. Ο έλεγχος του `sslmode` στο `ops` μεταφέρεται στο stop 4. Το CI αποτυγχάνει σε κάθε advisory production εξάρτησης, και μια εξαίρεση χρειάζεται decision note. Η πρώτη εκτέλεση βρήκε δύο στο react-router, που διορθώθηκαν με αναβάθμιση.
+
+
+### 2026-12-07: stop 3, the image, Caddy and the supervisor
+
+**Status of this amendment:** built on `feat/going-public` (brief, notes N437 and N438); the owner's answers Q1 and Q2 of 2026-12-07 are recorded below. Accepted by the owner when this record is approved. Nothing is deployed and nothing is pushed to a registry.
+
+- **What it records:** how O1 A ("a small supervisor that stops the container when any child exits") is built (Q1), and how the image is run locally with the production settings while `sslmode=verify-full` stays required (Q2). **Unchanged:** D1 to D8, O1 to O4, and the decisions of the two amendments above. **Not in this stop, as the record places them:** the test that the image holds no secret (stop 4), the image deployed by its own digest (stops 4 and 5), the memory measured on the instance (stop 4; the local reading below is information only).
+- **Why it was needed:** O1 A names a supervisor but not which one, and the record says nothing about how the production refusal of a URL without `verify-full` meets a local database with no TLS.
+
+Everyday analogy: one shop, three staff (the doorman Caddy, the clerk API, the stock-room worker), and a shift manager (the supervisor) whose only rule is "if any one of us goes home, we all close the shop", so the street never sees a shop with its door open and nobody at the counter. When the landlord says "closing time" (SIGTERM), the manager tells all three at once; the doorman lets no new customer in but serves the ones inside, the clerk finishes the sale in hand, the stock-room worker puts down the box after the current one. For the rehearsal at home (the local run), the shop uses a practice lock and a practice key cut for that day only (the run's CA), so the door is really locked and really opened, never left on the latch.
+
+**The decisions (the owner, 2026-12-07):**
+
+1. **Q1 = A: tini as PID 1, and a bash supervisor** (`deploy/supervisor.sh`). It starts Caddy, the API and the worker, waits on all three with `wait -n`, and on the first exit (or on SIGTERM or SIGINT, which tini passes on) sends SIGTERM to the others and waits for them, with SIGKILL at `SHUTDOWN_TIMEOUT_MS` plus 5 s. The container exits with the code of the process that stopped it (a 0 becomes 1), or 0 after a SIGTERM that all three answered with 0. It refuses to start without `CADDY_TRUSTED_PROXIES` (78). **Options:** A (tini and bash, about 3 MB; chosen); B, a supervisor in TypeScript on Node, unit-testable but about 40 to 50 MB more on a 512 MB instance; C, s6-overlay, built for this, but a downloaded tarball and finish scripts for the halt. **Strongest argument against A:** shell signal handling is subtle and can be proven only by running the container; a bug there is exactly O1's half-dead container. **Why we accepted that risk:** the container tests kill each of the three processes in turn and send SIGTERM with a request in flight, and three mutations of the supervisor turn them red, two of which no unit test sees (brief, N438).
+2. **Q2 = A: a CA made for each run** signs certificates for a throwaway PostgreSQL 18.6 with TLS and for a Mailpit that requires STARTTLS; the container trusts that CA only through `NODE_EXTRA_CA_CERTS`, a file mounted at run time, never in the image. The production refusal stays as built in stop 2. **Options:** A (chosen); B, the container with `NODE_ENV=development`, which is not the production settings; C, a setting that skips the TLS check, rejected because it adds a bypass to production code. **Strongest argument against A:** test-only plumbing whose trust root differs from Neon's (ISRG Root X1); the image has no system CA folder, so Node's bundled store is the one that will check Neon's chain in stop 4. **The negative control:** the same container without the CA refuses to start (69), so `verify-full` is really checking.
+
+**Built, with its tests** (the evidence is in the brief, N438): the Dockerfile (three build stages, every base pinned by tag and digest, tini at an exact Debian version, the code owned by root and run as `node`); `deploy/assemble.sh` (dist/src only, no compiled test, no `dev/` folder, no declarations or maps); the Caddyfile (one origin, `/api` stripped, the five security headers on every response, `robots.txt`, immutable assets and an uncached page, no admin endpoint, no `Server` header); `pnpm image`, run locally and in CI's new `image` job; a browser check of the CSP through the container, which found that Zod 4 probes `Function("")` on its first parse and that the strict CSP reports it on every load, so the web app now turns the probe off (`z.config({ jitless: true })`, the first import of `apps/web/src/main.tsx`) instead of the policy allowing `unsafe-eval`.
+
+**Required tests of this ADR met here:** "The image holds `dist/src` and no `dist/**/dev/` and no tests (a check that fails if either is present)"; "The SPA's headers (CSP, HSTS, `Referrer-Policy: no-referrer`, `nosniff`) on the page, the scripts, the CSS and the fonts, against the container in CI" (the live site is stop 4's); "`robots.txt` disallows every path and the app's responses carry `X-Robots-Tag: noindex`"; "with O1 A, killing any of the container's three processes (Caddy, the API, the worker) stops the container, and SIGTERM to the container drains both Node processes within `SHUTDOWN_TIMEOUT_MS`"; "The container's graceful shutdown: SIGTERM to the container reaches Node, which drains and exits within `SHUTDOWN_TIMEOUT_MS`".
+
+The life of the container (source: [docs/diagrams/0016-container-lifecycle-sequence.mmd](../diagrams/0016-container-lifecycle-sequence.mmd)), a dated snapshot:
+
+```mermaid
+sequenceDiagram
+    %% ADR 0016 D6 and O1 A, built in going-public stop 3 (2026-12-07, notes N437 and N438; the owner's Q1 = A): the life of the one app container.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-07: stop 3".
+    autonumber
+    participant H as Host (Render, or docker locally)
+    participant T as tini (PID 1)
+    participant S as supervisor (deploy/supervisor.sh)
+    participant C as Caddy (:PORT)
+    participant A as API (127.0.0.1:3100)
+    participant W as Worker
+
+    H->>T: start the container (USER node, NODE_ENV=production, secrets from the environment)
+    T->>S: run the supervisor
+    alt CADDY_TRUSTED_PROXIES missing, or SHUTDOWN_TIMEOUT_MS not a number
+        S-->>H: exit 78, naming the setting (no process started)
+    end
+    S->>C: start (grace_period from SHUTDOWN_TIMEOUT_MS)
+    S->>A: start (identity check, warm-up, listen)
+    S->>W: start (identity check, then its queues)
+    Note over S: wait -n on the three pids
+
+    alt one process exits on its own (a crash, or 78 or 69 at start)
+        A-->>S: exited with code N (any of the three)
+        S->>C: SIGTERM
+        S->>W: SIGTERM
+        C-->>S: exit 0 after in-flight requests
+        W-->>S: exit 0 after running jobs
+        S-->>T: exit N (0 becomes 1)
+        T-->>H: the container stops with N, and the host restarts it
+    else the host stops the container
+        H->>T: SIGTERM
+        T->>S: SIGTERM (forwarded)
+        S->>C: SIGTERM
+        S->>A: SIGTERM
+        S->>W: SIGTERM
+        Note over C,A: Caddy accepts no new connection and waits for the active ones, and the API closes its server after in-flight requests, then its database
+        Note over W: the worker stops taking jobs, lets running ones finish within its share of the limit, then closes its database
+        C-->>S: exit 0
+        A-->>S: exit 0
+        W-->>S: exit 0
+        S-->>T: exit 0 when all three exited 0, otherwise 1
+        T-->>H: the container stops
+    end
+    Note over S: at SHUTDOWN_TIMEOUT_MS + 5 s, whatever still runs gets SIGKILL (and the exit code is not 0)
+```
+
+How the supervisor decides (source: [docs/diagrams/0016-supervisor-flowchart.mmd](../diagrams/0016-supervisor-flowchart.mmd)), a dated snapshot:
+
+```mermaid
+flowchart TD
+    %% ADR 0016 O1 A, built in going-public stop 3 (2026-12-07, notes N437 and N438): how the supervisor decides to stop the container, and with which exit code; the owner's choice of tini and bash (Q1 = A).
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-07: stop 3".
+    start(["tini starts deploy/supervisor.sh"]) --> settings{"CADDY_TRUSTED_PROXIES set,<br/>SHUTDOWN_TIMEOUT_MS a number?"}
+    settings -->|"no"| refuse["exit 78, naming the setting"]
+    settings -->|"yes"| launch["start Caddy, the API and the worker<br/>log each pid"]
+    launch --> wait{"wait -n: what ended the wait?"}
+    wait -->|"SIGTERM or SIGINT"| term["SIGTERM to all three<br/>start the deadline"]
+    wait -->|"a process exited"| own["record its code N<br/>SIGTERM to the other two<br/>start the deadline"]
+    term --> drain{"all three exited<br/>before the deadline?"}
+    own --> drain2{"the other two exited<br/>before the deadline?"}
+    drain -->|"no"| kill1["SIGKILL what is left"] --> nonzero["exit 1"]
+    drain -->|"yes"| clean{"all three exited 0?"}
+    clean -->|"yes"| zero["exit 0"]
+    clean -->|"no"| nonzero
+    drain2 -->|"no"| kill2["SIGKILL what is left"] --> withn
+    drain2 -->|"yes"| withn{"N is 0?"}
+    withn -->|"yes: an unexpected clean exit is still a failure"| one["exit 1"]
+    withn -->|"no"| n["exit N<br/>(137 after a SIGKILL, 78 or 69 at start)"]
+```
+
+How the image is checked (source: [docs/diagrams/0016-image-check-sequence.mmd](../diagrams/0016-image-check-sequence.mmd)), a dated snapshot:
+
+```mermaid
+sequenceDiagram
+    %% Going-public stop 3 (2026-12-07, notes N437 and N438; the owner's Q2 = A): how `pnpm image` (tools/src/image) runs the production image locally and in CI's image job, with verify-full kept.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-07: stop 3".
+    autonumber
+    participant K as pnpm image (tools/src/image)
+    participant D as Docker
+    participant P as PostgreSQL 18.6, TLS (throwaway, alias db)
+    participant M as Mailpit, STARTTLS required (alias mail)
+    participant I as The image (one container)
+    participant B as Chromium (apps/web/e2e-image)
+
+    K->>D: docker build (the Dockerfile, every base pinned by digest)
+    K->>D: list /app in the image: dist/src only, no test, dev or spike, and USER node
+    K->>D: openssl in the postgres image: a CA for this run, certificates for db and mail
+    K->>P: start with ssl=on, its certificate and key (mounted, then installed for the postgres user)
+    K->>M: start with its certificate, STARTTLS required
+    Note over K: every password generated now (rule 15), passed to docker as -e NAME, never on a command line
+    K->>I: ops bootstrap, then ops migrate, from the image, over sslmode=verify-full, the CA mounted as NODE_EXTRA_CA_CERTS
+    K->>I: start with the production settings, the CA mounted (never in the image), --memory 512m --cpus 0.1
+    I->>P: the identity check over verify-full (the certificate checked against the CA)
+    K->>I: the headers and routes, through Caddy
+    K->>I: forgot-password for a user inserted in P
+    I->>M: the worker sends the email over STARTTLS (the certificate checked)
+    K->>B: run the CSP spec against the container
+    B->>I: /login, its script, stylesheet, fonts and /api/auth/options: no violation, and the control's inline script is blocked
+    K->>I: RSS of each process at rest and under 12 logins (information only, stop 4 measures on Render)
+    K->>I: a login half sent, then SIGTERM, then the rest: answered 401, then all three exit 0
+    K->>I: three new containers: SIGKILL to Caddy, the API, the worker in turn: each stops the container with 137
+    K->>I: refusals: a superuser URL (78), no CA so verify-full fails (69), no CADDY_TRUSTED_PROXIES (78)
+    K->>D: remove the containers, the network and the certificates
+```
+
+This stop also updated the living source `ci-pipeline.mmd` (the `image` job); its current copy is in the brief.
+
+**How I'd explain this in an interview:** "The free host gives me one container, so Caddy, the API and the worker share it, under a short bash supervisor behind tini. Its one rule is that if any process exits, the whole container stops, because a container that answers HTTP while its worker is dead is worse than one that restarts. I didn't trust the script by reading it: the check kills each process in turn and asserts the container stops with the right code, and it sends SIGTERM while a login request is half-sent and asserts that the login is still answered. To run the image locally with the real production settings, I kept the rule that the database URL must verify the server's certificate, and made a throwaway CA for each run instead of switching TLS off; without that CA the container refuses to start, which is the proof that the check is real."
+
+**Περίληψη:** Στο stop 3 χτίστηκε το production image: ένα container με Caddy, API και worker, με tini ως PID 1 και έναν supervisor σε bash που σταματά όλο το container αν βγει οποιαδήποτε διεργασία (Q1 A). Τοπικά το image τρέχει με τις production ρυθμίσεις, με TLS PostgreSQL και Mailpit με STARTTLS, και με ένα CA που φτιάχνεται για κάθε run και δεν μπαίνει ποτέ στο image (Q2 A). Το `verify-full` μένει υποχρεωτικό. Χωρίς το CA το container δεν ξεκινά, άρα ο έλεγχος είναι πραγματικός. Ο έλεγχος για secrets στο image και η μέτρηση μνήμης στο Render μένουν για το stop 4.
+
+### 2026-12-08: stop 7, email through Resend's HTTP API, and no domain for now (D2 revised)
+
+**Status of this amendment:** built on `feat/going-public` (brief, notes N440 and N441); the owner's decisions of 2026-12-08 are recorded below. Accepted by the owner when this record is approved. Nothing is deployed; the only new resource is the owner's Resend account (Free plan, no payment method) with one key, `saas-worker-local`, limited to sending.
+
+- **What it revises:** D2 (a custom domain, bought by the owner), which the owner reverses for now; O4 A's "on the custom domain" (the landing page goes to GitHub Pages' own address); the stop 7 item "the DNS records shown with `dig`", which falls away with the domain. **Unchanged:** D1 as amended, D3, D4, D6, D7, D8, O1 to O3, and the decisions of the amendments above. **Built here:** decision 4 of the 2026-12-04 amendment (email through a provider's HTTP API behind `Mailer`) and its required test, "the worker's mail check at start: a wrong API key exits 69 and takes no job".
+- **Why it was revisited:** the owner's decision of 2026-12-08: this project will get its own domain later, separate from the owner's portfolio, once the CV projects are done; until then production runs on Render's `onrender.com` address and email uses a provider's built-in test sender. The record's reason for D2 was email from our own address with SPF, DKIM and DMARC (D2 A), and option B already named the cost of the host's address: "no real email and the URL is tied to the vendor".
+
+Everyday analogy: the shop opens without a street address of its own. It trades from a stall in a market whose organiser has registered every stall as its own lot (the Public Suffix List), so the neighbouring stalls cannot reach into its till (the cookie and the CSRF check hold). Its letters go through a courier (Resend) that fills in a form at a counter (an HTTPS request), because the market has no post box for the shop's own van (Render blocks SMTP). Until the shop has its own address, the courier lends its return address and agrees to deliver only to the shop's owner. Before the shop opens each morning, the clerk shows the courier the delivery card (the key check), which proves the card works and that it is only a delivery card, not the key to the courier's office.
+
+**The decisions (the owner, 2026-12-08):**
+
+1. **D2 revised: no domain for now.** The app lives at its `onrender.com` address, the landing page at `<user>.github.io/<repository>` (confirmed by the owner), and email comes from Resend's test sender `onboarding@resend.dev`. Adding the project's domain later is a landing row (`APP_BASE_URL`, DNS, the verified sender, SPF, DKIM, DMARC, and the landing page moved to it).
+2. **The provider: Resend.** **Options** (read on the web on 2026-12-08; brief, N440): **A, Resend**: the test sender delivers only to the account's own address (403 `validation_error` for anyone else), 100 emails a day and 3,000 a month on Free, a JSON API, an `Idempotency-Key` header kept 24 hours, keys limited to sending, and documented error names that let a key be checked without sending. **B, Mailgun's sandbox domain**: up to 5 authorised recipients, 100 a day, but `multipart/form-data`, no idempotency key, "1 API key" on Free and no documented read check for a sending key, so the check at start would need the account's full-access key. MailerSend's trial domain was excluded first: 100 emails one time only, deleted after 30 days unused. **Recommendation: A. Strongest argument against:** Resend delivers only to the owner's address, where Mailgun allows five, so an invitation or a password reset for anyone else fails permanently until the project has a domain; and the key check rested on a status read from the general errors table, not from the endpoint's own page, so it was proven against the real API before anything was built on it (below).
+3. **Q1 = A: production accepts the `http` transport only.** Render's free web services block outbound SMTP ports (N430), so production refuses `smtp` and `memory`; development, the tests and e2e keep SMTP on Mailpit, and `pnpm image` sends to a fake provider over HTTPS signed by the run's CA. **Recorded as the owner asked:** nodemailer stays in the image as code production never runs, with its advisory history (33 advisories, N435); a landing row revisits it at the hardening step. The options were A (chosen), B (production accepts `http` or SMTP over TLS: a path that cannot work on Render, and an image check that does not test the production transport) and C (remove SMTP and nodemailer: the dependency gone, but a new fake for development and e2e, whose journey reads Mailpit). **Strongest argument against A:** the dead code and its advisory history stay in the image.
+4. **The key check at start** (the landing row "A wrong SMTP login (535)", restated for an HTTP API by N424 F5): `GET /domains` sends nothing; 401 `restricted_api_key` (a key limited to sending) lets the worker start; a refused key or a provider that cannot be reached exits 69 (the record's code: restartable, and with O1 A the container stops); a missing or malformed key exits 78 from the environment check. **My addition, for the owner to see (N441):** a full-access key (200) exits 78, the way the startup identity check refuses a superuser: a key that can read, change or delete the provider account is not the worker's to hold.
+
+**The cookie and CSRF on `onrender.com`** (the owner's question): `onrender.com` is on the Public Suffix List (line 15912 of the list read on 2026-12-08, Render's own private entry; `github.io` too), so each service's address is a site of its own: no other Render customer's app can set a cookie that reaches ours, `SameSite=Lax` applies against them, and their requests carry `Sec-Fetch-Site: cross-site`, which CSRF layer 1 refuses on every method but GET, HEAD and OPTIONS. The `__Host-sid` cookie (Secure, `Path=/`, no `Domain`, the prefix required in production by `packages/shared/src/auth-policy.ts`) and layer 2's session-bound token are unchanged; only `APP_BASE_URL` names the new origin. The landing page's wake request is a GET (N424 F8).
+
+**The two probes against the real API** (2026-12-08, the key read from `~/.saas-secrets` inside each process and never printed): **(1) the key check**, `GET /domains`: the real key 401 `restricted_api_key`; the same key with its last character changed 400 `validation_error` "API key is invalid"; a random key 400 the same; no header 401 `missing_api_key`; no answer echoed a key. **(2) the send**, to Resend's test address `delivered@resend.dev` (no person): the transport's exact request, with a `Message-ID` header and an `Idempotency-Key`, was accepted (200 with an id); sent again with the same key, 200 with the same id (not sent twice); one send through the compiled `createHttpMailer` was accepted.
+
+**Risks, recorded as the owner asked, each cleared by the project-domain landing row:** (R1) **the test sender is for testing only**: Resend says the `resend.dev` domain "is only available for testing purposes", and Resend may change it; production depends on it until the domain row. (R2) **mail reaches only the owner's address**: an invitation to a real person or a reset for any other account dead-letters (403, permanent). With sign-up off (D4) and demo invitations sending no email (D3), few emails are sent. **Also recorded:** a revoked or wrong key makes the container exit 69 at every start, so Render restarts it in a loop with the site down (the trade the 535 row chose: loud, not silent); and the worker's resident memory at rest read 111.7 MiB in the stop's image run against about 99 MiB in stop 3's (information only, measured on the instance in stop 4).
+
+**Built, with its tests** (the evidence is in the brief, N441): `packages/core/src/mail/http.ts` (`createHttpMailer`, `checkHttpMailKey`, and the classification of every answer: 429, 408, 5xx, 409 `concurrent_idempotent_requests` and no answer transient; every other 4xx permanent; no text of an answer kept, the key only in the `Authorization` header, redirects refused, a time limit); `packages/core/src/mail-key-gate.ts` (`mailKeyExitCode`); the worker's environment (`MAIL_TRANSPORT=http`, `MAIL_API_KEY`, `MAIL_API_URL`; production refuses `smtp` and `memory` and an `http` URL); the check in `apps/worker/src/main.ts` after the identity check; the compiled worker against a fake API (`packages/db/test/worker-mail-key-startup.test.ts`: the control takes a queued job, a wrong key exits 69 and leaves it `created`, a full-access key 78, no API 69, no key 78); `pnpm image` with a fake provider over HTTPS and a fourth refusal (a wrong key, 69).
+
+The worker's mail key check and one email (source: [docs/diagrams/0016-mail-http-sequence.mmd](../diagrams/0016-mail-http-sequence.mmd)), a dated snapshot:
+
+```mermaid
+sequenceDiagram
+    %% ADR 0016, amended 2026-12-08 (going-public stop 7, notes N440 and N441; the owner's choice of Resend, Q1 = A, and D2 revised): the worker's
+    %% mail key check at start and one email through Resend's HTTP API, from the test sender, until the project has its own domain.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-08: stop 7".
+    autonumber
+    participant W as Worker (apps/worker main.ts)
+    participant G as mailKeyExitCode (@saas/core)
+    participant T as HTTP transport (packages/core/src/mail/http.ts, fetch)
+    participant R as Resend API (MAIL_API_URL, https in production)
+    participant Q as pg-boss (email.send)
+
+    Note over W: loadEnv: production accepts MAIL_TRANSPORT=http only (memory and SMTP refused, Render blocks SMTP ports), MAIL_API_KEY required, MAIL_API_URL https. Missing or malformed: exit 78, the value never printed
+    Note over W: then the startup identity check (stop 2)
+    W->>G: before jobWorker.start()
+    G->>T: checkHttpMailKey: sends nothing
+    T->>R: GET /domains, Authorization Bearer key, User-Agent saas-platform-worker, redirects refused, time limit
+    alt 401 restricted_api_key (a key limited to sending, the real API's answer on 2026-12-08)
+        R-->>T: 401
+        T-->>G: "sending"
+        G-->>W: start
+        W->>Q: take jobs
+    else 200 (a full-access key)
+        R-->>T: 200
+        G-->>W: exit 78, "MAIL_API_KEY can do more than send email": least privilege
+    else refused (400 validation_error, 401 missing_api_key, 403 suspended_api_key) or no answer (refused connection, time-out, 5xx)
+        R-->>T: the error's name and status, or nothing
+        G-->>W: exit 69, "worker failed to start" with the code and the status, never the key: the supervisor stops the container (O1 A)
+    end
+
+    Q->>W: an email.send job (the transaction already closed)
+    W->>T: send(message with Message-ID from the job id)
+    T->>T: assertSendable: the same guard as SMTP (a plain ASCII address, no CR or LF in the subject, string bodies)
+    T->>R: POST /emails, JSON from onboarding@resend.dev, to, subject, text, html, headers Message-ID, Idempotency-Key = Message-ID
+    alt 200 with an id
+        R-->>T: accepted
+        T-->>W: resolved: "email sent"
+    else 429, 408, 5xx, 409 concurrent_idempotent_requests, or no answer
+        R-->>T: transient (code = the name, responseCode = the status)
+        T-->>Q: rethrown: pg-boss retries, and the same Idempotency-Key means a lost answer is not sent twice (24 h)
+    else any other 4xx (a refused key, a body refused, 403: the test sender reaches only the owner's own address)
+        R-->>T: permanent
+        T-->>Q: MailRejectedError: the dead-letter queue, no retry
+    end
+    Note over T,R: No text of an answer is kept (Resend's 403 quotes the recipient), and the key is only in the Authorization header
+    Note over W,R: Until the project has its own domain (a landing row), mail comes from the test sender and reaches only the owner's address (D2 revised, N440)
+```
+
+This stop also updated the living sources `0016-hosting-decision.mmd`, `0016-deployment-topology.mmd`, `0016-image-check-sequence.mmd`, `jobs-worker-lifecycle.mmd`, `jobs-email-flow.mmd`, `local-services.mmd` and `ci-pipeline.mmd`; their current copies are in the brief (and `local-services` and `ci-pipeline` also in `docs/local-development.md`).
+
+**Sources of this amendment** (read on 2026-12-08): resend.com/pricing, resend.com/docs/knowledge-base/403-error-resend-dev-domain, …/dashboard/api-keys/introduction, …/api-reference/errors, …/api-reference/emails/send-email, …/dashboard/emails/idempotency-keys, …/api-reference/introduction, resend.com/legal/acceptable-use; mailgun.com/pricing, documentation.mailgun.com (sandbox domains, API keys, send messages, API overview), mailgun.com/legal/aup; mailersend.com/help/sandbox-mode-and-the-professional-trial; publicsuffix.org/list/public_suffix_list.dat.
+
+**How I'd explain this in an interview:** "The free host blocks SMTP, so the worker sends through Resend's HTTP API with plain `fetch`, behind the same mail interface and the same header-injection guard as before. Two details matter. A retried job sends the same idempotency key, derived from the job id, so a send whose answer was lost is not repeated. And before the worker takes a job it checks its key without sending anything: Resend answers a send-only key on a read endpoint with a specific 'restricted' error, which proves the key works and that it can only send; a wrong key stops the worker with a restartable exit code, and a full-access key is refused like a superuser database URL. I proved that behaviour against the real API with the real key and a deliberately wrong one before building on it. There is no domain yet, so mail comes from the provider's test sender and reaches only my address; that is a recorded risk with a landing row to add the domain later."
+
+**Περίληψη:** Ο owner αποφάσισε να μην αγοραστεί domain τώρα (το D2 αναθεωρείται): η εφαρμογή μένει στο `onrender.com`, που είναι στο Public Suffix List, οπότε το cookie `__Host-` και το CSRF ισχύουν όπως είναι, και το landing page πάει στο `github.io`. Το email στέλνεται μέσω του HTTP API του Resend, με `fetch`, από τον δοκιμαστικό αποστολέα, και φτάνει μόνο στη διεύθυνση του owner, κάτι που καταγράφεται ως ρίσκο μαζί με το ότι ο αποστολέας είναι μόνο για δοκιμές. Η παραγωγή δέχεται μόνο HTTP (Q1 A), και το nodemailer μένει στο image ως κώδικας που δεν τρέχει, με landing row για το hardening. Στην εκκίνηση ο worker ελέγχει το key χωρίς να στείλει τίποτα: λάθος key δίνει 69, key με πλήρη πρόσβαση δίνει 78. Και τα δύο αποδείχθηκαν πρώτα στο πραγματικό API.
+
+### 2026-12-09: stop 4, the publish workflow, the image's secret scan and the memory log
+
+**Status of this amendment:** built on `feat/going-public` (brief, notes N444 and N445); the owner's answers Q1 to Q7 of 2026-12-09 are recorded below. Accepted by the owner when this record is approved. **Nothing is pushed or deployed by this commit:** the first tag, the package, the Neon migration and the Render service follow it, one owner step at a time, and their measurements go in a second amendment.
+
+- **What it records:** how the image reaches GHCR (Q1), where `ops bootstrap` and `ops migrate` run for the first deploy (Q2, **a departure from the stops table**), where each process's memory comes from on a free instance with no shell (Q3), and what moves out of stop 4 (Q5, Q6). **Unchanged:** D1 to D8, O1 to O4, and the decisions of the amendments above.
+- **Why it was needed:** the record said the image is "a public GHCR package deployed by digest" and "proven to hold no secret before it is pushed", but not what pushes it or how the proof runs; and two of its stop 4 items cannot run from this branch: a `workflow_dispatch` runs only when "the workflow file exists on the default branch" (N444), and an environment limited to `main` is not readable from `feat/going-public` (N444).
+
+Everyday analogy: the parcel is packed in a sealed room (the runner), X-rayed before it leaves (the scan), and the X-ray machine is first shown a test parcel with a knife in it, so a broken machine cannot wave a real parcel through. Only then does the courier get the key to the depot (the job's token), for that one trip. The depot gives a receipt with the parcel's fingerprint (the digest), and the shop (Render) is told to collect that fingerprint, never "the latest parcel".
+
+**The decisions (the owner, 2026-12-09):**
+
+1. **Q1 = A: `publish-image.yml`, started by a pushed tag `image-*`.** One job, the only place in the repository that may write a package (`contents: read`, `packages: write`; the workflow itself has none); the actions pinned to ci.yml's SHAs; the checkout keeps no credential. Build, then `pnpm image:scan`, then log in with the job token on standard input, push by commit SHA (never `latest`), log out, and print the digest. **Confirmed in GitHub's docs first, verbatim** (2026-12-09): "Each workflow run will use the version of the workflow that is present in the associated commit SHA or Git ref of the event", and `push` "includes workflows that are not merged into the default branch"; also "Events will not be created for tags when more than three tags are pushed at once" (one tag at a time). **Options:** A (chosen); B, `workflow_dispatch`, which would need a pull request to `main` before stop 10; C, a push from the operator machine with a classic token holding `write:packages`, which reaches every package of the account (N429's reason against it). **The strongest argument against A:** a tag is a public ref, and anyone can read which commit was published; nothing secret is in that.
+2. **Q2 = A: `ops bootstrap` and `ops migrate` from the operator machine** over `verify-full`, each secret read only inside its command (as in stop 1, N431), announced to the owner just before. **A departure from the record, kept on the record as the owner asked:** the Actions migrate, its environment limited to `main` and `ops`'s `sslmode` check move to stop 5. **The reason:** the environment limited to `main` is what keeps the migration secret's reach narrow; making it readable from this branch would widen it, and stop 5 runs on `main`, where the narrow rule holds.
+3. **Q3 = B: each Node process logs its memory every 60 s** (`startMemoryLog` in `@saas/core`: `rssMiB`, `heapUsedMiB`, `externalMiB`, once at start and then on a timer that is unref'd, so it never keeps a process alive or delays a shutdown; a child-process test proves the process exits at once with the real 60 s interval). **The caveat:** resident size counts the pages the processes share (the Node binary, the libraries) once per process, so the sum is an upper bound; the container's total (Render's Metrics) is what the 512 MB limit counts.
+4. **Q4:** a new Resend key, `saas-worker-production`, with Sending access (never the local one).
+5. **Q5:** the live `__Host-` cookie check moves to stop 6 (no account exists on the live site until the demo).
+6. **Q6:** the image's CSP browser spec runs against the live URL; the full journey cannot run there (sign-up is off and there is no Mailpit), so the landing row's "journey run once against the hosted build" stays open.
+7. **Q7:** the cold start broken down coarsely from the log's timestamps; where the data cannot support moving a phase after `listen`, it is recorded as undecided with what would decide it, never guessed.
+
+**The secret scan, as built** (`tools/src/image/secret-scan.ts`, `pnpm image:scan <image>`, run by the publish job before any login and by `pnpm image` locally and in CI's `image` job):
+
+- **The scanner is the CI scanner:** the same Gitleaks image pinned by digest (a test compares it with ci.yml's), `--network none`, `--cap-drop ALL`, `no-new-privileges`, read-only mounts, `--redact`, always at `info` level, with `--verbose` so a finding names its rule and file.
+- **What it reads:** `docker save`, then every layer unpacked to a plain `.tar` and the image's config. **Found while building:** Docker 29 saves gzip-compressed layers with no extension, and Gitleaks skips them as binary: the first scan "passed" after reading 19.9 KB of a 28 MB image. Hence the unpacking, `--max-archive-depth 2` (Gitleaks then reads every file inside each layer tar), and a guard that fails under 10 MB read.
+- **Three judges besides Gitleaks:** the environment's names against an allow-list (names only, never a value); every file name of every layer against forbidden names (`.env*`, keys and keystores, `.ssh`, `.npmrc` and other credential files, `.git`, histories), with one exemption: npm's own empty `.npmrc`, at size 0 only; and the image config through Gitleaks.
+- **A control before every scan:** an image derived from the one being scanned, with a planted AWS-shaped key and a password inside a URL (fresh random values each run, N84) in a file deleted in a later layer, a planted `.env`, and a planted environment name. The control must be caught on all four, with no planted value in the output, or the real scan does not run. It proves that the default rules and our `url-credentials` rule fire through the image configuration, and that a deleted file is still read.
+- **The image's own entries** (`deploy/gitleaks-image.toml`, which extends `.gitleaks.toml`): one, built from the only finding on the whole image: `generic-api-key` on the line that sets the C++ constant `kApiTaggedSize` to another constant, in Node's public header `usr/local/include/node/v8-internal.h`, allowed for that file AND that pattern only. A test fails on any entry that is not one file inside a layer and one anchored pattern.
+
+**Added 2026-12-09, after the commit above: the scan fails closed (the owner's option A; brief, N445 (9)).** Before the first tag, the owner asked for proof that a scan crash blocks the push. A crash did (any error exits 1, and the push step runs only after the scan succeeds), but a probe showed that **Gitleaks logs `ERR` for a file it cannot read, skips it, and still exits 0 with "no leaks found"**, and the real image already gave 14 such lines: 13 symlinks, and Debian's `var/lib/dpkg/alternatives/builtins.7.gz`, 83 bytes of plain text that had never been scanned. **Options:** A (chosen), any `ERR`, `WRN` or `FTL` line fails, excused only by the entry's tar header (a symlink; a hardlink only when its target is a regular file of the same layer), text under a compressed name copied as text, the tar reader refusing an entry past the end and a missing end block, and every blob checked against its digest; B, an exact list of the 14 paths, which leaves the dpkg file unscanned; C, record and accept. **The strongest argument against A:** more code on the security path. **Why A's extra code fails closed** (the owner's words): a wrong copy only scans a file twice, and a missed copy leaves Gitleaks's `ERR` unexcused, so the scan fails. **Found while building it:** Gitleaks opens any path that merely contains `.gz` as gzip, so the first copies (`notes.gz.txt`) gave `ERR` themselves and the scan failed, as designed; each copy's name now has every dot turned into `_`, and two names that map to one copy are refused. On the image, the scan now reads 83 bytes more (the dpkg file) and excuses 13 symlinks and 1 copy. The diagram below is the snapshot approved with the commit before; the living source is updated.
+
+**Added 2026-12-09, after the commit `af784da`: a runtime base with no package manager (the owner's option A for the minimatch finding; brief, N445 (10)).** Before the first tag, the owner had the open Dependabot alerts checked against the image. One was in it and unpatched: minimatch 10.2.5, inside the npm 11.19.1 that the Node base image ships (`/usr/local/lib/node_modules/npm`), not from our lockfile and never run in production (GHSA-g3hv-75wg-m249 covers `<11.0.1`, GHSA-c859-jr93-m5j4 `<=11.0.7`). **Options:** A (chosen), a final stage `FROM` Debian slim with only the `node` binary; B, delete the tools in a last layer (they stay in the published base layer, where any layer scanner still sees them); C, accept and record; D, wait for a Node image whose npm bundles a patched minimatch. **Why A over C** (the owner's words): a public image should scan clean; tools that never run in production don't ship; it removes the unverified yarn question. **The strongest argument against A:** the image leaves the official Node runtime image, so its conventions (the user, `PATH`, `NODE_VERSION`) become ours to keep, the slim base must provide every library `node` needs, and a Node update now moves two pins that must stay on one Debian release. **Built:** `debian:bookworm-20261123-slim` pinned by digest (pushed 2026-11-24, read on 2026-12-09: 15 days, the Node pin's 14-day rule), Debian 12.15 and glibc `2.36-9+deb12u14`, as in `node:24.22.0-bookworm-slim`; the final stage copies only `/usr/local/bin/node`, makes the user `node` at uid and gid 1000 and installs tini as before; the image no longer sets `NODE_VERSION` or `YARN_VERSION`, and the environment allow-list lost both. **Checked:** the Dockerfile (both pins, one release, the stated age, the final `FROM`, exactly one `COPY` from the Node image, uid 1000); in `pnpm image`, the release, glibc and `node --version` read from the image and from the Node image, Node's own argon2 (`node:crypto`, no native module: N200) run in the image through the app's password module, and no npm, npx, corepack, yarn or pnpm in any layer, from the scan's layer listing. **Measured:** 420.2 MB (464.1 MB before), ready after 47.8 s (47.1 s), the worker at rest 111.0 MiB (111.6 MiB); minimatch, npm, corepack and yarn absent. **The image's allow-list entry** for Node's C++ header matched nothing once the headers were no longer copied, and no file of the image holds the constant; the owner had it removed in this commit (stop 9's rule, N442: every entry proven needed), so `deploy/gitleaks-image.toml` now extends the repository's rules with no entry of its own, and the scan of the image is clean without it. **A correction of the text above:** when the control misses a plant, the real scan still runs and the scan fails (`return controlOk && ...`); the sentence "or the real scan does not run" was wrong from the first commit, though the outcome (exit 1, no push) was always the same.
+
+**Added 2026-12-11, after the first deploy: a cold start survives one slow connection, and a failed start says which check failed and why (the owner's fixes 1 A and 2 A; brief, N445 (11)).** The first deploy's worker exited 69 on its first start: its first database connection reached pg's 10 s connect deadline (a plain `Error` with no code, so the line said only `errorClass: "Error"`), and Render's restart on the same instance was ready in 26 s. Why that first start was slow is not determined (N445 (11), an open observation). The fix treats the symptom, which the owner accepted knowing that: (1) the startup database check (API and worker) and the worker's mail key check try a **network** failure again (`timeout`, `refused`, `reset`, `dns`) within a budget, with a warn line before each new attempt; an HTTP answer of the mail provider, TLS, an authentication refusal, a cause not known and every 78 (a check that returns problems) are never tried again. (2) Every start-failure line keeps its fixed message and gains `check`, `cause` (a closed list derived from the error's code, class or pg's fixed text, never logged from the message) and `elapsedMs`; each process logs `startup phase` lines with `elapsedMs` since the process started; a stop signal during the start logs "start interrupted by shutdown" and exits 0. **The budgets, against Render's health checks** (docs.render.com "Health checks", read 2026-12-11): with a path set, a check succeeds "if the instance responds with a `2xx` or `3xx` status code within five seconds"; a running instance that fails "consecutive health checks for 60 seconds" is restarted; no startup grace is documented, nor whether that rule applies before a new or a woken instance first passes, so it is assumed to count from the container's first second, with 10 s kept for the probe's interval and timeout. The API's first connection came at about 22 s on the first deploy and the rest of its start takes about 3 s, so its budget B must satisfy 22 + B + 3 <= 50: two attempts of at most 10 s, 2 s apart, 22 s (worst case: listening at about 47 s). The worker is not health-checked: four attempts in 60 s (back-offs 1, 2, 4 s), 47 s at worst; the mail key check the same, with its own deadline at start lowered from 30 s to 10 s (sending keeps 30 s). **The strongest argument against, kept:** a real outage is reported after up to 47 s instead of 10 s, and the cause of the slow first start is still unknown; the phase lines exist to find it at the next cold start. The Health Check Path `/api/health` (fix 3) is a dashboard setting, not code. This amendment's diagram is the dated snapshot and is unchanged; the living sources `0016-startup-identity-sequence.mmd`, `0016-mail-http-sequence.mmd`, `0013-api-startup.mmd`, `jobs-worker-lifecycle.mmd` and `core-process-lifecycle.mmd` show the retry and the phases.
+
+**Required tests of this ADR met here:** "the image holds no secret, before it is pushed" (ADR 0016's amendment of 2026-12-07, N437): the control and the scan above, in CI's `image` job on every pull request and in the publish job before the push; the publish workflow's policy (`tools/test/publish-image-workflow.test.ts`, with a negative control for each point).
+
+How the image reaches GHCR (source: [docs/diagrams/0016-image-publish-sequence.mmd](../diagrams/0016-image-publish-sequence.mmd)), a dated snapshot:
+
+```mermaid
+sequenceDiagram
+    %% ADR 0016, going-public stop 4 (2026-12-09, notes N444 and N445; the owner's Q1 = A): how the production image reaches GHCR, scanned for secrets before it leaves the runner, and deployed by digest.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-09: stop 4, the publish workflow".
+    autonumber
+    participant O as Owner
+    participant G as GitHub (tag push)
+    participant J as Job publish (contents read, packages write)
+    participant S as pnpm image:scan (tools/src/image/secret-scan.ts)
+    participant L as Gitleaks v8.30.1 (pinned by digest, no network)
+    participant R as GHCR (ghcr.io)
+    participant RD as Render (the owner's dashboard)
+
+    O->>G: push one tag image-* on a commit of the branch
+    Note over G: the run uses the workflow file of the tagged commit, also off the default branch (GitHub's docs, N444)
+    G->>J: start, no workflow-wide permission, actions pinned to ci.yml's SHAs, checkout keeps no credential
+    J->>J: pnpm install --frozen-lockfile, then docker build with the source and revision labels
+    J->>S: the built image, BEFORE any login
+    S->>S: control: a derived image with a planted key, a password in a URL, a .env and an environment name, deleted or set above the real layers
+    S->>L: every layer of the control, unpacked as plain tar files, redacted, verbose, info level
+    L-->>S: the planted key (a default rule) and the password (our URL rule) found
+    alt any of the four plants not caught, or a planted value in the output
+        S-->>J: FAIL, the scanner is not trusted
+        J-->>O: the run fails, nothing is pushed
+    else the control caught all four
+        S->>S: the image: its environment names against the allow-list, every file name of every layer
+        S->>L: every layer and the config, with deploy/gitleaks-image.toml (the repository rules plus one narrow entry)
+        alt a finding, a forbidden name, an unknown variable, or under 10 MB of text read
+            L-->>S: the rule and the file, never the value
+            S-->>J: FAIL
+            J-->>O: the run fails, nothing is pushed
+        else clean
+            S-->>J: PASS
+            J->>R: docker login with the job token on standard input
+            J->>R: push ghcr.io/(owner)/(repository):(commit SHA), never latest
+            R-->>J: the digest
+            J->>R: docker logout
+            J-->>O: the digest in the run's summary
+        end
+    end
+    O->>R: before the package is made public: re-read that it cannot be made private again and when a version can be deleted, then make it public
+    O->>RD: the web service from ghcr.io/(owner)/(repository)@sha256:(digest), never by tag
+    RD->>R: pull by digest, no credential (a public package)
+```
+
+This stop also updated the living sources `0016-deployment-topology.mmd`, `0016-image-check-sequence.mmd`, `0013-api-startup.mmd` and `core-process-lifecycle.mmd`; their current copies are in the brief.
+
+**Risks, recorded:** (R1) **the package's visibility on its first push is not certain**: GitHub's docs disagree (N444), and the repository is public, so the first push may make the package public at once. The owner therefore re-reads the package docs (whether a public package can be made private again; when a version can be deleted) **before pushing the first tag**, not after. (R2) The scan matches patterns and entropy, like the repository's (ADR 0017): a secret in a shape no rule knows passes; every secret the image runs with comes from Render's environment at run time, never from the build. (R3) The job token can write every package of this repository for the run's length; the token appears in one step, on standard input.
+
+**Sources of this amendment** (read on 2026-12-09): docs.github.com "Workflows" (section "Workflow triggers") and "Events that trigger workflows" (`push`), quoted verbatim above; GitHub Packages' pages on deleting a package version and on a package's visibility, read for the plan and re-read verbatim by the owner before the first tag (N444); Gitleaks v8.30.1 (`dir`, `--max-archive-depth`, `[extend]`), checked by running it.
+
+**How I'd explain this in an interview:** "The image is published by a tag-triggered workflow whose one job is the only thing allowed to write a package. Before it logs in, it scans every layer for secrets, and the first scan taught me something: Docker 29 saves compressed layers, Gitleaks skipped them as binary, and a 28 MB image 'passed' after 20 KB were read. So the scan now unpacks the layers, fails if it read too little, and before each run it must catch secrets planted in a throwaway image, including one in a file deleted in a later layer. A scanner that is never shown a failure is a scanner you cannot trust."
+
+**Περίληψη:** Το image ανεβαίνει στο GHCR από ένα workflow που ξεκινά με tag `image-*` (επιβεβαιώθηκε στα docs ότι τρέχει το workflow του tagged commit, ακόμα κι εκτός `main`). Πριν από κάθε login γίνεται έλεγχος για secrets σε κάθε layer, με Gitleaks pinned by digest. Πρώτα όμως ο έλεγχος πρέπει να πιάσει secrets που φυτεύονται σε ένα δοκιμαστικό image. Βρέθηκε ότι το Docker 29 αποθηκεύει τα layers συμπιεσμένα και το Gitleaks τα προσπερνούσε, γι' αυτό τώρα αποσυμπιέζονται και υπάρχει όριο στα bytes που διαβάστηκαν. Το migrate της Neon τρέχει από το operator machine. Το Actions migrate πάει στο stop 5, ώστε το secret να μένει σε environment μόνο για `main`. Κάθε διεργασία Node γράφει τη μνήμη της κάθε 60 s.

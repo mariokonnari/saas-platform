@@ -2,14 +2,16 @@
 %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's 2026-12-04 amendment.
 %% The 2026-12-01 version (Northflank) stays only in ADR 0016's Diagram section. The owner's answers (N427): O1 A, O2 A, O3 B, O4 A.
 %% Updated 2026-12-07 (stop 1, notes N429 to N431): PostgreSQL 18 on Neon, no IP allow list on Neon's free plan, the image a public GHCR package deployed by digest.
+%% Updated 2026-12-08 (stop 7, notes N440 and N441): Resend's HTTP API from its test sender, no domain for now (D2 revised), the landing page on github.io.
+%% Updated 2026-12-09 (stop 4, notes N444 and N445): the publish workflow on a pushed image-* tag, the image scanned for secrets before the push, GHCR.
 flowchart LR
     visitor["Visitor, from the CV link"]
-    subgraph PAGES["GitHub Pages from this repository, on the custom domain, once the repository is public (O4 A)"]
+    subgraph PAGES["GitHub Pages from this repository, on its github.io address (no domain for now, D2 revised), once the repository is public (O4 A)"]
         landing["Landing page (D8)<br/>what the project is, screenshots or a video,<br/>the key design points, links to the repository and ADRs,<br/>Try the live demo: starts waking the app on load"]
     end
     subgraph RENDER["Render free web service: one instance, sleeps after 15 min without requests"]
         direction TB
-        ingress["Render ingress<br/>TLS, X-Forwarded-For (hop count measured, never assumed)"]
+        ingress["Render ingress, https://(service).onrender.com<br/>TLS, X-Forwarded-For (hop count measured, never assumed)"]
         subgraph C["One container, one image: a supervisor stops it when any process exits (O1 A)"]
             direction TB
             caddy["Caddy<br/>serves apps/web/dist, CSP, HSTS, Referrer-Policy<br/>robots.txt disallows every crawler<br/>strips /api (N34)"]
@@ -27,7 +29,11 @@ flowchart LR
         deploy["Deploy workflow<br/>ops migrate, then the Render deploy,<br/>the smoke test, the rollback"]
         partitions["Scheduled workflow<br/>ops audit-partitions, exit 1 is an alarm"]
         secret[["Environment secret, main only:<br/>the migration URL, never in the container"]]
+        publish["Publish workflow, on a pushed image-* tag (stop 4)<br/>build, the secret scan of every layer with a planted control,<br/>then push by commit SHA, the only job with packages write"]
     end
+    ghcr[("GHCR: the image, a public package<br/>deployed by digest, never by tag")]
+    publish -->|"push, then the digest"| ghcr
+    ghcr -->|"pulled by digest, no credential"| ingress
     visitor --> landing
     landing -->|"GET /api/health, no-cors, polled until it answers"| ingress
     api --> db
@@ -38,7 +44,7 @@ flowchart LR
     deploy -->|"migration role"| db
     partitions -->|"migration role"| db
     deploy -->|"public GHCR image by digest, Render API (N429, N430)"| ingress
-    worker -->|"HTTPS API behind the Mailer interface"| mail["Email provider<br/>our domain: SPF, DKIM, DMARC (D2)"]
+    worker -->|"HTTPS API behind the Mailer interface"| mail["Resend, free plan (stop 7)<br/>test sender onboarding@resend.dev,<br/>delivers only to the owner's address;<br/>the project's domain with SPF, DKIM, DMARC later"]
     partitions -.->|"ping on success"| hc["Healthchecks.io<br/>no ping in 26 h: email"]
     hc -.-> owner["The owner"]
     operator["Operator machine<br/>ADMIN and ERASURE URLs,<br/>never on Render or in Actions"] -.->|"direct endpoint, TLS"| db

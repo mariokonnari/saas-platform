@@ -1,0 +1,25 @@
+sequenceDiagram
+    %% ADR 0016 D4, built in going-public stop 2 (2026-12-07, notes N434 and N435; the owner's Q2 = A): public sign-up behind SIGNUP_ENABLED, and how the web client learns it.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-07: stop 2".
+    autonumber
+    participant B as Browser (apps/web)
+    participant API as API (Fastify)
+
+    Note over API: at start: SIGNUP_ENABLED is required in production (true or false), outside production it defaults to true
+    alt SIGNUP_ENABLED=false
+        Note over API: POST /auth/sign-up is NOT registered, POST /invitations/register still is
+    else SIGNUP_ENABLED=true
+        Note over API: POST /auth/sign-up is registered, with its limits as before
+    end
+    B->>API: GET /auth/options (public, no session, no database)
+    alt the answer is exactly {"signUp": true}
+        API-->>B: 200 {"signUp": true}
+        B->>B: show "Create an account" on /login and /verify, /sign-up renders the form
+        B->>API: POST /auth/sign-up {name, email}
+        API-->>B: 202, as before
+    else {"signUp": false}, an error, a network failure, or any other shape
+        API-->>B: 200 {"signUp": false}, or nothing usable
+        B->>B: fail closed: no link, /sign-up shows the page-not-found screen (while waiting: Loading, no link)
+        B->>API: POST /auth/sign-up (a hand-made request)
+        API-->>B: 404, the same body as any unknown path
+    end

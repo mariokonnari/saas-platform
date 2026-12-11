@@ -5,6 +5,7 @@
 // `databaseFromPool`, `readOnce`, `assertIssued` and the repositories are deliberately not here: the allowlist at
 // tools/src/db-surface/allowed-exports.json is exact.
 export {
+  checkRuntimeIdentity,
   createDatabase,
   previewInvitation,
   registerByInvitation,

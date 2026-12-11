@@ -8,6 +8,7 @@ import { Link } from "../components/link.js";
 import { useSubmission } from "../forms/use-submission.js";
 import { safeReturnTo } from "../navigation/return-to.js";
 import { useSession, type LoggedOutFrom } from "../session/session.js";
+import { useSignUpState } from "../session/sign-up-open.js";
 import { AuthPage } from "./page.js";
 
 // Log in (auth stop 7a; ADR 0013). One error for every failed login (an unknown address, an unverified account, a wrong password: the API
@@ -52,6 +53,7 @@ export function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [problems, setProblems] = useState<Problems>({});
+  const signUp = useSignUpState();
   const notice =
     noticeIn(location.state) ??
     (session.status === "signed-out" && session.loggedOut !== undefined
@@ -114,9 +116,12 @@ export function LoginPage() {
       <p className="text-body">
         <Link to="/forgot-password">Forgot your password?</Link>
       </p>
-      <p className="text-body">
-        New here? <Link to="/sign-up">Create an account</Link>
-      </p>
+      {/* Only when the server says public sign-up is open (going-public stop 2, ADR 0016 D4); hidden while it is asked and if it fails. */}
+      {signUp === "open" ? (
+        <p className="text-body">
+          New here? <Link to="/sign-up">Create an account</Link>
+        </p>
+      ) : null}
     </AuthPage>
   );
 }

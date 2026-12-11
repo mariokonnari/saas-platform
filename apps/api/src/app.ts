@@ -30,6 +30,11 @@ export interface BuildAppOptions {
   /** The secret of the rate limiter's keyed hash (RATE_LIMIT_KEY_SECRET). */
   rateLimitKey: string;
   /**
+   * Whether public sign-up is open (SIGNUP_ENABLED, ADR 0016 D4; going-public stop 2). Off: `POST /auth/sign-up` is not registered, so
+   * it answers the generic 404, and `GET /auth/options` says `signUp: false`. Registering through an invitation is not affected.
+   */
+  signUp: boolean;
+  /**
    * Where log lines go. Defaults to standard output. A test passes a stream to capture them. This is
    * an injected seam, not a test branch in the code (ADR 0008 rule 17).
    */
@@ -104,7 +109,9 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     return healthResponseSchema.parse({ status: "ok" });
   });
 
-  void app.register(authRoutes({ database: options.database, session: options.session }));
+  void app.register(
+    authRoutes({ database: options.database, session: options.session, signUp: options.signUp }),
+  );
   // The routes with no organization of the orgs-and-invites step (ADR 0011 rule 7 as amended on 2026-11-24): the person's own
   // organizations, and the invitation link's preview, accept and register.
   void app.register(myOrganizationRoutes(options.database));

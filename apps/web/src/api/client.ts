@@ -1,5 +1,6 @@
 import {
   authMeResponseSchema,
+  authOptionsResponseSchema,
   changePasswordResponseSchema,
   checkEmailResponseSchema,
   CSRF_HEADER,
@@ -55,6 +56,12 @@ export type AuditEventsRequest = Omit<AuditEventsQuery, "limit">;
 export interface ApiClient {
   /** `GET /auth/me`: the signed-in user, or `null` when the API answers 401 (logged out). Any other failure throws an `ApiError`. */
   me(): Promise<Me | null>;
+  /**
+   * `GET /auth/options` (going-public stop 2; ADR 0016 D4, the owner's choice Q2 = A): whether public sign-up is open. FAILS CLOSED: a
+   * network error, an error status or an answer of another shape all resolve to `{ signUp: false }`, so the link is shown only when the
+   * server really said `true`. It never throws.
+   */
+  authOptions(): Promise<{ signUp: boolean }>;
   signUp(input: { name: string; email: string }): Promise<void>;
   verify(input: { token: string; password: string }): Promise<void>;
   login(input: { email: string; password: string }): Promise<Me>;
@@ -228,6 +235,18 @@ export function createApiClient(fetchImpl: typeof fetch = (...args) => fetch(...
       } catch (error) {
         if (error instanceof ApiError && error.kind === "unauthorized") return null;
         throw error;
+      }
+    },
+    async authOptions() {
+      try {
+        const answer = await request({
+          method: "GET",
+          path: "/auth/options",
+          schema: authOptionsResponseSchema,
+        });
+        return { signUp: answer?.signUp === true };
+      } catch {
+        return { signUp: false };
       }
     },
     async signUp(input) {

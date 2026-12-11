@@ -26,6 +26,7 @@ import {
   type UnscopedScope,
   type UserScope,
 } from "./repositories/scope.js";
+import { readRuntimeIdentity, runtimeIdentityProblems } from "./runtime-identity.js";
 
 // The database module (register row 22): the one pool, and the one way a transaction runs. Everything an
 // application does with tenant data goes through `withOrganization`, and everything it does without an
@@ -115,8 +116,36 @@ function poolOf(database: Database): pg.Pool {
 async function runInTransaction<T>(pool: pg.Pool, run: (tx: Tx) => Promise<T>): Promise<T> {
   const client = await pool.connect();
   let failed = false;
+  // While a client is checked out the pool listens for nothing on it, and pg emits `error` on a client whose server ends the session
+  // between two statements (going-public stop 2: the runtime role's idle_in_transaction_session_timeout ends a transaction left idle
+  // for 30 s). With no listener that event would end the process. The listener only marks the client failed: the next statement, or
+  // the COMMIT, fails with the connection's error, which reaches the caller, and the client is destroyed below instead of reused.
+  const onClientError = () => {
+    failed = true;
+  };
+  client.on("error", onClientError);
   try {
     return await drizzle({ client }).transaction(run);
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    client.removeListener("error", onClientError);
+    client.release(failed);
+  }
+}
+
+/**
+ * The startup identity check (going-public stop 2; register row 34): reads, on one connection of the pool, who this process is connected
+ * as and the two timeouts of its session, and returns why it may not start (fixed sentences; empty when it may). A connection that cannot
+ * be made THROWS: the caller tells "unavailable" (69) from "misconfigured" (78). The API and the worker call it before they listen or
+ * take a job.
+ */
+export async function checkRuntimeIdentity(database: Database): Promise<string[]> {
+  const client = await poolOf(database).connect();
+  let failed = false;
+  try {
+    return runtimeIdentityProblems(await readRuntimeIdentity(client));
   } catch (error) {
     failed = true;
     throw error;

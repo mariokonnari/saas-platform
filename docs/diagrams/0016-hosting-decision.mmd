@@ -1,5 +1,6 @@
 %% ADR 0016, amended 2026-12-04 (D1 revised, notes N425 and N427): which hosts run the public demo. Living source.
 %% The 2026-12-01 version (Northflank behind the stop 1 gate) stays only in ADR 0016's Diagram section.
+%% Updated 2026-12-08 (going-public stop 7, notes N440 and N441): D2 revised, no domain for now; Render's onrender.com address and GitHub Pages' github.io address.
 flowchart TD
     need["What the demo needs<br/>the API with Caddy, the worker, PostgreSQL 17 or 18 (N10),<br/>migrations and partition maintenance under the migration role,<br/>no payment method"]
     need --> sleep{"Is a demo that sleeps when idle acceptable?"}
@@ -12,4 +13,6 @@ flowchart TD
     gate -->|"every check passes"| gha["GitHub Actions runs every schedule<br/>ops migrate before each deploy, ops audit-partitions daily,<br/>the migration URL as an environment secret, never in the container"]
     gha --> nomon["No uptime monitor: it would keep the app awake<br/>and spend Neon's compute hours"]
     nomon --> landing["A landing page on GitHub Pages is the CV link (D8, O4 A)<br/>live once the repository is public"]
-    landing --> dom["A custom domain, bought by the owner (D2)<br/>needed for SPF, DKIM and DMARC"]
+    landing --> dom{"A domain of the project now? (D2)"}
+    dom -->|"no (the owner, 2026-12-08, D2 revised)"| nodom["The app on its onrender.com address (on the Public Suffix List,<br/>so the __Host- cookie and same-origin CSRF hold), the landing page<br/>on github.io, email from Resend's test sender to the owner's address only"]
+    nodom -.->|"later, after the CV projects (a landing row)"| later["The project's own domain: APP_BASE_URL, DNS,<br/>a verified sender with SPF, DKIM and DMARC"]
