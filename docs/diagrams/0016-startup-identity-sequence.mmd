@@ -1,5 +1,6 @@
 sequenceDiagram
     %% ADR 0016, amended 2026-12-07 (going-public stop 2, notes N434 and N435): the startup identity check of the API and the worker, and the two timeouts ops bootstrap puts on the runtime role.
+    %% Updated 2026-12-11 (going-public stop 4, note N445 (11), the owner's fixes 1 A and 2 A): a network failure is tried again within a budget, the failure line names the check and the cause, and the start logs its phases.
     %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-07: stop 2".
     autonumber
     participant O as Operator (ops bootstrap)
@@ -18,23 +19,33 @@ sequenceDiagram
     else valid
         E-->>P: env (the API also needs TRUSTED_PROXY_HOPS >= 1 and SIGNUP_ENABLED in production)
     end
+    P->>P: startup phase "built" (each phase line carries elapsedMs since the process started)
     P->>G: before warmUp (API) or jobWorker.start() (worker)
     G->>D: check(database)
     D->>PG: SELECT current_user, rolsuper, and the session's effective statement_timeout and idle_in_transaction_session_timeout
     alt the database cannot be reached
-        PG-->>D: connection error
+        PG-->>D: connection error, or no answer within pg's 10 s connect deadline
         D-->>G: throws (the client is destroyed, not returned to the pool)
-        G->>P: log "<service> failed to start" (error class and code only)
-        P->>P: exit 69, restartable
+        loop a network cause (timeout, refused, reset, dns), while the next attempt can end inside the budget (API: 2 attempts in 25 s, worker: 4 in 60 s)
+            G->>P: warn "startup check failed, trying again" (check, cause, attempt, elapsedMs, retryInMs)
+            G->>D: check(database) again after the back-off (API 2 s, worker 1, 2, 4 s), a success goes on as in the branches below
+        end
+        alt a shutdown signal arrived during the start
+            G->>P: info "start interrupted by shutdown"
+            P->>P: exit 0
+        else attempts or budget spent, or a cause never retried (tls, auth, closed, unknown)
+            G->>P: log "<service> failed to start" (error class and code, check, cause, attempts, elapsedMs)
+            P->>P: exit 69, restartable
+        end
     else a user other than saas_runtime, a superuser, or a timeout of 0
         PG-->>D: the row
-        D-->>G: problems, each a fixed sentence
+        D-->>G: problems, each a fixed sentence (returned, not thrown: never retried)
         G->>P: log RUNTIME_DATABASE_URL and the problems, never the URL
         P->>P: close the database, exit 78, do not restart
     else saas_runtime, not a superuser, both timeouts set
         PG-->>D: the row
         D-->>G: no problem
         G-->>P: undefined
-        P->>P: the API warms up and listens, the worker starts its queues
+        P->>P: startup phase "database-identity-checked", then the API warms up and listens, the worker starts its queues
     end
     Note over P,PG: later, a statement past 15 s is cancelled (57014), a transaction idle for 30 s is ended by the server, and runInTransaction destroys that client

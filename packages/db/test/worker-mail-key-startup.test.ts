@@ -138,6 +138,10 @@ describe("the compiled worker's mail key check at start (MAIL_TRANSPORT=http)", 
         const run = await start(target, api.url, key, "email recipient no longer exists");
         expect(messages(run)).toContain("worker started");
         expect(messages(run)).toContain("email recipient no longer exists");
+        // The start's phases, in order, the mail key's included (stop 4, the owner's refinement 3).
+        expect(
+          run.log.filter((line) => line["msg"] === "startup phase").map((line) => line["phase"]),
+        ).toEqual(["built", "database-identity-checked", "mail-key-checked", "started"]);
         expect(messages(run)).not.toContain("worker failed to start");
         expect(run.signal).toBe("SIGKILL");
         expect(await jobState(target, userId)).not.toBe("created");
@@ -170,9 +174,14 @@ describe("the compiled worker's mail key check at start (MAIL_TRANSPORT=http)", 
           errorCode: "validation_error",
           responseCode: 400,
           variable: "MAIL_API_KEY",
+          check: "mail-key",
+          cause: "http",
+          attempts: 1,
         });
-        // Only the check reached the API: nothing was sent.
+        // Only the check reached the API, ONCE: an HTTP answer is never tried again (stop 4, the owner's refinement 2), and nothing was
+        // sent.
         expect(requestsOf(api.seen)).toEqual(["GET /domains"]);
+        expect(messages(run)).not.toContain("startup check failed, trying again");
         expect(await jobState(target, userId)).toBe("created");
         expectNoSecret(run, key, target);
       } finally {
@@ -222,7 +231,17 @@ describe("the compiled worker's mail key check at start (MAIL_TRANSPORT=http)", 
         errorClass: "MailerError",
         errorCode: "ECONNREFUSED",
         variable: "MAIL_API_KEY",
+        check: "mail-key",
+        cause: "refused",
+        attempts: 4,
       });
+      // A network failure: tried four times within MAIL_KEY_RETRY (stop 4, the owner's refinement 2), one warn line before each retry.
+      expect(
+        run.log.filter(
+          (line) =>
+            line["msg"] === "startup check failed, trying again" && line["check"] === "mail-key",
+        ),
+      ).toHaveLength(3);
       expectNoSecret(run, key, target);
     },
     SLOW.timeout,

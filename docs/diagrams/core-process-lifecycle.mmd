@@ -12,7 +12,8 @@ sequenceDiagram
     P->>C: createLogger / createLoggerOptions({ service, level }), one redaction for both apps
     P->>DB: createDatabase({ connectionString, onError: databaseErrorHandler(log) })
     Note over P,DB: the pool opens no connection until the first query, the job sender starts at the first enqueue
-    P->>DB: checkRuntimeIdentity, the first query, at start (going-public stop 2, 2026-12-07): exit 78 unless saas_runtime, not a superuser, both timeouts set, exit 69 if unreachable
+    P->>DB: checkRuntimeIdentity, the first query, at start (going-public stop 2, 2026-12-07): exit 78 unless saas_runtime, not a superuser, both timeouts set, exit 69 if unreachable after the bounded retry of a network failure (going-public stop 4, 2026-12-11)
+    P->>L: startup phase lines, one per step of the start, each with elapsedMs since the process started (2026-12-11)
     P->>C: once ready (the API listens, the worker started): startMemoryLog (going-public stop 4, 2026-12-09)
     C->>L: one memory line now and every 60 s, rssMiB, heapUsedMiB, externalMiB, from an unref'd timer that never keeps the process alive
     DB-->>C: an idle-connection error (restarted server)

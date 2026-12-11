@@ -1,6 +1,7 @@
 sequenceDiagram
     %% ADR 0016, amended 2026-12-08 (going-public stop 7, notes N440 and N441; the owner's choice of Resend, Q1 = A, and D2 revised): the worker's
     %% mail key check at start and one email through Resend's HTTP API, from the test sender, until the project has its own domain.
+    %% Updated 2026-12-11 (going-public stop 4, note N445 (11), the owner's fixes 1 A and 2 A): a network failure of the key check is tried again (4 attempts of at most 10 s in 60 s), an HTTP answer never.
     %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-08: stop 7".
     autonumber
     participant W as Worker (apps/worker main.ts)
@@ -13,19 +14,23 @@ sequenceDiagram
     Note over W: then the startup identity check (stop 2)
     W->>G: before jobWorker.start()
     G->>T: checkHttpMailKey: sends nothing
-    T->>R: GET /domains, Authorization Bearer key, User-Agent saas-platform-worker, redirects refused, time limit
+    T->>R: GET /domains, Authorization Bearer key, User-Agent saas-platform-worker, redirects refused, time limit 10 s at start
     alt 401 restricted_api_key (a key limited to sending, the real API's answer on 2026-12-08)
         R-->>T: 401
         T-->>G: "sending"
-        G-->>W: start
+        G-->>W: start: startup phase "mail-key-checked", then "started"
         W->>Q: take jobs
     else 200 (a full-access key)
         R-->>T: 200
         G-->>W: exit 78, "MAIL_API_KEY can do more than send email": least privilege
-    else refused (400 validation_error, 401 missing_api_key, 403 suspended_api_key) or no answer (refused connection, time-out, 5xx)
-        R-->>T: the error's name and status, or nothing
-        G-->>W: exit 69, "worker failed to start" with the code and the status, never the key: the supervisor stops the container (O1 A)
+    else an HTTP answer that refuses (400 validation_error, 401 missing_api_key, 403 suspended_api_key, a 5xx): cause http, never retried
+        R-->>T: the error's name and status
+        G-->>W: exit 69 at once, "worker failed to start" with check mail-key, cause http, attempts 1, the code and the status, never the key
+    else no answer (time-out, refused connection, reset, DNS): tried again, up to 4 attempts in 60 s, 1, 2, 4 s apart, a warn line before each
+        R-->>T: nothing
+        G-->>W: a later answer goes on as in the branches above, or else exit 69, "worker failed to start" with check mail-key, the cause, attempts and elapsedMs: the supervisor stops the container (O1 A)
     end
+    Note over W,G: a shutdown signal during the check: "start interrupted by shutdown", exit 0
 
     Q->>W: an email.send job (the transaction already closed)
     W->>T: send(message with Message-ID from the job id)

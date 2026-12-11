@@ -94,7 +94,14 @@ describe("the compiled worker when it cannot start", () => {
       expect(run.code).toBe(EXIT_UNAVAILABLE);
       expect(messages(run)).not.toContain("worker started");
       const failed = lineWith(run, "worker failed to start");
-      expect(failed).toMatchObject({ level: 50, service: "worker", errorClass: "Error" });
+      expect(failed).toMatchObject({
+        level: 50,
+        service: "worker",
+        errorClass: "Error",
+        check: "job-worker",
+      });
+      expect(typeof failed?.["cause"]).toBe("string");
+      expect(typeof failed?.["elapsedMs"]).toBe("number");
       expectNoSecret(run, clone.url.runtime);
     },
     SLOW.timeout,

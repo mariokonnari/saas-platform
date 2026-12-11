@@ -35,6 +35,25 @@ export {
 export { MAIL_KEY_VARIABLE, mailKeyExitCode, type MailKeyGateOptions } from "./mail-key-gate.js";
 
 export {
+  API_DATABASE_RETRY,
+  attemptStartupCheck,
+  logStartupPhase,
+  MAIL_KEY_CHECK_TIMEOUT_MS,
+  MAIL_KEY_RETRY,
+  realStartupClock,
+  RETRYABLE_CAUSES,
+  startupCause,
+  WORKER_DATABASE_RETRY,
+  worstCaseMs,
+  type StartupAttempts,
+  type StartupCause,
+  type StartupCheck,
+  type StartupClock,
+  type StartupPhase,
+  type StartupRetryPolicy,
+} from "./startup-check.js";
+
+export {
   MEMORY_LOG_INTERVAL_MS,
   MEMORY_LOG_MESSAGE,
   startMemoryLog,

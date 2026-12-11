@@ -52,9 +52,26 @@ const refusal = (run: Run) =>
     String(line["msg"]).startsWith("RUNTIME_DATABASE_URL names a database user"),
   );
 
+/** The start's phase lines in order, each with its milliseconds since the process started (stop 4, the owner's refinement 3). */
+const phases = (run: Run) =>
+  run.log
+    .filter((line) => line["msg"] === "startup phase")
+    .map((line) => [line["phase"], line["elapsedMs"]] as const);
+
 /** Started: the API answered /health and the worker said it started; both were then killed by the test, not ended by themselves. */
 function expectStarted(service: "api" | "worker", run: Run) {
   expect(refusal(run)).toBeUndefined();
+  // The phases logged before the test's kill: the last one (listening, started) can race with it, so it is not required.
+  const seen = phases(run);
+  expect(seen.map(([phase]) => phase).slice(0, service === "api" ? 3 : 2)).toEqual(
+    service === "api"
+      ? ["built", "database-identity-checked", "passwords-warmed-up"]
+      : ["built", "database-identity-checked"],
+  );
+  const times = seen.map(([, ms]) => ms as number);
+  expect(
+    times.every((ms, i) => Number.isInteger(ms) && ms > 0 && (i === 0 || ms >= times[i - 1]!)),
+  ).toBe(true);
   if (service === "api")
     expect((run as ApiRun).served).toEqual({ status: 200, body: '{"status":"ok"}' });
   else expect(messages(run)).toContain("worker started");
@@ -145,10 +162,19 @@ describe.each(["api", "worker"] as const)("the compiled %s at startup", (service
       const run = await start(service, url);
       expect(run.code).toBe(EXIT_UNAVAILABLE);
       expect(refusal(run)).toBeUndefined();
+      // A refused connection is a network failure: tried again within the service's policy (stop 4, N445 (11)), the API twice and the
+      // worker four times, one warn line before each new attempt, then the 69 naming the check and the cause.
+      const attempts = service === "api" ? 2 : 4;
       expect(run.log.find((line) => line["msg"] === `${service} failed to start`)).toMatchObject({
         level: 50,
         errorCode: "ECONNREFUSED",
+        check: "database-identity",
+        cause: "refused",
+        attempts,
       });
+      expect(
+        run.log.filter((line) => line["msg"] === "startup check failed, trying again"),
+      ).toHaveLength(attempts - 1);
       expect(run.stdout + run.stderr).not.toContain(new URL(url).password);
     },
     SLOW.timeout,

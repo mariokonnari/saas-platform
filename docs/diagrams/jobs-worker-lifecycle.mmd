@@ -8,13 +8,13 @@ sequenceDiagram
     participant H as Handler (apps/worker)
     participant L as JobLog (injected, no @saas/core in packages/db)
 
-    Note over W,DB: before start(), apps/worker runs the startup identity check (going-public stop 2, 0016-startup-identity-sequence.mmd): exit 78 unless saas_runtime, not a superuser, both timeouts set, exit 69 if the database cannot be reached
-    Note over W,DB: then, with MAIL_TRANSPORT=http (the only transport production accepts, going-public stop 7, 0016-mail-http-sequence.mmd), the mail key check: exit 69 if the provider refuses the key or cannot be reached, 78 if the key can do more than send
+    Note over W,DB: before start(), apps/worker runs the startup identity check (going-public stop 2, 0016-startup-identity-sequence.mmd): exit 78 unless saas_runtime, not a superuser, both timeouts set, exit 69 if the database cannot be reached (a network failure tried again first, up to 4 attempts in 60 s, going-public stop 4, 2026-12-11)
+    Note over W,DB: then, with MAIL_TRANSPORT=http (the only transport production accepts, going-public stop 7, 0016-mail-http-sequence.mmd), the mail key check: exit 69 if the provider refuses the key (never retried) or cannot be reached (tried again, up to 4 attempts in 60 s), 78 if the key can do more than send
     Note over W,DB: start() of the worker (sub-step 5b: the queue check, note N171)
     W->>DB: boss.start() with supervise on, then getQueue(queue) and getQueue(deadLetter) for every queue of the registry
     alt the pgboss schema or a queue is missing
         W->>L: error "job queue is missing, run ops migrate" (the queue's name, from the registry)
-        W-->>W: start() rejects (code QUEUE_MISSING), apps/worker logs "worker failed to start" (class and code) and exits 69
+        W-->>W: start() rejects (code QUEUE_MISSING), apps/worker logs "worker failed to start" (class and code, check job-worker, cause, elapsedMs) and exits 69
     else all queues exist
         W->>DB: boss.work(queue) for every queue (a missing queue would raise no error here, so the check above is needed)
     end
