@@ -1098,6 +1098,7 @@ function scanJobProblems(workflowText: string): string[] {
     ['then range="$AFTER_SHA"', "a first push does not scan the whole history"],
     ['--log-opts="$range"', "the scan is not given the range"],
     ["--redact ", "the output is not fully redacted"],
+    ["--verbose ", "a finding is not printed (only a count)"],
     ["--ignore-gitleaks-allow", "inline gitleaks:allow comments are honoured"],
     ["--network none", "the scanner has a network"],
     ["--cap-drop ALL", "the scanner keeps its capabilities"],
@@ -1253,6 +1254,7 @@ describe("ADR 0017: the secret scan in CI (going-public stop 9)", () => {
       "does not scan the whole history",
     ],
     ["redaction removed", (s: string) => s.replace("--redact ", ""), "not fully redacted"],
+    ["verbose removed", (s: string) => s.replace("--verbose ", ""), "a finding is not printed"],
     [
       "partial redaction",
       (s: string) => s.replace("--redact ", "--redact=50 "),

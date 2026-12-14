@@ -136,3 +136,60 @@ The CI pipeline with the new job is the living source [docs/diagrams/ci-pipeline
 "Before making the repository public I scanned everything GitHub would serve, not just the branches: the pull request refs keep the original commits of every squash-merged branch, and here they were most of the history. I used Gitleaks in a container pinned by digest, with redaction on, and found that its default rules don't flag a password inside a database URL at all, so I added that rule and proved it on random values. Every finding was a test value; every real secret from my secrets folder counted zero. The allow-list is built from the findings, each entry a file plus a pattern, and I proved every entry is needed by removing each one and watching the scan fail. In CI the same image scans every commit a pull request adds, with no network and only the .git folder: I found that Gitleaks reads an ignore file from the working tree whatever its flags say, so a pull request could have silenced itself, and the job closes that. What I can't prove is commits GitHub keeps only by their hash; that's a stated residual risk, and GitGuardian's app is a second, independent check."
 
 **Περίληψη (Greek summary):** Πριν γίνει δημόσιο το repository σαρώθηκε όλο το ιστορικό που θα δημοσιεύσει το GitHub, μαζί με τα pull request refs, με Gitleaks σε container καρφωμένο με digest και redaction παντού. Οι προεπιλεγμένοι κανόνες δεν πιάνουν κωδικό μέσα σε URL, γι' αυτό προστέθηκε δικός μας κανόνας. Όλα τα ευρήματα ήταν τιμές τεστ, κάθε πραγματική τιμή μετρήθηκε μηδέν φορές, και κάθε εγγραφή του allow-list αποδείχθηκε απαραίτητη. Στο CI το ίδιο image σαρώνει κάθε commit κάθε pull request, χωρίς δίκτυο και μόνο με τον φάκελο `.git`. Το GitGuardian app μένει ως δεύτερο δίχτυ, και τα commits που το GitHub κρατά μόνο με το hash τους είναι αποδεκτό υπόλοιπο ρίσκο.
+
+## Amendments
+
+### 2026-12-14: the job prints each finding, redacted (going-public stop 4)
+
+**Status of this amendment:** built on `feat/going-public` (brief, note N445 (14)); proposed in stop 4's note N445 (7a) and taken by the owner's instruction of 2026-12-14.
+
+- **What it revises:** the Decision's flags, "`--redact` and `--ignore-gitleaks-allow`", become `--redact --verbose --ignore-gitleaks-allow`. Without `--verbose`, Gitleaks prints only "leaks found" and a count, so a failing job did not say what it found, although the diagram above says each finding is listed (rule, file, commit, line); the reader had to repeat the scan locally.
+- **What the job now prints, proven:** in a throwaway repository with one committed value shaped like a GitHub token and generated at random for the run, the job's command exited 1 and printed the rule (`github-pat`), the file, the line, the commit, the commit's author and email and the fingerprint, with the secret shown as `REDACTED`; the planted value appeared 0 times. The same command without `--verbose` printed the count only.
+- **What it exposes:** each finding's commit author name and email go into the CI log. In this public repository every commit already carries them (the owner kept the commit identity, N442), so nothing new is disclosed; a contributor's email would be shown the same way.
+- **Required tests:** `tools/test/ci-workflow.test.ts` requires `--verbose` beside `--redact`, and a negative control (the flag removed) must fail it. Found on the way: a workflow comment that names the flags literally shadows them for the test's text replacements, which change the first occurrence, the comment; the comment names them in words.
+
+The job after this amendment (a dated snapshot; the living source is [docs/diagrams/0017-secret-scan-sequence.mmd](../diagrams/0017-secret-scan-sequence.mmd)):
+
+```mermaid
+sequenceDiagram
+    %% ADR 0017: the secret-scan job of .github/workflows/ci.yml on a pull request or a push to main (going-public stop 9, 2026-12-08, notes N442 and N443).
+    %% Living source: embedded in ADR 0017 and in the brief's "Going public decision notes (step l)".
+    %% Updated 2026-12-14 (going-public stop 4, note N445 (14)): the verbose flag beside the redact flag, so a failing job prints each finding, redacted, not only a count.
+    autonumber
+    participant E as GitHub (pull_request or push to main)
+    participant J as Job secret-scan (contents read)
+    participant G as git in the clone
+    participant D as Docker
+    participant L as Gitleaks v8.30.1 (image pinned by digest)
+
+    E->>J: start with the event's SHAs as variables, never as script text
+    J->>G: checkout with the whole history, no credential left in the git config
+    alt pull_request
+        J->>J: range = base..head, every commit the pull request adds
+    else push, before all zeros (a first push)
+        J->>J: range = the whole history of after
+    else push
+        J->>J: range = before..after
+    end
+    J->>G: each end of the range must be a commit in the clone, otherwise exit 1
+    J->>G: any tracked .gitleaksignore, anywhere: exit 1
+    J->>G: count the commits in the range whose patch adds a line
+    J->>D: run with no network, no capability, no new privilege
+    D->>L: only .git and .gitleaks.toml, read-only (no working tree)
+    L->>L: git log -p over the range, the default rules plus url-credentials, the allow-list
+    Note over L: --redact, --verbose, --ignore-gitleaks-allow, no report file, nothing uploaded
+    alt a finding
+        L-->>J: exit 1, each finding redacted (rule, file, commit, line, and the commit's author and email)
+        J-->>E: the job fails
+    else no finding
+        L-->>J: exit 0 and the number of commits scanned
+        alt the number differs from the count
+            J-->>E: the job fails (a range scanned short)
+        else equal
+            J-->>E: the job passes
+        end
+    end
+    Note over E,L: A second, independent net: the GitGuardian GitHub app, not part of this job
+```
+
+**Περίληψη:** Το job του secret scan τρέχει πλέον με `--verbose` δίπλα στο `--redact`. Έτσι ένα αποτυχημένο job δείχνει κάθε εύρημα (κανόνα, αρχείο, commit, γραμμή), με το secret κρυμμένο, και όχι μόνο έναν αριθμό. Αποδείχθηκε με ένα πλαστό token σε δοκιμαστικό repository: το εύρημα εμφανίστηκε, η τιμή όχι. Τυπώνονται επίσης το όνομα και το email του author του commit, που είναι ήδη δημόσια στο ιστορικό.

@@ -376,7 +376,8 @@ jobs:
   # EVERY commit the pull request adds (base..head), or the push adds on main (before..after; the whole history of the new tip when
   # before is all zeros, a first push). Its configuration is .gitleaks.toml: the default rules, the URL credential rule, and the
   # allow-list built from the history scan. The scanner gets only the .git folder and the configuration file, read-only, with no
-  # network, no capability and no new privilege; it prints redacted findings only and writes no report, so nothing is uploaded.
+  # network, no capability and no new privilege; it writes no report, so nothing is uploaded, and with the verbose and redact flags it
+  # prints each finding with its rule, file, commit and line and the secret replaced (going-public stop 4, N445 (7a)).
   # Inline `gitleaks:allow` comments are ignored. Gitleaks reads a .gitleaksignore from the working tree whatever its flags say
   # (found in stop 9), so it is given no working tree, and a tracked .gitleaksignore fails the job: a finding can be allowed only
   # by a reviewed change to .gitleaks.toml. The job fails
@@ -431,7 +432,7 @@ jobs:
             -v "$GITHUB_WORKSPACE/.git:/repo.git:ro" -v "$GITHUB_WORKSPACE/.gitleaks.toml:/config/gitleaks.toml:ro" \
             ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
             git /repo.git --log-opts="$range" --config /config/gitleaks.toml \
-            --redact --ignore-gitleaks-allow --no-banner --no-color --log-level info 2>&1 | tee "$log" || status=$?
+            --redact --verbose --ignore-gitleaks-allow --no-banner --no-color --log-level info 2>&1 | tee "$log" || status=$?
           if [ "$status" -ne 0 ]; then echo "secret-scan: Gitleaks exited $status"; exit "$status"; fi
           scanned=$(sed -nE 's/^.* ([0-9]+) commits scanned.*$/\1/p' "$log")
           if [ "$scanned" != "$expected" ]; then
