@@ -142,6 +142,20 @@ describe("the signals check: the worker whose database is unreachable", () => {
       ).join(),
     ).toContain("printed the connection string's password");
   });
+
+  // Going-public stop 2: the API connects at start (its identity check), so it has the same case, with its own log line.
+  it("judges the api by its own line: the worker's line does not pass for it, and the api's does", () => {
+    const sentinel = randomBytes(12).toString("hex");
+    const apiOutput = output.replace("worker failed to start", "api failed to start");
+    const run = (text: string) =>
+      judgeStartupFailureRun(
+        { code: EXIT_UNAVAILABLE, signal: null, output: text },
+        sentinel,
+        "api",
+      );
+    expect(run(apiOutput)).toEqual([]);
+    expect(run(output).join()).toContain('did not log "api failed to start"');
+  });
 });
 
 describe("the signals check: no credential in the output of a signalled process (sub-step 5c)", () => {
@@ -173,7 +187,7 @@ describe("the signals check: no credential in the output of a signalled process 
 });
 
 describe("the signals check: the plan of cases (sub-step 5c)", () => {
-  it("sends SIGTERM and SIGINT to the api AND to the worker, and runs the worker's startup failure and both invalid configurations", () => {
+  it("sends SIGTERM and SIGINT to the api AND to the worker, and runs both startup failures and both invalid configurations", () => {
     expect(SIGNALS_SENT).toEqual(["SIGTERM", "SIGINT"]);
     expect(SIGNAL_CASES.map((c) => c.name)).toEqual(["api", "worker"]);
     expect(expectedCaseLabels()).toEqual([
@@ -181,6 +195,7 @@ describe("the signals check: the plan of cases (sub-step 5c)", () => {
       "worker SIGTERM",
       "api SIGINT",
       "worker SIGINT",
+      "api startup failure",
       "worker startup failure",
       "api invalid configuration",
       "worker invalid configuration",
@@ -208,8 +223,9 @@ describe("the signals check: the plan of cases (sub-step 5c)", () => {
     expect(main).toMatch(/missingCases\(ran\)/);
     // The worker refuses to start without its mail settings (sub-step 6), and the API without APP_BASE_URL (note N217): every case that
     // starts one of them takes its environment from child-env.ts, which tools/test/signals-env.test.ts compares with the real schemas.
+    // Two each: the signal case and the startup-failure case (the API's since going-public stop 2, note N435).
     expect(main.match(/workerChildEnv\(\{/g)).toHaveLength(2);
-    expect(main.match(/apiChildEnv\(\{/g)).toHaveLength(1);
+    expect(main.match(/apiChildEnv\(\{/g)).toHaveLength(2);
     const childEnv = readFileSync(
       new URL("../../tools/src/signals/child-env.ts", import.meta.url),
       "utf8",

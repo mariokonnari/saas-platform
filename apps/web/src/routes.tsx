@@ -20,6 +20,7 @@ import { SignUpPage } from "./screens/sign-up.js";
 import { VerifyPage } from "./screens/verify.js";
 import { PATHS } from "./navigation/paths.js";
 import { RequireSession, RequireSignedOut } from "./session/gate.js";
+import { RequireSignUpOpen } from "./session/sign-up-open.js";
 import { OrganizationLayout } from "./shell/organization-layout.js";
 
 // The pages of the app (auth stop 7a; react-router 8.4.0, ADR 0013 D8; stop 7b added /forgot-password and /reset). One list, so a test can
@@ -39,10 +40,14 @@ export function appRoutes(): RouteObject[] {
     { path: PATHS.home, element: session(<LandingPage />) },
     {
       path: PATHS.signUp,
+      // Going-public stop 2 (ADR 0016 D4): the page exists only when the server says public sign-up is open; otherwise this address is the
+      // not-found page, as any other (session/sign-up-open.tsx, fail closed).
       element: (
-        <RequireSignedOut>
-          <SignUpPage />
-        </RequireSignedOut>
+        <RequireSignUpOpen>
+          <RequireSignedOut>
+            <SignUpPage />
+          </RequireSignedOut>
+        </RequireSignUpOpen>
       ),
     },
     { path: PATHS.checkEmail, element: <CheckEmailPage /> },

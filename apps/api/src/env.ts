@@ -8,10 +8,12 @@ import {
   SESSION_COOKIE_NAME_DEFAULT,
   SESSION_IDLE_SECONDS_DEFAULT,
   SESSION_TOUCH_SECONDS_DEFAULT,
+  booleanSettingSchema,
   databaseUrlSchema,
   hostSchema,
   logLevelSchema,
   portSchema,
+  productionDatabaseUrlProblem,
   rateLimitKeySecretSchema,
   sessionAbsoluteSecondsSchema,
   sessionCookieNameSchema,
@@ -35,6 +37,14 @@ import { z } from "zod";
 // Production refuses a longer lifetime, a shorter touch interval and a cookie name without the `__Host-` prefix
 // (`sessionSettingsProblems`). TRUSTED_PROXY_HOPS is absent by default: then no proxy header is trusted and the client address is
 // the socket's (ADR 0013 D4). It is never `true`.
+//
+// Going-public stop 2 (ADR 0016; notes N427, N431, N435), three production refinements:
+//   - TRUSTED_PROXY_HOPS is REQUIRED and at least 1: in production Caddy always stands in front of Node (D6), so with 0 every client
+//     would share Caddy's address and one rate-limit bucket. The right number (Render's ingress probably adds a second hop) is MEASURED
+//     on the live service in stop 4 (the landing row "Measure TRUSTED_PROXY_HOPS on the real host"); this only refuses a missing value.
+//   - RUNTIME_DATABASE_URL must carry sslmode=verify-full exactly once (`productionDatabaseUrlProblem`).
+//   - SIGNUP_ENABLED is REQUIRED (`true` or `false`, D4): a deployment says whether public sign-up is open. Outside production it
+//     defaults to true, so development, the tests and the browser suite keep today's behaviour.
 const apiEnvSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -51,12 +61,31 @@ const apiEnvSchema = z
     ),
     SESSION_TOUCH_SECONDS: sessionTouchSecondsSchema.default(SESSION_TOUCH_SECONDS_DEFAULT),
     TRUSTED_PROXY_HOPS: trustedProxyHopsSchema.optional(),
+    // Public sign-up (ADR 0016 D4): off means POST /auth/sign-up is not registered (404) and GET /auth/options says so.
+    SIGNUP_ENABLED: booleanSettingSchema.optional(),
     // The one origin a browser may send on a state-changing request (ADR 0013 D3). The same variable the worker's email links start with.
     APP_BASE_URL: z.string().min(1),
     // The key of the rate limiter's keyed hash (note N218). Rotating it resets the counters for one window, and nothing else.
     RATE_LIMIT_KEY_SECRET: rateLimitKeySecretSchema,
   })
   .superRefine((env, ctx) => {
+    if (env.NODE_ENV === "production") {
+      const problem = (path: string, message: string) =>
+        ctx.addIssue({ code: "custom", path: [path], message });
+      if (env.TRUSTED_PROXY_HOPS === undefined) {
+        problem("TRUSTED_PROXY_HOPS", "is required in production");
+      } else if (env.TRUSTED_PROXY_HOPS < 1) {
+        problem(
+          "TRUSTED_PROXY_HOPS",
+          "must be at least 1 in production (Caddy stands in front of the API)",
+        );
+      }
+      if (env.SIGNUP_ENABLED === undefined) {
+        problem("SIGNUP_ENABLED", "is required in production (true or false)");
+      }
+      const urlProblem = productionDatabaseUrlProblem(env.RUNTIME_DATABASE_URL);
+      if (urlProblem !== undefined) problem("RUNTIME_DATABASE_URL", urlProblem);
+    }
     if (
       env.NODE_ENV === "production" &&
       env.RATE_LIMIT_KEY_SECRET === RATE_LIMIT_KEY_SECRET_DEV_VALUE
@@ -86,7 +115,12 @@ const apiEnvSchema = z
     for (const { variable, message } of problems) {
       ctx.addIssue({ code: "custom", path: [variable], message });
     }
-  });
+  })
+  // Only reached when every rule above passed, so production always has an explicit value here.
+  .transform((env) => ({
+    ...env,
+    SIGNUP_ENABLED: env.SIGNUP_ENABLED ?? env.NODE_ENV !== "production",
+  }));
 
 export type ApiEnv = z.infer<typeof apiEnvSchema>;
 

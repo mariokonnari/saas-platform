@@ -65,9 +65,9 @@ describe("the real entry points", () => {
 describe("apiBuildAppProblems: what main.ts passes to buildApp", () => {
   const call = (options: string) => `const app = buildApp(${options});`;
   const GOOD =
-    "{ logLevel: env.LOG_LEVEL, trustProxyHops: env.TRUSTED_PROXY_HOPS, database, session: sessionSettingsFrom(env), appOrigin: appOriginFrom(env), rateLimitKey: env.RATE_LIMIT_KEY_SECRET }";
+    "{ logLevel: env.LOG_LEVEL, trustProxyHops: env.TRUSTED_PROXY_HOPS, database, session: sessionSettingsFrom(env), appOrigin: appOriginFrom(env), rateLimitKey: env.RATE_LIMIT_KEY_SECRET, signUp: env.SIGNUP_ENABLED }";
 
-  it("accepts exactly the six settings, on one line or several", () => {
+  it("accepts exactly the seven settings, on one line or several", () => {
     expect(apiBuildAppProblems(call(GOOD))).toEqual([]);
     expect(apiBuildAppProblems(call(GOOD.replaceAll(" ", "\n  ")))).toEqual([]);
   });
@@ -79,6 +79,8 @@ describe("apiBuildAppProblems: what main.ts passes to buildApp", () => {
     ["a spread, which could carry plugins", "{ ...options }"],
     ["a variable, which could carry plugins", "options"],
     ["a log stream, which is a test seam too", `${GOOD.slice(0, -2)}, logStream: s }`],
+    ["sign-up hard-coded on (going-public stop 2)", GOOD.replace("env.SIGNUP_ENABLED", "true")],
+    ["sign-up dropped", GOOD.replace(", signUp: env.SIGNUP_ENABLED", "")],
   ])("flags %s", (_name, options) => {
     expect(apiBuildAppProblems(call(options))).toHaveLength(1);
   });
@@ -90,7 +92,7 @@ describe("apiBuildAppProblems: what main.ts passes to buildApp", () => {
 });
 
 describe("the seam in the real tree", () => {
-  it("apps/api/src/main.ts passes exactly the six settings: no plugins, and the real proxy count", () => {
+  it("apps/api/src/main.ts passes exactly the seven settings: no plugins, the real proxy count and the real sign-up setting", () => {
     expect(apiBuildAppProblems(read("apps/api/src/main.ts"))).toEqual([]);
   });
 

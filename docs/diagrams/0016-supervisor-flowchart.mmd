@@ -1,0 +1,19 @@
+flowchart TD
+    %% ADR 0016 O1 A, built in going-public stop 3 (2026-12-07, notes N437 and N438): how the supervisor decides to stop the container, and with which exit code; the owner's choice of tini and bash (Q1 = A).
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-07: stop 3".
+    start(["tini starts deploy/supervisor.sh"]) --> settings{"CADDY_TRUSTED_PROXIES set,<br/>SHUTDOWN_TIMEOUT_MS a number?"}
+    settings -->|"no"| refuse["exit 78, naming the setting"]
+    settings -->|"yes"| launch["start Caddy, the API and the worker<br/>log each pid"]
+    launch --> wait{"wait -n: what ended the wait?"}
+    wait -->|"SIGTERM or SIGINT"| term["SIGTERM to all three<br/>start the deadline"]
+    wait -->|"a process exited"| own["record its code N<br/>SIGTERM to the other two<br/>start the deadline"]
+    term --> drain{"all three exited<br/>before the deadline?"}
+    own --> drain2{"the other two exited<br/>before the deadline?"}
+    drain -->|"no"| kill1["SIGKILL what is left"] --> nonzero["exit 1"]
+    drain -->|"yes"| clean{"all three exited 0?"}
+    clean -->|"yes"| zero["exit 0"]
+    clean -->|"no"| nonzero
+    drain2 -->|"no"| kill2["SIGKILL what is left"] --> withn
+    drain2 -->|"yes"| withn{"N is 0?"}
+    withn -->|"yes: an unexpected clean exit is still a failure"| one["exit 1"]
+    withn -->|"no"| n["exit N<br/>(137 after a SIGKILL, 78 or 69 at start)"]

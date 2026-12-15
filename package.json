@@ -17,6 +17,8 @@
     "e2e": "pnpm build && pnpm --filter @saas/web run e2e",
     "guard": "tsc -b && node tools/dist/src/skipped-test-guard/main.js",
     "signals": "tsc -b && node tools/dist/src/signals/main.js",
+    "image": "tsc -b && node tools/dist/src/image/main.js",
+    "image:scan": "tsc -b && node tools/dist/src/image/scan-main.js",
     "build": "tsc -b && pnpm -r --if-present run build"
   },
   "devDependencies": {

@@ -26,6 +26,41 @@ export {
   type ShutdownStep,
 } from "./shutdown.js";
 
+export {
+  RUNTIME_URL_VARIABLE,
+  runtimeIdentityExitCode,
+  type RuntimeIdentityGateOptions,
+} from "./runtime-identity-gate.js";
+
+export { MAIL_KEY_VARIABLE, mailKeyExitCode, type MailKeyGateOptions } from "./mail-key-gate.js";
+
+export {
+  API_DATABASE_RETRY,
+  attemptStartupCheck,
+  logStartupPhase,
+  MAIL_KEY_CHECK_TIMEOUT_MS,
+  MAIL_KEY_RETRY,
+  realStartupClock,
+  RETRYABLE_CAUSES,
+  startupCause,
+  WORKER_DATABASE_RETRY,
+  worstCaseMs,
+  type StartupAttempts,
+  type StartupCause,
+  type StartupCheck,
+  type StartupClock,
+  type StartupPhase,
+  type StartupRetryPolicy,
+} from "./startup-check.js";
+
+export {
+  MEMORY_LOG_INTERVAL_MS,
+  MEMORY_LOG_MESSAGE,
+  startMemoryLog,
+  type MemoryLog,
+  type MemoryLogOptions,
+} from "./memory-log.js";
+
 export { hmacSha256, sha256 } from "./digest.js";
 export { emailTokenDigest, isWellFormedEmailToken, newEmailToken } from "./email-token.js";
 export * from "./mail/index.js";

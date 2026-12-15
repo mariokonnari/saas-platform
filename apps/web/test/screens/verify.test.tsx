@@ -56,7 +56,8 @@ describe("verify", () => {
     renderApp("/verify");
     await findPage("Open the link from your email");
     await expectAccessibleScreen();
-    expect(screen.getByRole("link", { name: "Sign up again" }).getAttribute("href")).toBe(
+    // Shown once the server has said sign-up is open (going-public stop 2: hidden until then, fail closed).
+    expect((await screen.findByRole("link", { name: "Sign up again" })).getAttribute("href")).toBe(
       "/sign-up",
     );
   });

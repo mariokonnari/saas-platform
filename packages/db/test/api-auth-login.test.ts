@@ -597,6 +597,8 @@ describe("the real routes in the route table", () => {
     expect(auth).toEqual(
       [
         { method: "GET", url: "/auth/me", policy: "session", csrf: "safe", rateLimit: [] },
+        // Whether sign-up is open (going-public stop 2, ADR 0011's amendment of 2026-12-07): public, no bucket, no database.
+        { method: "GET", url: "/auth/options", policy: "public", csrf: "safe", rateLimit: [] },
         {
           method: "POST",
           url: "/auth/sign-up",

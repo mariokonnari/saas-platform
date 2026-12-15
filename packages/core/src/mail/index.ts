@@ -1,5 +1,14 @@
 export { escapeHtml, html, SafeHtml } from "./html.js";
 export { buildLink, LinkError, type LinkSettings } from "./link.js";
+export {
+  checkHttpMailKey,
+  classifyHttpMailFailure,
+  classifyHttpMailResponse,
+  createHttpMailer,
+  HTTP_MAIL_USER_AGENT,
+  type HttpMailKeyAccess,
+  type HttpMailerOptions,
+} from "./http.js";
 export { createMemoryMailer, type MemoryMailer } from "./memory.js";
 export {
   assertSendable,

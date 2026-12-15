@@ -48,6 +48,12 @@ export const signUpBodySchema = z
 export const signUpResponseSchema = z.object({ status: z.literal("check_email") }).strict();
 
 /**
+ * `GET /auth/options` (going-public stop 2; ADR 0016 D4, the owner's choice Q2 = A): whether public sign-up is open on this server. The web
+ * shows the sign-up link and page only when this answer says `true`; a failed call or any other answer shows neither (fail closed).
+ */
+export const authOptionsResponseSchema = z.object({ signUp: z.boolean() }).strict();
+
+/**
  * `POST /auth/verify`. The token is `unknown` on purpose: a missing or malformed token gets the same answer as an unknown one, so it is not
  * a shape error. The password must be a string, and the policy decides the rest.
  */

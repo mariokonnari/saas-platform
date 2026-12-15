@@ -9,6 +9,8 @@ import { createFakeApi, randomPassword } from "../support/fake-api.js";
 // Focus after a client-side page change (auth stop 8a; navigation/page-focus.tsx): the new page's heading takes focus, the first page of
 // a document load does not. The same rule is proven in a real browser by apps/web/e2e/focus.spec.ts; jsdom shows the attribute and the
 // element, the browser shows the keyboard and the focus ring.
+// The login page's "Create an account" link appears only once GET /auth/options says sign-up is open (going-public stop 2, hidden by
+// default), so every lookup of it waits (findByRole) instead of reading the first render.
 
 const heading = (name: string) => screen.getByRole("heading", { level: 1, name });
 
@@ -29,7 +31,7 @@ describe("focus after a page change", () => {
   it("following a link moves focus to the new page's heading", async () => {
     const view = renderApp("/login");
     await findPage("Log in");
-    await view.user.click(screen.getByRole("link", { name: "Create an account" }));
+    await view.user.click(await screen.findByRole("link", { name: "Create an account" }));
     await findPage("Create your account");
     await waitFor(() => expect(document.activeElement).toBe(heading("Create your account")));
   });
@@ -49,7 +51,7 @@ describe("focus after a page change", () => {
   it("going back to the first page after a change moves focus too", async () => {
     const view = renderApp("/login");
     await findPage("Log in");
-    await view.user.click(screen.getByRole("link", { name: "Create an account" }));
+    await view.user.click(await screen.findByRole("link", { name: "Create an account" }));
     await findPage("Create your account");
     await act(async () => {
       await view.router.navigate(-1);
@@ -63,7 +65,7 @@ describe("a change of the query string alone is not a page change (projects stop
   it("a new history entry on the SAME path keeps focus where it is; CONTROL: a new path from there moves focus to the heading", async () => {
     const view = renderApp("/login");
     await findPage("Log in");
-    await view.user.click(screen.getByRole("link", { name: "Create an account" }));
+    await view.user.click(await screen.findByRole("link", { name: "Create an account" }));
     await findPage("Create your account");
     await waitFor(() => expect(document.activeElement).toBe(heading("Create your account")));
     const field = screen.getByLabelText(/^Email/);
@@ -106,7 +108,7 @@ describe("focus after a page change, through the real start (StrictMode runs eac
     });
     await findPage("Log in");
     expect(document.activeElement).toBe(document.body);
-    await userEvent.setup().click(screen.getByRole("link", { name: "Create an account" }));
+    await userEvent.setup().click(await screen.findByRole("link", { name: "Create an account" }));
     await findPage("Create your account");
     await waitFor(() => expect(document.activeElement).toBe(heading("Create your account")));
   });

@@ -1,0 +1,44 @@
+sequenceDiagram
+    %% ADR 0016 D6 and O1 A, built in going-public stop 3 (2026-12-07, notes N437 and N438; the owner's Q1 = A): the life of the one app container.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-07: stop 3".
+    autonumber
+    participant H as Host (Render, or docker locally)
+    participant T as tini (PID 1)
+    participant S as supervisor (deploy/supervisor.sh)
+    participant C as Caddy (:PORT)
+    participant A as API (127.0.0.1:3100)
+    participant W as Worker
+
+    H->>T: start the container (USER node, NODE_ENV=production, secrets from the environment)
+    T->>S: run the supervisor
+    alt CADDY_TRUSTED_PROXIES missing, or SHUTDOWN_TIMEOUT_MS not a number
+        S-->>H: exit 78, naming the setting (no process started)
+    end
+    S->>C: start (grace_period from SHUTDOWN_TIMEOUT_MS)
+    S->>A: start (identity check, warm-up, listen)
+    S->>W: start (identity check, then its queues)
+    Note over S: wait -n on the three pids
+
+    alt one process exits on its own (a crash, or 78 or 69 at start)
+        A-->>S: exited with code N (any of the three)
+        S->>C: SIGTERM
+        S->>W: SIGTERM
+        C-->>S: exit 0 after in-flight requests
+        W-->>S: exit 0 after running jobs
+        S-->>T: exit N (0 becomes 1)
+        T-->>H: the container stops with N, and the host restarts it
+    else the host stops the container
+        H->>T: SIGTERM
+        T->>S: SIGTERM (forwarded)
+        S->>C: SIGTERM
+        S->>A: SIGTERM
+        S->>W: SIGTERM
+        Note over C,A: Caddy accepts no new connection and waits for the active ones, and the API closes its server after in-flight requests, then its database
+        Note over W: the worker stops taking jobs, lets running ones finish within its share of the limit, then closes its database
+        C-->>S: exit 0
+        A-->>S: exit 0
+        W-->>S: exit 0
+        S-->>T: exit 0 when all three exited 0, otherwise 1
+        T-->>H: the container stops
+    end
+    Note over S: at SHUTDOWN_TIMEOUT_MS + 5 s, whatever still runs gets SIGKILL (and the exit code is not 0)

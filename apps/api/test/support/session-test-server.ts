@@ -249,6 +249,7 @@ const root: FastifyInstance = buildApp({
   session,
   appOrigin: appOriginFrom(env),
   rateLimitKey: env.RATE_LIMIT_KEY_SECRET,
+  signUp: env.SIGNUP_ENABLED,
   plugins: [testRoutes],
   organizationPlugins: [organizationTestRoutes],
 });

@@ -1,0 +1,90 @@
+# Publish the production image to GHCR (going-public stop 4, ADR 0016, the owner's Q1 = A, note N444).
+#
+# It runs only when the owner pushes a tag named image-*. A push event runs "the version of the workflow that is present in the
+# associated commit SHA or Git ref of the event", and push "includes workflows that are not merged into the default branch" (GitHub's
+# docs, read 2026-12-09), so a tag on a commit of a branch publishes that commit's image before the branch is merged. GitHub creates no
+# event when more than three tags are pushed at once: push one tag at a time.
+#
+# Policy, each point checked by tools/test/publish-image-workflow.test.ts:
+# - No permission for the workflow; ONE job, the only place in the repository that may write a package: contents read, packages write.
+# - Actions pinned to a full commit SHA, the same ones as ci.yml, first-party only; the checkout keeps no credential.
+# - The image is built, then scanned for secrets (pnpm image:scan: a control with planted values, then every layer of the image), and
+#   only then does the job log in to the registry, push, and log out. The token appears in that one step only, and never in a command
+#   line (it goes to docker login on standard input).
+# - The image is tagged with the commit SHA only (never latest), and the job prints the digest the registry returned: Render deploys by
+#   that digest, never by a tag (N429).
+# - Every value from the event reaches a script as an environment variable, never as script text. No skip condition.
+
+name: Publish image
+
+on:
+  push:
+    tags: ["image-*"]
+
+permissions: {}
+
+# One publish at a time; a second tag waits instead of cancelling the first.
+concurrency:
+  group: publish-image
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm (the version in package.json "packageManager")
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up Node (the version in .node-version)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The source label links the package to this repository; the revision label names the commit the image was built from.
+      - name: Build the image
+        env:
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          docker build \
+            --label "org.opencontainers.image.source=https://github.com/$REPOSITORY" \
+            --label "org.opencontainers.image.revision=$SHA" \
+            -t saas-platform:publish .
+
+      - name: Scan the image for secrets before it leaves the runner
+        run: pnpm image:scan saas-platform:publish
+
+      - name: Push to GHCR by commit SHA and print the digest
+        env:
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          ACTOR: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          target="ghcr.io/${REPOSITORY,,}:$SHA"
+          docker tag saas-platform:publish "$target"
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+          status=0
+          docker push "$target" | tee "$RUNNER_TEMP/push.log" || status=$?
+          docker logout ghcr.io
+          if [ "$status" -ne 0 ]; then echo "publish: docker push exited $status"; exit "$status"; fi
+          digest=$(sed -nE 's/^.*digest: (sha256:[0-9a-f]{64}).*$/\1/p' "$RUNNER_TEMP/push.log" | tail -n 1)
+          if [ -z "$digest" ]; then echo "publish: the push printed no digest"; exit 1; fi
+          echo "publish: ghcr.io/${REPOSITORY,,}@$digest"
+          echo "Deploy by digest: \`ghcr.io/${REPOSITORY,,}@$digest\` (built from $SHA)" >> "$GITHUB_STEP_SUMMARY"

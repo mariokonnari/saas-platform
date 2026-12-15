@@ -1,0 +1,89 @@
+# Caddy in the app container (ADR 0016 D6; going-public stop 3, notes N437 and N438). One origin: Caddy serves the built web app and
+# sends /api/* to the API on loopback with the /api prefix removed (note N34), so the browser never makes a cross-origin request and
+# CSRF layer 1 keeps accepting only Sec-Fetch-Site: same-origin (ADR 0013 D3).
+#
+# Every response carries the security headers below, the API's JSON included (the landing row "The production host sends
+# Referrer-Policy: no-referrer on every response"). tools/src/image checks each one against the running container, on the page, a deep
+# link, the script, the CSS, a font, robots.txt and an API answer.
+#
+# Settings it reads (the supervisor sets or checks them, deploy/supervisor.sh):
+#   PORT                   where Caddy listens; the image sets 10000, Render's default for a web service.
+#   API_PORT               the API on 127.0.0.1; the image sets 3100.
+#   CADDY_TRUSTED_PROXIES  REQUIRED, no default: the addresses whose X-Forwarded-For Caddy keeps (Render's ingress). From any other
+#                          peer Caddy drops the header and writes the peer's address. The value for Render is MEASURED in stop 4 with
+#                          TRUSTED_PROXY_HOPS (the landing row "Measure TRUSTED_PROXY_HOPS on the real host"), never assumed.
+#   CADDY_GRACE_PERIOD     how long Caddy lets in-flight requests finish on SIGTERM; the supervisor derives it from SHUTDOWN_TIMEOUT_MS.
+{
+	# No admin endpoint, no certificates (Render ends TLS), no config written to disk: the container's file system stays read-only in
+	# practice, and nothing listens but PORT.
+	admin off
+	auto_https off
+	persist_config off
+	grace_period {$CADDY_GRACE_PERIOD}
+	servers {
+		trusted_proxies static {$CADDY_TRUSTED_PROXIES}
+	}
+}
+
+# The security headers, in one place, imported twice below: by the site, and by handle_errors, because an error response (a missing
+# asset's 404) is written fresh by Caddy's error path and carries none of the site's headers otherwise (found by the image check's second
+# run, N438). `defer` applies them after the handler, so they win over a header of the same name from the API (the API's own nosniff
+# is the same value). The CSP allows only this origin: the built page has one module script, one stylesheet and its fonts under
+# /assets, no inline script or style (React sets style properties through the CSSOM, which style-src does not govern), and no frame.
+(security_headers) {
+	header {
+		defer
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+		Strict-Transport-Security "max-age=31536000"
+		Referrer-Policy "no-referrer"
+		X-Content-Type-Options "nosniff"
+		X-Robots-Tag "noindex"
+		-Server
+	}
+}
+
+:{$PORT} {
+	import security_headers
+
+	# An error of a handler (a missing file is the only one these handlers make) gets the same headers and a plain body; the status
+	# stays the error's.
+	handle_errors {
+		import security_headers
+		respond "{err.status_code} {err.status_text}"
+	}
+
+	# Every crawler that obeys robots.txt is asked to stay away: a free instance's hours and bandwidth are the demo's budget (N432).
+	handle /robots.txt {
+		header Content-Type "text/plain; charset=utf-8"
+		respond <<TXT
+			User-agent: *
+			Disallow: /
+			TXT 200
+	}
+
+	# /api and /api/... go to the API without the prefix, as the dev proxy does (apps/web/vite.env.ts, stripApiPrefix): /api/health is
+	# GET /health. /apix is not the API: it falls through to the SPA below.
+	handle_path /api/* {
+		reverse_proxy 127.0.0.1:{$API_PORT}
+	}
+	handle /api {
+		rewrite * /
+		reverse_proxy 127.0.0.1:{$API_PORT}
+	}
+
+	# Vite's hashed assets never change under the same name. A missing one is a 404, never the page.
+	handle /assets/* {
+		root * /app/web
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+
+	# Every other path is a page of the single-page app: the file if it exists, otherwise index.html, which is never cached so a new
+	# deploy is seen at once.
+	handle {
+		root * /app/web
+		try_files {path} /index.html
+		header Cache-Control "no-cache"
+		file_server
+	}
+}

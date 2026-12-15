@@ -21,11 +21,15 @@ export const TEST_SESSION: SessionSettings = {
 export const databaseThatRefuses = (): Database => ({ close: async () => undefined });
 
 export function buildTestApp(
-  options: Omit<BuildAppOptions, "database" | "session" | "appOrigin" | "rateLimitKey"> &
-    Partial<Pick<BuildAppOptions, "database" | "session" | "appOrigin" | "rateLimitKey">>,
+  options: Omit<BuildAppOptions, "database" | "session" | "appOrigin" | "rateLimitKey" | "signUp"> &
+    Partial<
+      Pick<BuildAppOptions, "database" | "session" | "appOrigin" | "rateLimitKey" | "signUp">
+    >,
 ) {
   return buildApp({
     database: databaseThatRefuses(),
+    // Sign-up open, as outside production (SIGNUP_ENABLED defaults to true there); a test of the closed case passes `signUp: false`.
+    signUp: true,
     session: TEST_SESSION,
     appOrigin: TEST_ORIGIN,
     rateLimitKey: randomBytes(32).toString("base64url"),

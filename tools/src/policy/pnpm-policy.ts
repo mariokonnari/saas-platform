@@ -186,3 +186,84 @@ export function releaseAgeViolations(workspaceYaml: string): string[] {
   }
   return problems;
 }
+
+const AUDIT_CONFIG_KEY = "auditConfig";
+const IGNORE_GHSAS_KEY = "ignoreGhsas";
+const GHSA = /^GHSA(-[23456789cfghjmpqrvwx]{4}){3}$/;
+const EXCEPTION_MARKER = "audit exception ";
+
+/** Whether a note row holds `Audit exception <id>` followed, before the next marker, by `revisit when` (case ignored). */
+function namesException(note: string, id: string): boolean {
+  const text = note.toLowerCase();
+  const at = text.indexOf(EXCEPTION_MARKER + id.toLowerCase());
+  if (at === -1) return false;
+  const rest = text.slice(at + EXCEPTION_MARKER.length);
+  const next = rest.indexOf(EXCEPTION_MARKER);
+  return (next === -1 ? rest : rest.slice(0, next)).includes("revisit when");
+}
+
+/**
+ * Why pnpm-workspace.yaml weakens the CI gate `pnpm audit --prod` (going-public stop 2, note N435). The gate fails on any advisory;
+ * the one way past an advisory is an entry of `auditConfig.ignoreGhsas`, and each entry must be named, with its revisit condition, by a
+ * decision note of the brief: a row `| N<number> | ... |` that holds the marker `Audit exception <id>` and, after it and before the next
+ * such marker, the words `revisit when`. A marker, and not the id anywhere in a row, because a note is long: a row may name an advisory
+ * for another reason (the advisories fixed by an upgrade, in N435) and say "revisit" about something else. Every other `audit*`
+ * key, and every other key under `auditConfig`, has not been reviewed: `auditLevel: critical`, for one, lets the gate pass on a high
+ * advisory (shown on a fixture, note N435). The check fails closed on any line under `auditConfig` it cannot read.
+ */
+export function auditExceptionViolations(workspaceYaml: string, brief: string): string[] {
+  const problems: string[] = [];
+  const raw = workspaceYaml.replace(/\r\n/g, "\n").split("\n");
+  for (const line of codeLines(workspaceYaml)) {
+    const key = /^(audit\w*)\s*:/i.exec(line)?.[1];
+    if (key !== undefined && key !== AUDIT_CONFIG_KEY) {
+      problems.push(`${key} is present and has not been reviewed by this policy`);
+    }
+  }
+  const start = raw.findIndex((line) => new RegExp(`^${AUDIT_CONFIG_KEY}\\s*:`).test(line));
+  if (start === -1) return problems;
+  const header = raw[start]!.replace(/^auditConfig\s*:/, "").trim();
+  if (header !== "") {
+    problems.push(`${AUDIT_CONFIG_KEY} is not written as a block: "${header}"`);
+    return problems;
+  }
+  const notes = brief
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .filter((line) => /^\| N\d+ \|/.test(line));
+  let inList = false;
+  for (const line of raw.slice(start + 1)) {
+    if (line.trim() === "" || line.trim().startsWith("#")) continue;
+    if (!/^\s/.test(line)) break; // the next top-level key
+    const subKey = /^ {2}(\w+)\s*:\s*(.*)$/.exec(line);
+    if (subKey !== null) {
+      inList = false;
+      if (subKey[1] !== IGNORE_GHSAS_KEY) {
+        problems.push(`${AUDIT_CONFIG_KEY}.${subKey[1]} has not been reviewed by this policy`);
+      } else if (subKey[2]!.trim() === "[]") {
+        continue;
+      } else if (subKey[2]!.trim() !== "") {
+        problems.push(
+          `${AUDIT_CONFIG_KEY}.${IGNORE_GHSAS_KEY} is not written as a block list: "${subKey[2]!.trim()}"`,
+        );
+      } else inList = true;
+      continue;
+    }
+    const entry = /^\s+-\s+(\S+)\s*$/.exec(line);
+    if (!inList || entry === null) {
+      problems.push(`${AUDIT_CONFIG_KEY} has a line this policy cannot read: "${line.trim()}"`);
+      continue;
+    }
+    const id = entry[1]!.replace(/^["']|["']$/g, "");
+    if (!GHSA.test(id)) {
+      problems.push(`${AUDIT_CONFIG_KEY}.${IGNORE_GHSAS_KEY} entry "${id}" is not a GHSA id`);
+      continue;
+    }
+    if (!notes.some((note) => namesException(note, id))) {
+      problems.push(
+        `${AUDIT_CONFIG_KEY}.${IGNORE_GHSAS_KEY} entry ${id} is named by no decision note of the brief with its revisit condition`,
+      );
+    }
+  }
+  return problems;
+}

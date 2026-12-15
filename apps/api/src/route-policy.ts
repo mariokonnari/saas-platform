@@ -270,6 +270,11 @@ export const NO_ORGANIZATION_ROUTES: Readonly<Record<string, string>> = {
   "GET /health": "liveness (the ADR 0011 amendment of 2026-11-19)",
   "HEAD /health": "liveness (the ADR 0011 amendment of 2026-11-19)",
   "POST /auth/sign-up": "sign-up",
+  // Going-public stop 2 (the ADR 0011 amendment of 2026-12-07): whether public sign-up is open, read by the web before it shows a link.
+  // No data and no database. With SIGNUP_ENABLED false the real app has no POST /auth/sign-up; this list is then a superset, and the
+  // test of the closed app (apps/api/test/sign-up-setting.test.ts) shows the one route missing.
+  "GET /auth/options": "whether sign-up is open (the ADR 0011 amendment of 2026-12-07)",
+  "HEAD /auth/options": "whether sign-up is open (the ADR 0011 amendment of 2026-12-07)",
   "POST /auth/verify": "email verification",
   "POST /auth/resend-verification": "email verification",
   "POST /auth/login": "login",

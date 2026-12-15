@@ -1,0 +1,17 @@
+# Gitleaks configuration for the IMAGE scan (going-public stop 4, note N444; tools/src/image/secret-scan.ts).
+#
+# It extends the repository's .gitleaks.toml, so the default rules and our url-credentials rule apply unchanged (the image check's
+# control proves both fire through this file: a planted key and a planted password inside a URL must each be found). The scanner sees
+# the image's layers unpacked as /scan/layer-NN.tar and its config as /scan/config.json, and the repository configuration mounted at
+# /config/gitleaks.toml. The repository's own entries name repository paths, so none of them can match a path inside the image.
+#
+# The image has no entry of its own. Its one entry, for a constant in Node's C++ header v8-internal.h, was removed when the image
+# stopped shipping Node's headers (stop 4, the owner's option A for the minimatch finding; brief, N445 (10)): an entry must be proven
+# needed (stop 9, N442), and the scan of the image is clean without it. A new entry is added only from a finding on the whole image, as
+# narrow as the finding allows (one file inside a layer AND one anchored pattern on the match), with the reason it is not a secret; no
+# global entry, no stopword (tools/test/image-secret-scan.test.ts holds the rules).
+
+title = "saas-platform image: the repository's rules, with no entry of its own"
+
+[extend]
+path = "/config/gitleaks.toml"

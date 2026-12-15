@@ -1,6 +1,9 @@
 sequenceDiagram
     %% ADR 0013, stop 3a: how the API starts, and what the worker does not do (2026-11-08).
-    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    %% Updated 2026-12-07 (going-public stop 2, note N435): the startup identity check before the warm-up, and the sign-up setting in the environment.
+    %% Updated 2026-12-09 (going-public stop 4, note N445): the memory log once the API listens.
+    %% Updated 2026-12-11 (going-public stop 4, note N445 (11), the owner's fixes 1 A and 2 A): the identity check retried on a network cause, and a phase line at each step of the start.
+    %% Living source. The copy embedded in docs/adr/0013-auth-mechanics.md is the dated snapshot of 2026-11-08 (CLAUDE.md rule 10).
     participant P as Process (apps/api main.ts)
     participant E as loadEnv (Zod fragments of @saas/shared)
     participant A as buildApp
@@ -11,10 +14,13 @@ sequenceDiagram
         E-->>P: EnvError naming variables and rules, never values
         P->>P: exit 78 (configuration)
     else valid
-        E-->>P: ApiEnv (database, log level, session and cookie settings, proxy hops)
+        E-->>P: ApiEnv (database, log level, session and cookie settings, proxy hops, the sign-up setting)
     end
     P->>A: buildApp(logLevel, trustProxyHops)
     Note over A: onRoute policy hook and onSend headers hook are installed BEFORE any route, trustProxy is a function, never true
+    P->>P: startup phase "built" (info, elapsedMs since the process started)
+    P->>P: the startup identity check (going-public stop 2, docs/diagrams/0016-startup-identity-sequence.mmd): exit 78 unless saas_runtime, not a superuser, both timeouts set, a network failure tried once more (2 attempts of at most 10 s, 2 s apart, a 25 s budget, so the API listens inside Render's 60 s), then exit 69 with check and cause, or exit 0 if a shutdown signal came during the start
+    P->>P: startup phase "database-identity-checked"
     P->>H: await warmUpOrExit(warmUpPasswords)
     Note over H: importing @saas/core derived nothing, this is the first and only start-up derivation (one argon2id, about 45 ms and 19 MiB)
     alt the dummy hash cannot be made
@@ -22,6 +28,8 @@ sequenceDiagram
         P->>P: log fatal, exit 1, the API refuses to start
     else made
         H-->>P: ready
-        P->>P: app.listen
+        P->>P: startup phase "passwords-warmed-up"
+        P->>P: app.listen, then startup phase "listening"
+        P->>P: startMemoryLog: one memory line now and every 60 s, from an unref'd timer (the owner's Q3 = B)
     end
     Note over W: the worker never calls warmUpPasswords and never pays for the dummy hash (a scan of its main.ts holds that)

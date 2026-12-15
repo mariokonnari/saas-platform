@@ -89,6 +89,38 @@ async function refusedWith(run: () => Promise<unknown>): Promise<string | undefi
   throw new Error("This was expected to be refused, and it succeeded.");
 }
 
+/**
+ * The role-level settings of the three roles (going-public stop 2): `ALTER ROLE ... SET` rows in pg_db_role_setting, keyed by role kind.
+ * `setdatabase = 0` means "in every database". A role with no row has an empty list.
+ */
+async function roleSettings(
+  s: Setup,
+): Promise<Record<"runtime" | "migration" | "erasure", string[]>> {
+  return asAdmin(s, async (client) => {
+    const { rows } = await client.query<{
+      rolname: string;
+      setdatabase: number;
+      setconfig: string[];
+    }>(
+      `SELECT r.rolname, d.setdatabase::int AS setdatabase, d.setconfig
+         FROM pg_db_role_setting d JOIN pg_roles r ON r.oid = d.setrole
+        WHERE r.rolname = ANY($1::text[])`,
+      [Object.values(s.names)],
+    );
+    for (const row of rows) expect(row.setdatabase, row.rolname).toBe(0);
+    const of = (name: string) =>
+      [...(rows.find((row) => row.rolname === name)?.setconfig ?? [])].sort();
+    return {
+      runtime: of(s.names.runtime),
+      migration: of(s.names.migration),
+      erasure: of(s.names.erasure),
+    };
+  });
+}
+
+/** What ops bootstrap sets on the runtime role (RUNTIME_ROLE_SETTINGS), as pg_db_role_setting lists it. */
+const RUNTIME_SETTINGS = ["idle_in_transaction_session_timeout=30s", "statement_timeout=15s"];
+
 async function snapshot(s: Setup): Promise<string> {
   return asAdmin(s, async (client) => {
     const names = Object.values(s.names);
@@ -164,6 +196,49 @@ describe("bootstrapRoles creates the three roles with no privilege beyond LOGIN"
         await refusedWith(() => as(s.urlOf(s.names[kind], other), async () => undefined)),
       ).toBe("28P01");
     }
+  });
+
+  // Going-public stop 2 (the owner's choice Q1 = A, note N435): the runtime role's two timeouts, for every database, and nothing on the
+  // other two roles (migrations and the partition maintenance may run longer and set their own lock timeouts).
+  it("sets statement_timeout 15s and idle_in_transaction_session_timeout 30s on the runtime role only, in every database", async () => {
+    const s = await setup();
+    // The roles do not exist before this run, so every row below was made by it; the empty lists of the other two roles are the control.
+    await bootstrapRoles(s.options);
+    expect(await roleSettings(s)).toEqual({
+      runtime: RUNTIME_SETTINGS,
+      migration: [],
+      erasure: [],
+    });
+    // And a runtime session really gets them.
+    const seen = await as(
+      s.urlOf(s.names.runtime, PASSWORDS.runtime),
+      async (client) =>
+        (
+          await client.query(
+            "SELECT current_setting('statement_timeout') AS st, current_setting('idle_in_transaction_session_timeout') AS it",
+          )
+        ).rows[0],
+    );
+    expect(seen).toEqual({ st: "15s", it: "30s" });
+  });
+
+  it("puts the runtime role's timeouts back when they were changed or removed by hand, and a second run leaves them as they are", async () => {
+    const s = await setup();
+    await bootstrapRoles(s.options);
+    await asAdmin(s, async (client) => {
+      await client.query(`ALTER ROLE ${s.names.runtime} SET statement_timeout = 0`);
+      await client.query(`ALTER ROLE ${s.names.runtime} RESET idle_in_transaction_session_timeout`);
+    });
+    // Control: the hand change is really there before the second run.
+    expect((await roleSettings(s)).runtime).toEqual(["statement_timeout=0"]);
+    await bootstrapRoles(s.options);
+    expect((await roleSettings(s)).runtime).toEqual(RUNTIME_SETTINGS);
+    await bootstrapRoles(s.options);
+    expect(await roleSettings(s)).toEqual({
+      runtime: RUNTIME_SETTINGS,
+      migration: [],
+      erasure: [],
+    });
   });
 
   it("is idempotent: a second run reports nothing created and changes no attribute and no access", async () => {
@@ -487,6 +562,12 @@ describe(
       expect(first.roles.map((r) => r.created)).toEqual([true, true, true]);
       const again = await bootstrapRoles({ ...s.options, adminUrl });
       expect(again.roles.map((r) => r.created)).toEqual([false, false, false]);
+      // Going-public stop 2: such an admin (Neon's owner role is one, N431) may set the runtime role's timeouts on the roles it made.
+      expect(await roleSettings(s)).toEqual({
+        runtime: RUNTIME_SETTINGS,
+        migration: [],
+        erasure: [],
+      });
       // The roles it made are as locked down as when a superuser makes them.
       const rows = await asAdmin(
         s,

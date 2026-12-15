@@ -19,7 +19,15 @@ const base = {
   APP_BASE_URL: "http://127.0.0.1:5180",
   RATE_LIMIT_KEY_SECRET: rateLimitKey,
 };
-const production = { ...base, NODE_ENV: "production", APP_BASE_URL: "https://app.example.test" };
+// Going-public stop 2: production also needs TRUSTED_PROXY_HOPS, SIGNUP_ENABLED and a verify-full URL (env-production.test.ts tests them).
+const production = {
+  ...base,
+  NODE_ENV: "production",
+  APP_BASE_URL: "https://app.example.test",
+  RUNTIME_DATABASE_URL: `${runtimeUrl}?sslmode=verify-full`,
+  TRUSTED_PROXY_HOPS: "2",
+  SIGNUP_ENABLED: "false",
+};
 const sentinel = () => randomBytes(12).toString("hex");
 
 function messageOf(source: Record<string, string>): string {

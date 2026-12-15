@@ -158,6 +158,11 @@ export interface FakeApi {
   /** The CSRF token the fake hands out at login and /auth/me, and requires on a session route. */
   csrfToken: string;
   signedIn: boolean;
+  /**
+   * Whether public sign-up is open (going-public stop 2; SIGNUP_ENABLED, ADR 0016 D4). Open by default, as the real API outside
+   * production; closed, `GET /auth/options` says `signUp: false` and `POST /auth/sign-up` is the generic 404 (the route is not registered).
+   */
+  signUpOpen: boolean;
   /** The organizations the fake knows (the account is a member of those with a role). */
   organizations: FakeOrganization[];
   /** Adds an organization of which the account is a member with `role` (null: an organization the account is not in). */
@@ -276,6 +281,7 @@ export function createFakeApi(): FakeApi {
     },
     csrfToken: randomToken(),
     signedIn: false,
+    signUpOpen: true,
     override: (route, handler) => void overrides.set(route, handler),
     to: (route) => requests.filter((r) => `${r.method} ${r.path}` === route),
     fetch: async (input, init) => {
@@ -312,8 +318,12 @@ export function createFakeApi(): FakeApi {
     switch (route) {
       case "GET /auth/me":
         return api.signedIn ? json(200, me()) : json(401, errorBody("unauthorized"));
+      case "GET /auth/options":
+        return json(200, { signUp: api.signUpOpen });
       case "POST /auth/sign-up":
-        return json(202, { status: "check_email" });
+        return api.signUpOpen
+          ? json(202, { status: "check_email" })
+          : json(404, errorBody("not_found"));
       case "POST /auth/verify":
         if (body["token"] !== account.verifyToken || account.password !== null)
           return json(400, errorBody("invalid_or_expired_token"));

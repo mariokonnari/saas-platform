@@ -56,6 +56,7 @@ describe("ADR 0007: api environment", () => {
       "SESSION_IDLE_SECONDS",
       "SESSION_TOUCH_SECONDS",
       "SHUTDOWN_TIMEOUT_MS",
+      "SIGNUP_ENABLED",
     ]);
     expect(env.LOG_LEVEL).toBe("info");
   });

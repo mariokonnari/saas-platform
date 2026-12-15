@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  auditExceptionViolations,
   buildScriptViolations,
   lockfileVersions,
   MINIMUM_RELEASE_AGE_MINUTES,
@@ -205,5 +206,115 @@ describe("decision note N204: no dependency version younger than 14 days, strict
   it("the commented-out example line in the real file is not read as a list", () => {
     expect(workspace).toMatch(/^# minimumReleaseAgeExclude:$/m);
     expect(releaseAgeViolations(workspace)).toEqual([]);
+  });
+});
+
+describe("note N435: the audit gate's one exception route, a decision note per advisory", () => {
+  const brief = read("docs/project-brief.md");
+  // A real advisory id (lodash 4.17.20, the gate's negative control in N435); it is not in the real brief.
+  const ID = "GHSA-35jh-r3h4-6jhm";
+  const entry = `auditConfig:\n  ignoreGhsas:\n    - ${ID}\n`;
+  const noteWith = (text: string) => `${brief}\n| N999 | ${text} |\n`;
+
+  it("the real pnpm-workspace.yaml has no audit key and no exception, and the real brief names no exception", () => {
+    expect(workspace).not.toMatch(/^audit/im);
+    expect(auditExceptionViolations(workspace, brief)).toEqual([]);
+    expect(brief).not.toContain(ID);
+  });
+
+  it("positive control: an entry named by a decision note with its revisit condition is accepted", () => {
+    expect(
+      auditExceptionViolations(
+        `${workspace}${entry}`,
+        noteWith(
+          `Audit exception ${ID}: not reachable from our code. Revisit when a fixed version is 14 days old.`,
+        ),
+      ),
+    ).toEqual([]);
+  });
+
+  it("an empty flow list is accepted (no exception)", () => {
+    expect(
+      auditExceptionViolations(`${workspace}auditConfig:\n  ignoreGhsas: []\n`, brief),
+    ).toEqual([]);
+  });
+
+  it.each([
+    ["the entry with no note at all", `${workspace}${entry}`, brief, "named by no decision note"],
+    [
+      "a note that names it with no revisit condition",
+      `${workspace}${entry}`,
+      noteWith(`Audit exception ${ID}: not reachable from our code.`),
+      "named by no decision note",
+    ],
+    [
+      "the marker and its revisit condition in the brief, but not in a note row",
+      `${workspace}${entry}`,
+      `${brief}\nAudit exception ${ID}: revisit when fixed.\n`,
+      "named by no decision note",
+    ],
+    [
+      "a row that names the id for another reason and says 'revisit when' about something else (no marker)",
+      `${workspace}${entry}`,
+      noteWith(`${ID} was fixed by an upgrade. The dev advisories: revisit when eslint updates.`),
+      "named by no decision note",
+    ],
+    [
+      "a marker whose revisit condition belongs to the NEXT marker",
+      `${workspace}${entry}`,
+      noteWith(
+        `Audit exception ${ID}: unreachable. Audit exception GHSA-r5fr-rjxr-66jc: revisit when fixed.`,
+      ),
+      "named by no decision note",
+    ],
+    [
+      "the key written with a space before its colon (valid YAML; a template-string escape once made the check skip it)",
+      `${workspace}auditConfig :\n  ignoreGhsas:\n    - ${ID}\n`,
+      brief,
+      "named by no decision note",
+    ],
+    [
+      "auditLevel: critical (lets the gate pass on a high advisory, shown on the fixture)",
+      `${workspace}auditLevel: critical\n`,
+      brief,
+      "auditLevel is present",
+    ],
+    [
+      "another key under auditConfig",
+      `${workspace}auditConfig:\n  ignoreUnfixable: true\n`,
+      brief,
+      "auditConfig.ignoreUnfixable has not been reviewed",
+    ],
+    [
+      "the list written as a flow list",
+      `${workspace}auditConfig:\n  ignoreGhsas: [${ID}]\n`,
+      noteWith(`Audit exception ${ID}. Revisit when fixed.`),
+      "not written as a block list",
+    ],
+    [
+      "auditConfig written as a flow map",
+      `${workspace}auditConfig: { ignoreGhsas: [${ID}] }\n`,
+      noteWith(`Audit exception ${ID}. Revisit when fixed.`),
+      "not written as a block",
+    ],
+    [
+      "an entry that is not a GHSA id",
+      `${workspace}auditConfig:\n  ignoreGhsas:\n    - CVE-2021-23337\n`,
+      noteWith("Audit exception CVE-2021-23337. Revisit when fixed."),
+      "is not a GHSA id",
+    ],
+  ])("negative control: %s is rejected", (_name, changedWorkspace, changedBrief, expected) => {
+    expect(changedWorkspace).not.toBe(workspace);
+    expect(auditExceptionViolations(changedWorkspace, changedBrief).join("\n")).toContain(expected);
+  });
+
+  it("each of several entries needs its own note", () => {
+    const second = "GHSA-r5fr-rjxr-66jc";
+    const problems = auditExceptionViolations(
+      `${workspace}${entry}    - ${second}\n`,
+      noteWith(`Audit exception ${ID}. Revisit when fixed.`),
+    );
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain(second);
   });
 });

@@ -1,0 +1,25 @@
+%% ADR 0016, going-public stop 4 (2026-12-15, notes N445 (13), (16), (17) and (18)): one request that wakes the sleeping service, with the times of three wakes measured on 2026-12-14.
+%% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-15: stop 4 closed".
+%% Times count from the moment the request left the client. The client's clock and Render's are two clocks, so only the total and our own start are exact.
+sequenceDiagram
+    autonumber
+    participant U as Client (a JSON request)
+    participant R as Render edge
+    participant S as Supervisor (Caddy, API, worker)
+    participant N as Neon
+    U->>R: GET /api/health, the service asleep for 15 minutes or more
+    Note over U,R: the edge HOLDS the request, no wake page for JSON (a browser's request is checked in stop 9b)
+    R->>S: bring the instance up, 9.0 to 10.6 s
+    par the API, 25.0 to 26.4 s to listening
+        S->>S: load and build the app, 23.1 to 23.8 s, about 90% of the start
+        S->>N: the identity check, 0.7 to 1.3 s, wakes the database
+        N-->>S: saas_runtime, both timeouts set
+        S->>S: the argon2 warm-up 0.6 to 0.8 s, then listen 0.4 to 0.5 s
+    and the worker, on the same tenth of a CPU
+        S->>S: load 21.1 to 21.4 s, its identity check, the mail key check, pg-boss, started at 25.1 to 25.4 s
+    end
+    R->>S: the first health check that passes, at about 36.5 s in all three wakes
+    R->>S: the held request, 0.4 to 0.6 s later
+    S-->>R: 200, under 1 ms in the API
+    R-->>U: 200 after 37.35 s, 37.35 s and 37.35 s
+    Note over R,S: Hypothesis, not verified: the checks run every 5 s from the wake, so a start 3 to 4 s shorter would save 5 s and a smaller saving nothing

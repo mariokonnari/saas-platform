@@ -13,6 +13,7 @@ import { withUnscoped, type Database, type User } from "@saas/db";
 import {
   authMeQuerySchema,
   authMeResponseSchema,
+  authOptionsResponseSchema,
   changePasswordBodySchema,
   changePasswordResponseSchema,
   checkEmailResponseSchema,
@@ -81,9 +82,12 @@ const passwordBusy = (request: FastifyRequest, reply: FastifyReply): FastifyRepl
 export function authRoutes({
   database,
   session,
+  signUp,
 }: {
   database: Database;
   session: SessionSettings;
+  /** Public sign-up open (SIGNUP_ENABLED, ADR 0016 D4). Off: the sign-up route is not registered at all. */
+  signUp: boolean;
 }): FastifyPluginAsync {
   /**
    * Forgot-password and resend-verification: one transaction, one read of the address, and a job only when an account exists. Every case gets
@@ -130,31 +134,42 @@ export function authRoutes({
       });
     });
 
-    // One transaction: the user and the job commit together or not at all (ADR 0005 rule 1). The template is chosen here and only ids travel.
-    // Every case runs the same statements and gets the same 202, so the answer says nothing about whether the address has an account.
-    scope.post(
-      "/auth/sign-up",
-      { config: { policy: "public", rateLimit: ["sign-up-address", "sign-up-account"] } },
-      async (request, reply) => {
-        const body = signUpBodySchema.safeParse(request.body);
-        if (!body.success || !isPlainAddress(body.data.email)) {
-          return reply.code(400).send(errorBody(400, request.id));
-        }
-        const { email, name } = body.data;
-        await withUnscoped(database, async (unscoped) => {
-          const user = await unscoped.users.ensureByEmail({ email, name });
-          await unscoped.jobs.enqueue(
-            "email.send",
-            {
-              userId: user.id,
-              template: user.emailVerifiedAt === null ? "verify-email" : "account-exists",
-            },
-            { correlationId: request.id },
-          );
-        });
-        return reply.code(202).send(signUpResponseSchema.parse({ status: "check_email" }));
-      },
+    // What the web needs before it shows a link (going-public stop 2, the owner's choice Q2 = A): whether public sign-up is open. Public,
+    // read-only, the same answer for everyone, and no database: it reads the setting the process started with. GET, so CSRF layer 1
+    // skips it (apps/api/src/auth/guards.ts).
+    scope.get("/auth/options", { config: { policy: "public" } }, async () =>
+      authOptionsResponseSchema.parse({ signUp }),
     );
+
+    // Public sign-up exists only when SIGNUP_ENABLED says so (ADR 0016 D4, stop 2). Not registered means the generic 404, the same answer
+    // as any unknown path: no route, no rate-limit bucket and no statement. Registering through an invitation is a separate route.
+    if (signUp) {
+      // One transaction: the user and the job commit together or not at all (ADR 0005 rule 1). The template is chosen here and only ids travel.
+      // Every case runs the same statements and gets the same 202, so the answer says nothing about whether the address has an account.
+      scope.post(
+        "/auth/sign-up",
+        { config: { policy: "public", rateLimit: ["sign-up-address", "sign-up-account"] } },
+        async (request, reply) => {
+          const body = signUpBodySchema.safeParse(request.body);
+          if (!body.success || !isPlainAddress(body.data.email)) {
+            return reply.code(400).send(errorBody(400, request.id));
+          }
+          const { email, name } = body.data;
+          await withUnscoped(database, async (unscoped) => {
+            const user = await unscoped.users.ensureByEmail({ email, name });
+            await unscoped.jobs.enqueue(
+              "email.send",
+              {
+                userId: user.id,
+                template: user.emailVerifiedAt === null ? "verify-email" : "account-exists",
+              },
+              { correlationId: request.id },
+            );
+          });
+          return reply.code(202).send(signUpResponseSchema.parse({ status: "check_email" }));
+        },
+      );
+    }
 
     // The password is checked and hashed BEFORE the transaction, so a connection never waits on a hash and a failed policy consumes nothing.
     // The one rule that needs the address runs after consume, and its failure rolls the token back (note N221).

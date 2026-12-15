@@ -1,10 +1,11 @@
 flowchart TD
     %% ADR 0011's route classes. Updated 2026-11-19 (the ADR 0011 amendment of that date): /health and change-password join the
     %% explicit list, and the pre-handler is the organization group's preParsing hook. Updated 2026-11-24 (orgs-and-invites stop 5, the
-    %% amendment of that date): the organizations and invitation routes. The copy embedded in the ADR's "Diagram" section is the original
-    %% and is not edited (CLAUDE.md rule 10).
+    %% amendment of that date): the organizations and invitation routes. Updated 2026-12-07 (going-public stop 2, the amendment of that
+    %% date): GET /auth/options, and sign-up registered only when SIGNUP_ENABLED is true. The copy embedded in the ADR's "Diagram" section is
+    %% the original and is not edited (CLAUDE.md rule 10).
     R["Every route in the registry<br/>declares exactly one class"]
-    R --> P["Public<br/>login, sign-up, email verification, password reset,<br/>/health, invitation preview and register (stop 5)"]
+    R --> P["Public<br/>login, sign-up (only when SIGNUP_ENABLED), email verification,<br/>password reset, /health, invitation preview and register (stop 5),<br/>GET /auth/options: whether sign-up is open (2026-12-07)"]
     R --> N["Authenticated, no organization<br/>list and create my organizations, logout, current user,<br/>change password, accept an invitation (stop 5)"]
     R --> O["Organization-scoped<br/>under /organizations/:organizationId/<br/>the group's preParsing hook + one permission:<br/>audit-events, membership, members, invitations, settings"]
 

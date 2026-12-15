@@ -11,7 +11,8 @@ import { type RoleKind } from "./names.js";
 //   2. the database-level access (CONNECT for the three, CREATE for the migration role) with nothing left
 //      to PUBLIC, so a new role has no way in;
 //   3. the schema-level access on `public` (USAGE for runtime, USAGE and CREATE for migration), with
-//      nothing left to PUBLIC.
+//      nothing left to PUBLIC;
+//   4. (going-public stop 2) the runtime role's statement_timeout and idle_in_transaction_session_timeout.
 // What it does not do: any table-level grant. Those are explicit statements in the reviewed migrations
 // and in the pg-boss grant step, checked against a manifest (notes N81 and N82).
 //
@@ -49,6 +50,25 @@ const KINDS: RoleKind[] = ["runtime", "migration", "erasure"];
 const ROLE_ATTRIBUTES =
   "LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT CONNECTION LIMIT -1";
 const SAFE_NAME = /^[a-z_][a-z0-9_]*$/;
+/**
+ * The two timeouts of the RUNTIME role (going-public stop 2; the landing row "Set `statement_timeout` and
+ * `idle_in_transaction_session_timeout`", note N137; the owner's choice Q1 = A, note N435), set with `ALTER ROLE ... SET`, so every
+ * connection the API and the worker open as that role (their pools, the job sender, pg-boss) gets them, and so would any pool added later.
+ *   - statement_timeout 15 s: the longest statement the app runs is a page of the audit log or a pg-boss fetch, milliseconds at this
+ *     size. A statement that runs for 15 s is a bug or a lock wait, and it holds a pooled connection (10 per process) and its locks.
+ *   - idle_in_transaction_session_timeout 30 s: no code path keeps a transaction open across slow work. The password hash runs before
+ *     the transaction (checked in stop 2: every hashPassword and checkPassword call is outside one), and the email handler closes its
+ *     transaction before the send (apps/worker/src/handlers.ts). A transaction idle for 30 s is a stuck caller; the server ends it,
+ *     and the database module destroys that client instead of reusing it (`runInTransaction`).
+ * The startup identity check refuses to start when either is 0 (register row 34), so a database bootstrapped before this change
+ * fails at start until `ops bootstrap` is run again. The migration and erasure roles get none: migrations and the partition
+ * maintenance can legitimately run longer, and they set their own lock timeouts.
+ */
+export const RUNTIME_ROLE_SETTINGS = {
+  statement_timeout: "15s",
+  idle_in_transaction_session_timeout: "30s",
+} as const;
+
 /** Errors that two bootstraps running at once can cause. A retry settles them. */
 const RETRYABLE = new Set(["23505", "XX000", "40P01", "40001"]);
 const MAX_ATTEMPTS = 4;
@@ -189,6 +209,17 @@ async function upsertRole(client: pg.Client, { name, password }: Credentials): P
 }
 
 /**
+ * Sets the runtime role's timeouts (RUNTIME_ROLE_SETTINGS) for every database. Idempotent: setting the same value again changes nothing.
+ * A role that may not do it (no CREATEROLE, or no ADMIN on the role) gets an error from the server, and the whole bootstrap rolls back.
+ */
+async function applyRuntimeSettings(client: pg.Client, runtimeName: string): Promise<void> {
+  const identifier = client.escapeIdentifier(runtimeName);
+  for (const [setting, value] of Object.entries(RUNTIME_ROLE_SETTINGS)) {
+    await client.query(`ALTER ROLE ${identifier} SET ${setting} = ${client.escapeLiteral(value)}`);
+  }
+}
+
+/**
  * The database-level access of the three roles. It is a separate function because the access list of a
  * database is not copied when a database is created from a template: the test harness calls it for every
  * clone (statements run on any connection of the server, as the admin).
@@ -299,6 +330,7 @@ async function bootstrapOnce(
         const created = await upsertRole(client, plan.roles[kind]);
         roles.push({ kind, name: plan.roles[kind].name, created });
       }
+      await applyRuntimeSettings(client, plan.roles.runtime.name);
       const names = Object.fromEntries(
         KINDS.map((kind) => [kind, plan.roles[kind].name]),
       ) as RoleNames;
