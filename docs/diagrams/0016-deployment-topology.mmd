@@ -4,8 +4,8 @@
 %% Updated 2026-12-07 (stop 1, notes N429 to N431): PostgreSQL 18 on Neon, no IP allow list on Neon's free plan, the image a public GHCR package deployed by digest.
 %% Updated 2026-12-08 (stop 7, notes N440 and N441): Resend's HTTP API from its test sender, no domain for now (D2 revised), the landing page on github.io.
 %% Updated 2026-12-09 (stop 4, notes N444 and N445): the publish workflow on a pushed image-* tag, the image scanned for secrets before the push, GHCR.
-%% Updated 2026-12-14 (going-public stop 4, note N445 (12)): deployed by hand from feat/going-public; the hop count measured, the client's address never reached the API, TRUSTED_PROXY_HOPS=1.
-%% Updated 2026-12-15 (going-public stop 4, note N445 (18)): live and measured. Still planned: the deploy workflow (stop 5), the demo reset (stop 6), the scheduled workflow (stop 8), the landing page (stop 9b).
+%% Updated 2026-12-14 (going-public stop 4, note N445 (12)): deployed by hand from feat/going-public; the hop count measured, the client's address was not the limiter's key at any count from 1 to 4, the cause not yet determined, TRUSTED_PROXY_HOPS=1.
+%% Updated 2026-12-15 (going-public stop 4, note N445 (18)): live and measured. Still planned: the deploy workflow (stop 5), the demo reset (stop 6), the scheduled workflow (stop 8), the landing page (stop 9b). Merged into main as 60f48ce (pull request #17).
 flowchart LR
     visitor["Visitor, from the CV link"]
     subgraph PAGES["GitHub Pages from this repository, on its github.io address (no domain for now, D2 revised), once the repository is public (O4 A)"]
@@ -13,7 +13,7 @@ flowchart LR
     end
     subgraph RENDER["Render free web service: one instance, sleeps after 15 min without requests"]
         direction TB
-        ingress["Render ingress, https://(service).onrender.com<br/>TLS, X-Forwarded-For (measured in stop 4: the client never reached the API, TRUSTED_PROXY_HOPS=1)"]
+        ingress["Render ingress, https://(service).onrender.com<br/>TLS, X-Forwarded-For (stop 4: at 1 to 4 hops the client's address was not the limiter's key, cause not yet determined, TRUSTED_PROXY_HOPS=1)"]
         subgraph C["One container, one image: a supervisor stops it when any process exits (O1 A)"]
             direction TB
             caddy["Caddy<br/>serves apps/web/dist, CSP, HSTS, Referrer-Policy<br/>robots.txt disallows every crawler<br/>strips /api (N34)"]

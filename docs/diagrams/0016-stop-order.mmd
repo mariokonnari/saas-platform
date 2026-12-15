@@ -10,7 +10,7 @@ flowchart TD
     flip{"The owner flips the visibility"}
     pub["The repository and the image's GHCR package go public together<br/>CI minutes become free; every later commit is public when pushed,<br/>which is why the CI scanner comes first"]
     s4["Stop 4, done: the first deploy, by hand, from the public image by digest<br/>the image test proves it holds no secret, the live service measured"]
-    merge["Stop 4's close-out: pull request #17 carries<br/>stops 2, 3, 7, 9 and 4 into main (the owner, N445 (15))"]
+    merge["Stop 4's close-out, done: pull request #17 merged<br/>stops 2, 3, 7, 9 and 4 into main as 60f48ce (the owner, N445 (15))"]
     rest["Stops 5, 6, 8, then 9b (the landing page) and 10,<br/>each on its own branch from main, with its own pull request"]
     s1 --> s2 --> s3 --> s7 --> s9 --> flip
     flip -->|"after every finding has a verdict"| pub --> s4 --> merge --> rest

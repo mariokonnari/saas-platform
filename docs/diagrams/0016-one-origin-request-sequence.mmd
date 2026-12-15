@@ -14,7 +14,7 @@ sequenceDiagram
     I->>C: X-Forwarded-For client
     Note over C: trusted_proxies private_ranges: a peer's X-Forwarded-For is kept only if the peer is trusted, otherwise ignored (Caddy docs), and what Render's ingress sends and from where is not documented
     C->>A: POST /organizations/:id/projects (the /api prefix stripped)
-    Note over A: measured in stop 4: the known client's address was never request.ip at 1 to 4 hops, so TRUSTED_PROXY_HOPS is 1, the entry Caddy writes for its peer, which no client chooses: every visitor shares that address key, and a header the edge always overwrites is a landing row
+    Note over A: measured in stop 4: the known client's address was never request.ip at 1 to 4 hops, so TRUSTED_PROXY_HOPS is 1, the entry Caddy writes for its peer, which no client chose in the tests. Why is not yet determined, and visitors may share that key. A header the edge always overwrites is a landing row
     A->>A: CSRF layer 1 (same-origin only), session, layer 2 token, membership and permission
     A->>DB: the write as saas_runtime, in one transaction with its audit event
     DB-->>A: committed
