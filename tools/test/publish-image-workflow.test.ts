@@ -4,8 +4,9 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 // The publish workflow (going-public stop 4, the owner's Q1 = A, note N444) is the only place in the repository that may write a
-// package: it pushes the production image to GHCR. These tests read it as text, like tools/test/ci-workflow.test.ts, and fail if its
-// policy is weakened: the trigger (a tag image-* only), the least privilege (packages: write in its one job, nowhere else), the order
+// package: it pushes the production image to GHCR. Since stop 5 (note N446) deploy.yml calls it with a commit; a tag image-* still
+// publishes by itself. These tests read it as text, like tools/test/ci-workflow.test.ts, and fail if its
+// policy is weakened: the triggers (a tag image-*, or a call that names the commit), the least privilege (packages: write in its one job, nowhere else), the order
 // (build, scan for secrets, and only then log in and push), the token's reach (one step, on standard input), and the digest it prints.
 // Each rule is a function of the text, so every rule is shown failing on a changed copy.
 
@@ -48,7 +49,7 @@ function stepsOf(text: string): Step[] {
 }
 
 const STEP_NAMES = [
-  "Check out the tagged commit",
+  "Check out the commit to build",
   'Set up pnpm (the version in package.json "packageManager")',
   "Set up Node (the version in .node-version)",
   "Install dependencies",
@@ -66,16 +67,29 @@ function publishProblems(text: string, ciText: string): string[] {
   const lines = codeLinesOf(text);
   const code = lines.join("\n");
 
-  // The trigger: a pushed tag image-*, and nothing else.
+  // The triggers: a pushed tag image-*, or a call from a workflow of this repository that names the commit, and nothing else.
   const on = lines.indexOf("on:");
   const top = lines.indexOf("permissions: {}");
   if (on === -1 || top === -1 || top < on)
     problems.push("the trigger or the top-level permissions are missing");
   else if (
     JSON.stringify(lines.slice(on + 1, top)) !==
-    JSON.stringify(["  push:", '    tags: ["image-*"]'])
+    JSON.stringify([
+      "  push:",
+      '    tags: ["image-*"]',
+      "  workflow_call:",
+      "    inputs:",
+      "      sha:",
+      '        description: "The commit to build, all 40 characters"',
+      "        required: true",
+      "        type: string",
+      "    outputs:",
+      "      digest:",
+      '        description: "The digest the registry returned"',
+      "        value: ${{ jobs.publish.outputs.digest }}",
+    ])
   ) {
-    problems.push("the trigger is not exactly a push of a tag image-*");
+    problems.push("the trigger is not exactly a push of a tag image-* and a call with a commit");
   }
   if (
     /pull_request|workflow_dispatch|workflow_run|schedule:|branches:|repository_dispatch/.test(code)
@@ -101,7 +115,7 @@ function publishProblems(text: string, ciText: string): string[] {
         "    permissions:",
         "      contents: read",
         "      packages: write",
-        "    steps:",
+        "    outputs:",
       ])
   ) {
     problems.push("the job's permissions are not exactly contents: read and packages: write");
@@ -134,8 +148,12 @@ function publishProblems(text: string, ciText: string): string[] {
     }
     if (pinOf(ciText, used[1]!) !== used[2]) problems.push(`${used[1]} is not at ci.yml's SHA`);
   }
-  if (!code.includes("        with:\n          persist-credentials: false")) {
+  if (!/^ {10}persist-credentials: false$/m.test(code)) {
     problems.push("the checkout keeps its credentials");
+  }
+  // One commit everywhere: what is checked out, what the label says, and the tag.
+  if (!code.includes("          ref: ${{ inputs.sha || github.sha }}")) {
+    problems.push("the checkout is not of the commit that was asked for");
   }
 
   // The order: build, scan, and only then the registry.
@@ -152,6 +170,8 @@ function publishProblems(text: string, ciText: string): string[] {
   const push = byName("Push to GHCR by commit SHA and print the digest");
   if (!install.includes("        run: pnpm install --frozen-lockfile"))
     problems.push("the install is not from the lockfile");
+  if (!build.includes('if [ "$(git rev-parse HEAD)" != "$SHA" ]; then'))
+    problems.push("the build does not check that it is at that commit");
   if (!/ -t saas-platform:publish \.$/m.test(build))
     problems.push("the build does not tag saas-platform:publish");
   if (!build.includes('--label "org.opencontainers.image.source=https://github.com/$REPOSITORY"')) {
@@ -213,15 +233,21 @@ function publishProblems(text: string, ciText: string): string[] {
   ) {
     problems.push("a push without a digest does not fail");
   }
+  if (!push.includes('echo "digest=$digest" >> "$GITHUB_OUTPUT"'))
+    problems.push("the digest is not handed to the caller");
   if (!push.includes('>> "$GITHUB_STEP_SUMMARY"'))
     problems.push("the digest is not printed in the run's summary");
 
   // Event values reach a script only as environment variables.
   for (const line of lines.filter((l) => l.includes("${{"))) {
     if (
-      !/^ {10}[A-Z_]+: \$\{\{ (github\.(repository|sha|actor)|secrets\.GITHUB_TOKEN) \}\}$/.test(
+      !/^ {10}([A-Z_]+: \$\{\{ (github\.(repository|actor)|secrets\.GITHUB_TOKEN) \}\}|(SHA|ref): \$\{\{ inputs\.sha \|\| github\.sha \}\})$/.test(
         line,
-      )
+      ) &&
+      ![
+        "        value: ${{ jobs.publish.outputs.digest }}",
+        "      digest: ${{ steps.push.outputs.digest }}",
+      ].includes(line)
     ) {
       problems.push(
         `an expression outside an environment variable, or an unexpected one: ${line.trim()}`,
@@ -231,16 +257,26 @@ function publishProblems(text: string, ciText: string): string[] {
   return problems;
 }
 
-describe("the publish workflow (going-public stop 4)", () => {
+describe("the publish workflow (going-public stops 4 and 5)", () => {
   it("keeps every rule of its policy", () => {
     expect(publishProblems(publish, ci)).toEqual([]);
   });
 
-  it("the repository has exactly two workflows, ci.yml and publish-image.yml: no other file can write a package", () => {
+  it("the repository has exactly four workflows; deploy.yml names packages once, on the job that calls this file, and audit.yml never", () => {
     expect(readdirSync(path.join(repoRoot, ".github/workflows")).sort()).toEqual([
+      "audit.yml",
       "ci.yml",
+      "deploy.yml",
       "publish-image.yml",
     ]);
+    const naming = (file: string) =>
+      codeLinesOf(read(`.github/workflows/${file}`)).filter((line) => line.includes("packages:"));
+    expect(naming("audit.yml")).toEqual([]);
+    expect(naming("deploy.yml")).toEqual(["      packages: write"]);
+    const caller = codeLinesOf(read(".github/workflows/deploy.yml")).join("\n");
+    expect(caller).toContain(
+      "      packages: write\n    uses: ./.github/workflows/publish-image.yml\n",
+    );
   });
 
   it("the script it runs exists, and is the compiled image scan", () => {
@@ -264,6 +300,26 @@ describe("the publish workflow (going-public stop 4)", () => {
       "a manual trigger added",
       sub("on:\n  push:", "on:\n  workflow_dispatch:\n  push:"),
       "not exactly a push of a tag",
+    ],
+    [
+      "a call that need not name the commit",
+      sub("        required: true", "        required: false"),
+      "not exactly a push of a tag",
+    ],
+    [
+      "another commit checked out than the one asked for",
+      sub("          ref: ${{ inputs.sha || github.sha }}\n", ""),
+      "not of the commit that was asked for",
+    ],
+    [
+      "the label's commit not compared with the checkout",
+      sub('if [ "$(git rev-parse HEAD)" != "$SHA" ]', 'if [ -z "$SHA" ]'),
+      "does not check that it is at that commit",
+    ],
+    [
+      "the digest not handed to the caller",
+      sub('          echo "digest=$digest" >> "$GITHUB_OUTPUT"\n', ""),
+      "not handed to the caller",
     ],
     ["any tag", sub('tags: ["image-*"]', 'tags: ["*"]'), "not exactly a push of a tag image-*"],
     [
@@ -340,8 +396,8 @@ describe("the publish workflow (going-public stop 4)", () => {
     [
       "the token in the build step too",
       sub(
-        "          SHA: ${{ github.sha }}\n        run: |\n          set -euo pipefail\n          docker build",
-        "          SHA: ${{ github.sha }}\n          TOKEN: ${{ secrets.GITHUB_TOKEN }}\n        run: |\n          set -euo pipefail\n          docker build",
+        "          SHA: ${{ inputs.sha || github.sha }}\n        run: |\n",
+        "          SHA: ${{ inputs.sha || github.sha }}\n          TOKEN: ${{ secrets.GITHUB_TOKEN }}\n        run: |\n",
       ),
       "not named exactly once",
     ],

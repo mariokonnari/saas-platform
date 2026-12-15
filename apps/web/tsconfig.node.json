@@ -13,6 +13,7 @@
     "vite.env.ts",
     "playwright.config.ts",
     "playwright.image.config.ts",
+    "playwright.live.config.ts",
     "test",
     "e2e",
     "e2e-image"

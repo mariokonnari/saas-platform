@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
 import { describe, expect, it } from "vitest";
@@ -115,6 +116,80 @@ describe("ADR 0007: ops environment", () => {
     expect(message).toContain("ADMIN_DATABASE_URL");
     expect(message).not.toContain("hunter2-secret");
     expect(message).not.toContain("mysql://");
+  });
+
+  // Going-public stop 5, D5: every URL of every loader, and the one exemption (this machine).
+  describe("TLS with the certificate checked, for every URL that leaves this machine", () => {
+    const password = randomBytes(12).toString("hex");
+    const loaders = {
+      migration: [loadMigrationEnv, ["MIGRATION_DATABASE_URL"]],
+      erasure: [loadErasureEnv, ["ERASURE_DATABASE_URL"]],
+      bootstrap: [
+        loadBootstrapEnv,
+        [
+          "ADMIN_DATABASE_URL",
+          "RUNTIME_DATABASE_URL",
+          "MIGRATION_DATABASE_URL",
+          "ERASURE_DATABASE_URL",
+        ],
+      ],
+    } as const;
+    const cases = Object.entries(loaders).flatMap(([name, [load, names]]) =>
+      names.map((variable) => ({ name, load, names, variable })),
+    );
+    const good = `postgres://u:${password}@db.example.test/app?sslmode=verify-full`;
+    const withUrl = (names: readonly string[], variable: string, url: string) =>
+      Object.fromEntries(names.map((name) => [name, name === variable ? url : good]));
+
+    it.each(cases)(
+      "$name: $variable is refused without it, and named without its value; control: accepted with it",
+      ({ load, names, variable }) => {
+        expect(() => load(withUrl(names, variable, good))).not.toThrow();
+        const message = messageOf(() =>
+          load(withUrl(names, variable, `postgres://u:${password}@db.example.test/app`)),
+        );
+        expect(message).toContain(`${variable}: must carry sslmode=verify-full exactly once`);
+        expect(message.split("\n")).toHaveLength(2); // the heading and this one variable
+        expect(message).not.toContain("db.example.test");
+        expect(message).not.toContain(password);
+      },
+    );
+
+    it.each([
+      ["sslmode=require", `postgres://u:${password}@db.example.test/app?sslmode=require`],
+      ["sslmode=disable", `postgres://u:${password}@db.example.test/app?sslmode=disable`],
+      [
+        "a second sslmode (pg keeps the last)",
+        `postgres://u:${password}@db.example.test/app?sslmode=verify-full&sslmode=disable`,
+      ],
+      [
+        "a name that only starts like loopback",
+        `postgres://u:${password}@127.0.0.1.example.test/app`,
+      ],
+      ["localhost as a subdomain", `postgres://u:${password}@localhost.example.test/app`],
+      ["an address on the local network", `postgres://u:${password}@192.168.1.10/app`],
+      [
+        "a loopback URL whose host parameter points elsewhere",
+        `postgres://u:${password}@127.0.0.1/app?host=db.example.test`,
+      ],
+      [
+        "the same, with the parameter's name escaped",
+        `postgres://u:${password}@127.0.0.1/app?h%6Fst=db.example.test`,
+      ],
+      ["hostaddr", `postgres://u:${password}@127.0.0.1/app?hostaddr=192.0.2.1`],
+    ])("refused: %s", (_what, url) => {
+      expect(messageOf(() => loadMigrationEnv({ MIGRATION_DATABASE_URL: url }))).toContain(
+        "sslmode=verify-full",
+      );
+    });
+
+    it.each(["127.0.0.1:5432", "localhost", "[::1]:5432"])(
+      "exempt: %s, where the connection never leaves the machine",
+      (host) => {
+        const url = `postgres://u:${password}@${host}/app`;
+        expect(loadMigrationEnv({ MIGRATION_DATABASE_URL: url }).MIGRATION_DATABASE_URL).toBe(url);
+      },
+    );
   });
 
   it(".env.example: the admin URL is the compose user, and the three role URLs are three different roles on the same server and database", () => {

@@ -3,18 +3,24 @@ sequenceDiagram
     %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-09: stop 4, the publish workflow".
     %% Updated 2026-12-09 (going-public stop 4, note N445, the owner's option A): the scan fails closed on a file Gitleaks could not read, a broken tar or a wrong digest.
     %% Updated 2026-12-09 (going-public stop 4, note N445 (10)): the image's one allow-list entry removed with Node's headers; the image config extends the repository rules with no entry of its own.
+    %% Updated 2026-12-15 (going-public stop 5, note N446): the deploy workflow calls this one with the commit CI passed; a tag image-* publishes and deploys nothing.
     autonumber
     participant O as Owner
-    participant G as GitHub (tag push)
+    participant G as GitHub (a tag push, or a call from deploy.yml)
     participant J as Job publish (contents read, packages write)
     participant S as pnpm image:scan (tools/src/image/secret-scan.ts)
     participant L as Gitleaks v8.30.1 (pinned by digest, no network)
     participant R as GHCR (ghcr.io)
     participant RD as Render (the owner's dashboard)
 
-    O->>G: push one tag image-* on a commit of the branch
+    alt a release (stop 5)
+        G->>G: deploy.yml calls the workflow with the commit that CI passed on main
+    else by hand
+        O->>G: push one tag image-* on a commit of the branch
+    end
     Note over G: the run uses the workflow file of the tagged commit, also off the default branch (GitHub's docs, N444)
     G->>J: start, no workflow-wide permission, actions pinned to ci.yml's SHAs, checkout keeps no credential
+    J->>J: check out exactly that commit (compared before the build)
     J->>J: pnpm install --frozen-lockfile, then docker build with the source and revision labels
     J->>S: the built image, BEFORE any login
     S->>S: control: a derived image with a planted key, a password in a URL, a key in a text file named .gz, a .gz symlink, a .env and an environment name, deleted or set above the real layers
@@ -36,7 +42,7 @@ sequenceDiagram
             J->>R: push ghcr.io/(owner)/(repository):(commit SHA), never latest
             R-->>J: the digest
             J->>R: docker logout
-            J-->>O: the digest in the run's summary
+            J-->>O: the digest in the run's summary, and to deploy.yml as the job's output
         end
     end
     O->>R: before the package is made public: re-read that it cannot be made private again and when a version can be deleted, then make it public

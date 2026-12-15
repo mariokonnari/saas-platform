@@ -1,6 +1,8 @@
 # Publish the production image to GHCR (going-public stop 4, ADR 0016, the owner's Q1 = A, note N444).
 #
-# It runs only when the owner pushes a tag named image-*. A push event runs "the version of the workflow that is present in the
+# It runs in two cases. (1) deploy.yml calls it with the commit that CI has just passed on main (going-public stop 5, note N446); the
+# called run builds exactly that commit and hands the digest back. (2) The owner pushes a tag named image-*: that publishes an image and
+# deploys nothing. A push event runs "the version of the workflow that is present in the
 # associated commit SHA or Git ref of the event", and push "includes workflows that are not merged into the default branch" (GitHub's
 # docs, read 2026-12-09), so a tag on a commit of a branch publishes that commit's image before the branch is merged. GitHub creates no
 # event when more than three tags are pushed at once: push one tag at a time.
@@ -20,6 +22,16 @@ name: Publish image
 on:
   push:
     tags: ["image-*"]
+  workflow_call:
+    inputs:
+      sha:
+        description: "The commit to build, all 40 characters"
+        required: true
+        type: string
+    outputs:
+      digest:
+        description: "The digest the registry returned"
+        value: ${{ jobs.publish.outputs.digest }}
 
 permissions: {}
 
@@ -36,10 +48,13 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     steps:
-      - name: Check out the tagged commit
+      - name: Check out the commit to build
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.sha || github.sha }}
           persist-credentials: false
 
       - name: Set up pnpm (the version in package.json "packageManager")
@@ -58,9 +73,10 @@ jobs:
       - name: Build the image
         env:
           REPOSITORY: ${{ github.repository }}
-          SHA: ${{ github.sha }}
+          SHA: ${{ inputs.sha || github.sha }}
         run: |
           set -euo pipefail
+          if [ "$(git rev-parse HEAD)" != "$SHA" ]; then echo "publish: the checkout is not $SHA"; exit 1; fi
           docker build \
             --label "org.opencontainers.image.source=https://github.com/$REPOSITORY" \
             --label "org.opencontainers.image.revision=$SHA" \
@@ -70,9 +86,10 @@ jobs:
         run: pnpm image:scan saas-platform:publish
 
       - name: Push to GHCR by commit SHA and print the digest
+        id: push
         env:
           REPOSITORY: ${{ github.repository }}
-          SHA: ${{ github.sha }}
+          SHA: ${{ inputs.sha || github.sha }}
           ACTOR: ${{ github.actor }}
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -87,4 +104,5 @@ jobs:
           digest=$(sed -nE 's/^.*digest: (sha256:[0-9a-f]{64}).*$/\1/p' "$RUNNER_TEMP/push.log" | tail -n 1)
           if [ -z "$digest" ]; then echo "publish: the push printed no digest"; exit 1; fi
           echo "publish: ghcr.io/${REPOSITORY,,}@$digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "Deploy by digest: \`ghcr.io/${REPOSITORY,,}@$digest\` (built from $SHA)" >> "$GITHUB_STEP_SUMMARY"

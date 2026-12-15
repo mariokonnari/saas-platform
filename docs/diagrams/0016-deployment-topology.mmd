@@ -7,6 +7,7 @@
 %% Updated 2026-12-14 (going-public stop 4, note N445 (12)): deployed by hand from feat/going-public; the hop count measured, the client's address was not the limiter's key at any count from 1 to 4, the cause not yet determined, TRUSTED_PROXY_HOPS=1.
 %% Corrected 2026-12-15 (note N445 (20)): the key was compared with one of the test machine's public addresses, so whose address it is stays open.
 %% Updated 2026-12-15 (going-public stop 4, note N445 (18)): live and measured. Still planned: the deploy workflow (stop 5), the demo reset (stop 6), the scheduled workflow (stop 8), the landing page (stop 9b). Merged into main as 60f48ce (pull request #17).
+%% Updated 2026-12-15 (going-public stop 5, note N446): the deploy workflow as built (not run yet), its two environments, the migration only when a release needs one.
 flowchart LR
     visitor["Visitor, from the CV link"]
     subgraph PAGES["GitHub Pages from this repository, on its github.io address (no domain for now, D2 revised), once the repository is public (O4 A)"]
@@ -29,10 +30,11 @@ flowchart LR
     end
     subgraph GHA["GitHub Actions: every schedule lives here"]
         ci["CI on main"]
-        deploy["Deploy workflow<br/>ops migrate, then the Render deploy,<br/>the smoke test, the rollback"]
+        deploy["Deploy workflow, after a green CI on main (stop 5)<br/>ops migrate only when the release needs it, then the Render deploy,<br/>the smoke test (twice before it counts as failed), the rollback"]
         partitions["Scheduled workflow<br/>ops audit-partitions, exit 1 is an alarm"]
-        secret[["Environment secret, main only:<br/>the migration URL, never in the container"]]
-        publish["Publish workflow, on a pushed image-* tag (stop 4)<br/>build, the secret scan of every layer with a planted control,<br/>then push by commit SHA, the only job with packages write"]
+        secret[["production-database, main only, the owner approves:<br/>the migration URL, never in the container"]]
+        key[["production-deploy, main only:<br/>the Render key (Deploys: Run) and the service id"]]
+        publish["Publish workflow, called by the deploy workflow (stop 5)<br/>or on a pushed image-* tag, which deploys nothing (stop 4)<br/>build, the secret scan of every layer with a planted control,<br/>then push by commit SHA, the only job with packages write"]
     end
     ghcr[("GHCR: the image, a public package<br/>deployed by digest, never by tag")]
     publish -->|"push, then the digest"| ghcr
@@ -43,7 +45,9 @@ flowchart LR
     worker --> db
     ci --> deploy
     secret -.-> deploy
-    secret -.-> partitions
+    secret -.->|"where this copy lives: stop 8"| partitions
+    key -.-> deploy
+    deploy -->|"the commit CI passed"| publish
     deploy -->|"migration role"| db
     partitions -->|"migration role"| db
     deploy -->|"public GHCR image by digest, Render API (N429, N430)"| ingress
