@@ -1,10 +1,11 @@
-%% ADR 0016, amended 2026-12-04 (D1 revised, D8, notes N425 and N427): the deployment on Render free, Neon free and GitHub Actions, as planned. Not built yet.
+%% ADR 0016, amended 2026-12-04 (D1 revised, D8, notes N425 and N427): the deployment on Render free, Neon free and GitHub Actions, as planned then. What is built since is in the dated lines below.
 %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's 2026-12-04 amendment.
 %% The 2026-12-01 version (Northflank) stays only in ADR 0016's Diagram section. The owner's answers (N427): O1 A, O2 A, O3 B, O4 A.
 %% Updated 2026-12-07 (stop 1, notes N429 to N431): PostgreSQL 18 on Neon, no IP allow list on Neon's free plan, the image a public GHCR package deployed by digest.
 %% Updated 2026-12-08 (stop 7, notes N440 and N441): Resend's HTTP API from its test sender, no domain for now (D2 revised), the landing page on github.io.
 %% Updated 2026-12-09 (stop 4, notes N444 and N445): the publish workflow on a pushed image-* tag, the image scanned for secrets before the push, GHCR.
 %% Updated 2026-12-14 (going-public stop 4, note N445 (12)): deployed by hand from feat/going-public; the hop count measured, the client's address never reached the API, TRUSTED_PROXY_HOPS=1.
+%% Updated 2026-12-15 (going-public stop 4, note N445 (18)): live and measured. Still planned: the deploy workflow (stop 5), the demo reset (stop 6), the scheduled workflow (stop 8), the landing page (stop 9b).
 flowchart LR
     visitor["Visitor, from the CV link"]
     subgraph PAGES["GitHub Pages from this repository, on its github.io address (no domain for now, D2 revised), once the repository is public (O4 A)"]

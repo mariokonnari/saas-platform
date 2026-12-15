@@ -1,5 +1,6 @@
 %% ADR 0016, amended 2026-12-04 (D8, notes N425 and N427): the landing page wakes the sleeping demo. Planned for stop 9b, not built.
 %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's 2026-12-04 amendment.
+%% Updated 2026-12-15 (going-public stop 4, note N445 (18)): the cold start measured on three wakes, and what Render does with a JSON request meanwhile (0016-wake-timeline-sequence.mmd).
 sequenceDiagram
     autonumber
     participant V as Visitor
@@ -12,7 +13,7 @@ sequenceDiagram
     loop every few seconds, until an answer or a time limit
         L->>R: GET app origin /api/health, mode no-cors, no cookies
         alt the service is asleep
-            R->>C: start the instance (the cold start, measured in stop 4)
+            R->>C: start the instance (37.35 s to the answer in three wakes, stop 4)
             C->>N: the startup identity check wakes the database
             N-->>C: connected as the runtime role
             Note over C: the worker starts: the demo reset (D3, O3 B), then hourly while awake, and auth.cleanup's cron within 10 min (O2 A)
@@ -21,5 +22,5 @@ sequenceDiagram
     end
     L-->>V: "Try the live demo" enabled
     V->>R: the button opens the app on its own origin
-    Note over L,R: No API change: GET /health is public and CSRF layer 1 skips GET (apps/api/src/auth/guards.ts), so no CORS header is added. An opaque answer proves only that something answered. Stop 4 measures whether Render answers before the app is up
+    Note over L,R: No API change: GET /health is public and CSRF layer 1 skips GET (apps/api/src/auth/guards.ts), so no CORS header is added. An opaque answer proves only that something answered. Stop 4 measured a JSON request: Render holds it until the app is up. What a browser gets meanwhile is checked in stop 9b
     Note over L,V: Past the time limit the page says the demo is still starting and offers the link anyway

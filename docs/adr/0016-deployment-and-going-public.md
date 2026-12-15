@@ -871,3 +871,102 @@ This stop also updated the living sources `0016-deployment-topology.mmd`, `0016-
 **How I'd explain this in an interview:** "The image is published by a tag-triggered workflow whose one job is the only thing allowed to write a package. Before it logs in, it scans every layer for secrets, and the first scan taught me something: Docker 29 saves compressed layers, Gitleaks skipped them as binary, and a 28 MB image 'passed' after 20 KB were read. So the scan now unpacks the layers, fails if it read too little, and before each run it must catch secrets planted in a throwaway image, including one in a file deleted in a later layer. A scanner that is never shown a failure is a scanner you cannot trust."
 
 **Περίληψη:** Το image ανεβαίνει στο GHCR από ένα workflow που ξεκινά με tag `image-*` (επιβεβαιώθηκε στα docs ότι τρέχει το workflow του tagged commit, ακόμα κι εκτός `main`). Πριν από κάθε login γίνεται έλεγχος για secrets σε κάθε layer, με Gitleaks pinned by digest. Πρώτα όμως ο έλεγχος πρέπει να πιάσει secrets που φυτεύονται σε ένα δοκιμαστικό image. Βρέθηκε ότι το Docker 29 αποθηκεύει τα layers συμπιεσμένα και το Gitleaks τα προσπερνούσε, γι' αυτό τώρα αποσυμπιέζονται και υπάρχει όριο στα bytes που διαβάστηκαν. Το migrate της Neon τρέχει από το operator machine. Το Actions migrate πάει στο stop 5, ώστε το secret να μένει σε environment μόνο για `main`. Κάθε διεργασία Node γράφει τη μνήμη της κάθε 60 s.
+
+### 2026-12-15: stop 4 closed, what the live service measured and what was decided on it
+
+**Status of this amendment:** the service runs on Render, deployed by hand from the public image by digest (brief, note N445 (11) to (18)). Accepted by the owner when this record is approved. This is the second amendment that the one of 2026-12-09 announced.
+
+- **What it records:** three timed wakes, the memory of the Node processes, the cost of a login, the headers on the live site, the first usage figures, and the four decisions that waited for them: the proxy hop count, `UV_THREADPOOL_SIZE`, whether any part of the start moves after `listen`, and when this work merges. **Unchanged:** D1 to D8, O1 to O4.
+- **What it corrects:** the amendment of 2026-12-09 said the container's total memory would be read in Render's Metrics. The free plan does not show them ("Upgrade to any paid compute plan to view application metrics like memory and CPU usage"), so **the container's total on the live instance is not known**; the figure for Caddy is the local one. The same amendment assumed that the branch merges at stop 10; it merges at stop 4's close-out.
+
+Everyday analogy: a shop that closes its shutters when nobody has come for 15 minutes. The first customer rings the bell and waits: the guard wakes up (Render), the staff dress and check their badges (our start), and the door opens only when the guard, who looks every few seconds, sees the light on (the health check). Dressing one second faster does not help if the guard has just looked away.
+
+**The numbers** (2026-12-14, the free instance: 0.1 CPU, 512 MB, Frankfurt; one client machine):
+
+| What | Measured | Where |
+|---|---|---|
+| A wake, request to answer, three samples | 37.35 s, 37.35 s, 37.35 s (37.348 to 37.354 s where three decimals were kept) | N445 (13), (16), (17) |
+| of it, Render bringing the instance up | 9.03, 8.98, 10.59 s | the same |
+| of it, our start, the supervisor to `listening` | 26.39, 25.02, 24.98 s | the same |
+| of it, waiting for Render's health check | 1.48, 3.31, 1.38 s | the same |
+| What Render answers meanwhile | it holds a JSON request; a browser's request was not tried (stop 9b) | N445 (13) |
+| One failed login, server time | 495 and 293 ms, one argon2 verification each | N445 (16) |
+| Six failed logins at once | 6 of 6 answered 401, 1.3 to 2.5 s on the server, no 503; about 2 a second | N445 (17) |
+| API memory (RSS) | about 92 MiB idle, 131 after two logins, 153.8 after the six, then 150.9 | N445 (16), (17) |
+| Worker memory (RSS) | 107.5 to 109.9 MiB | the same |
+| Caddy memory (RSS), **local only** | 46.6 to 47.7 MiB at rest, at most 54.3 under load | N438 (8) |
+| Headers on the page, a script, the CSS, a font, `robots.txt` and an API answer | CSP, HSTS, `no-referrer`, `nosniff`, `noindex` on all six | N445 (16) |
+| The CSP browser spec on the live URL | 2 of 2 | N445 (16) |
+
+**The decisions:**
+
+1. **`TRUSTED_PROXY_HOPS=1` (the owner, 2026-12-14).** No count from 1 to 4 keyed the limiter on the client's address. **Options:** A, try 4 as well (done, no match); B, key on a header that the edge always overwrites (a landing row, security hardening); C (chosen), 1, the last entry, which Caddy writes for its own peer. A forged `X-Forwarded-For` made no key at 1 and none at 4. **The strongest argument against C:** every visitor shares one address key, so one client can use up the 30 logins per 15 minutes for everyone. It fails towards refusing logins, never towards a key that the client chooses; the per-account limit still holds.
+2. **`UV_THREADPOOL_SIZE` stays unset: a pool of 4, a gate of 2 (the owner's A, 2026-12-14).** **Options:** A (chosen); B, a pool of 2 and a gate of 1, about 38 MiB less, but one free thread for files and DNS, sooner 503s and a code change; C, a fixed `MALLOC_MMAP_THRESHOLD_`, which would give each buffer back to the system at the price of page faults on every hash (not measured). **The bound:** if each of the 4 pool threads, and the main thread as a margin, keeps one hash's 19.5 MiB, the API stays at or below 92 + 5 x 19.5, **about 190 MiB**; with the worker's 110 and Caddy's 55, **about 355 of 512 MiB**. What was seen is under it: 153.8 MiB live after a burst of six, and at most 175.2 MiB locally under twelve logins at once (N438 (8)). **What the bound rests on:** a thread reuses its buffer instead of keeping a second one. That is plausible and agrees with every run, but it is not proven, and the minute log does not see a peak between two lines. **The strongest argument against A:** nothing raises an alarm if memory grows past the bound.
+3. **The start is not reordered: nothing moves after `listen`** (proposed at this close-out). Loading and building the API is 23.1 to 23.8 s of its 25.0 to 26.4 s; the parts that could move take 1.8 to 2.6 s together.
+
+   | Part | Time | Can it move after `listen`? |
+   |---|---|---|
+   | Loading and building the API | 23.1 to 23.8 s | No: there is no route to serve before it |
+   | The identity check | 0.7 to 1.3 s | No: a process that may be connected as the wrong role would answer requests |
+   | The argon2 warm-up | 0.6 to 0.8 s | No: until the dummy hash exists, an unknown address could be told from a known one by its login's time |
+   | `listen` itself | 0.4 to 0.5 s | Does not apply |
+   | The worker's checks and pg-boss's start | 3.7 to 4.3 s | Already outside: the worker serves no request, and the API does not wait for it |
+
+   **Options:** A (proposed), no change; B, move the two checks behind a readiness gate, which saves at most 1.8 to 2.6 s, less than the 3 to 4 s a wake seems to need before it gets shorter (the hypothesis below); C, make the loading itself shorter: start the worker only after the API listens, so that the two stop sharing a tenth of a CPU, or bundle the two apps. C is not a reordering of a safety check and it was not measured: it is a new landing row. **The strongest argument against A:** our start is the largest part of a visitor's wait, and this leaves it as it is.
+4. **The merge (the owner, 2026-12-14):** `feat/going-public` goes into `main` at this close-out, as pull request #17, with stops 2, 3, 4, 7 and 9. Every later stop has its own branch and its own pull request.
+
+**Why three wakes took the same time, a hypothesis and not a finding:** the first health check that passed came about 36.5 s after the request in all three, although our start varied by 1.4 s. That fits a check every 5 s counted from the wake. If it is so, a wake gets shorter in steps of 5 s, and only when the app is ready about 3 to 4 s sooner. The checks before `listening` leave no log line, so it is inferred; Render's documentation, or a wake after a shorter start, would settle it.
+
+**The free plans' limits, with the first figures** (the owner's readings of 2026-12-14 and 2026-12-15, N445 (18)):
+
+| Plan | Used | Limit | What it suggests |
+|---|---|---|---|
+| Render, instance hours | 2.7 h (2026-12-14; the page showed 0.38 h a day later, which contradicts it and the service's own logs, and is not explained) | 750 a month | not the limit that matters |
+| Render, bandwidth | 51 MB (2026-12-14), 69 MB (2026-12-15) | 5 GB a month | **the first to run out:** 19 to 26 MB for each hour awake, nearly all of it traffic that the service itself starts, so about 195 to 270 hours awake a month |
+| Neon, compute (0.25 CU) | 0.92 CU-hours since 2026-12-07 (0.87 on another of its pages) | 100 a month | about 0.33 CU-hours for each hour awake, so about 300 hours |
+| Neon, storage and transfer | 0.07 GB, 0.04 GB | 1 GB, 5 GB (N432) | far from both |
+| GitHub | $0 due; $3.01 of use, all of it discounted | $12.00 of compute included | no cost |
+
+These come from one day of tests, with setup traffic in them: an order of magnitude, not a forecast. A wake that serves one request keeps the service up for about 15.5 minutes, so the bandwidth pays for roughly 750 to 1,000 wakes a month. **What follows:** the decision against an uptime monitor (the amendment of 2026-12-04) has a second reason: a service awake all month would need three to four times the bandwidth. What the service sends is not known (the worker's polling of the database is the likely part: three queues, every 2 seconds); measuring it, and whether a longer interval is worth it, is a landing row, and stop 8 reads the usage after a week of traffic.
+
+**Not measured, stated:** the container's total memory and Caddy's on the live instance; a browser's view of a wake; a 503 from a full gate on the live site (seen locally, N438 (8); the web client's message for it is tested); the hosted journey with an account (no account exists until stop 6); why the very first start was slow (an open observation, N445 (11)); wakes at other hours, since all three were on one afternoon.
+
+**Required tests of this ADR met here:** the security headers on the live page, assets and fonts; a forged `X-Forwarded-For` that moves no rate-limit key. Beyond the list: the CSP in a real browser on the live URL, and a cross-site login refused (403) for a foreign `Origin` and for `Sec-Fetch-Site: cross-site`. All were run by hand once; a committed live smoke configuration is stop 5's landing row.
+
+One wake, with the measured times (source: [docs/diagrams/0016-wake-timeline-sequence.mmd](../diagrams/0016-wake-timeline-sequence.mmd)), a dated snapshot:
+
+```mermaid
+%% ADR 0016, going-public stop 4 (2026-12-15, notes N445 (13), (16), (17) and (18)): one request that wakes the sleeping service, with the times of three wakes measured on 2026-12-14.
+%% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-15: stop 4 closed".
+%% Times count from the moment the request left the client. The client's clock and Render's are two clocks, so only the total and our own start are exact.
+sequenceDiagram
+    autonumber
+    participant U as Client (a JSON request)
+    participant R as Render edge
+    participant S as Supervisor (Caddy, API, worker)
+    participant N as Neon
+    U->>R: GET /api/health, the service asleep for 15 minutes or more
+    Note over U,R: the edge HOLDS the request, no wake page for JSON (a browser's request is checked in stop 9b)
+    R->>S: bring the instance up, 9.0 to 10.6 s
+    par the API, 25.0 to 26.4 s to listening
+        S->>S: load and build the app, 23.1 to 23.8 s, about 90% of the start
+        S->>N: the identity check, 0.7 to 1.3 s, wakes the database
+        N-->>S: saas_runtime, both timeouts set
+        S->>S: the argon2 warm-up 0.6 to 0.8 s, then listen 0.4 to 0.5 s
+    and the worker, on the same tenth of a CPU
+        S->>S: load 21.1 to 21.4 s, its identity check, the mail key check, pg-boss, started at 25.1 to 25.4 s
+    end
+    R->>S: the first health check that passes, at about 36.5 s in all three wakes
+    R->>S: the held request, 0.4 to 0.6 s later
+    S-->>R: 200, under 1 ms in the API
+    R-->>U: 200 after 37.35 s, 37.35 s and 37.35 s
+    Note over R,S: Hypothesis, not verified: the checks run every 5 s from the wake, so a start 3 to 4 s shorter would save 5 s and a smaller saving nothing
+```
+
+This stop also updated the living sources `0016-stop-order.mmd`, `0016-landing-wake-sequence.mmd`, `0016-deployment-topology.mmd` and `0016-one-origin-request-sequence.mmd`; their current copies are in the brief.
+
+**Sources of this amendment:** the service's own logs of three wakes, saved by the owner outside the repository (they hold Render's identifiers, which are not copied here); the owner's readings of Render's, Neon's and GitHub's usage pages; N438 (8) for the local memory figures.
+
+**How I'd explain this in an interview:** "I measured the live service before deciding anything about it. Three cold starts took 37.35 seconds each, to the hundredth, although our own start varied by more than a second. That told me the wait is set by the host's health-check cycle, so shaving half a second would buy nothing; I wrote that down as a hypothesis, with what would prove it wrong. The same habit corrected two assumptions: the hop count I expected to find does not exist on this host, so I chose the setting that fails safe and wrote down what it costs; and the limit to watch on the free plan is bandwidth, not the 750 hours everyone quotes."
+
+**Περίληψη:** Τρία ξυπνήματα μετρήθηκαν στο ζωντανό site και πήραν 37,35 s το καθένα: 9–10,6 s το Render, 25–26,4 s η εκκίνησή μας, και το υπόλοιπο η αναμονή για το health check. Αποφάσεις: `TRUSTED_PROXY_HOPS=1` (κανένας client δεν διαλέγει το κλειδί του, αλλά όλοι μοιράζονται ένα όριο)· το `UV_THREADPOOL_SIZE` μένει ως έχει, με άνω όριο περίπου 355 από τα 512 MiB· τίποτα δεν μετακινείται μετά το `listen`, γιατί το 90% του χρόνου είναι η φόρτωση του κώδικα και οι έλεγχοι ασφαλείας πρέπει να προηγούνται· το branch γίνεται merge τώρα. Στο δωρεάν πλάνο, το πρώτο όριο που θα εξαντληθεί φαίνεται να είναι το bandwidth και όχι οι 750 ώρες. Δεν μετρήθηκε η συνολική μνήμη του container, γιατί το Render τη δείχνει μόνο σε πληρωμένα πλάνα.
