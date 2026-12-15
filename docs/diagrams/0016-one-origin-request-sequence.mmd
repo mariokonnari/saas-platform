@@ -1,5 +1,6 @@
 %% ADR 0016: one request on the public site, as planned (D6, note N418). The hop count is measured in stop 4, not assumed.
 %% Updated 2026-12-14 (going-public stop 4, note N445 (12)): measured on Render, no count from 1 to 4 keyed a known client, so TRUSTED_PROXY_HOPS is 1.
+%% Corrected 2026-12-15 (note N445 (20)): the client was known by one of its public addresses only, so whose address the key is stays open.
 sequenceDiagram
     autonumber
     participant B as Browser
@@ -14,7 +15,7 @@ sequenceDiagram
     I->>C: X-Forwarded-For client
     Note over C: trusted_proxies private_ranges: a peer's X-Forwarded-For is kept only if the peer is trusted, otherwise ignored (Caddy docs), and what Render's ingress sends and from where is not documented
     C->>A: POST /organizations/:id/projects (the /api prefix stripped)
-    Note over A: measured in stop 4: the known client's address was never request.ip at 1 to 4 hops, so TRUSTED_PROXY_HOPS is 1, the entry Caddy writes for its peer, which no client chose in the tests. Why is not yet determined, and visitors may share that key. A header the edge always overwrites is a landing row
+    Note over A: TRUSTED_PROXY_HOPS is 1, the entry Caddy writes for its peer, which no client chose in the tests of stop 4. Whose address it is stays open (the visitor's own or one of Render's edge), so visitors may share that key. A header the edge always overwrites is a landing row
     A->>A: CSRF layer 1 (same-origin only), session, layer 2 token, membership and permission
     A->>DB: the write as saas_runtime, in one transaction with its audit event
     DB-->>A: committed
