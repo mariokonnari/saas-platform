@@ -2,6 +2,7 @@
 %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's 2026-12-07 amendment.
 %% Updated 2026-12-15 (going-public stop 4, note N445 (18)): stops 1 to 4, 7 and 9 done, the flip done, and the merge into main placed at stop 4's close-out (the owner, 2026-12-14).
 %% Updated 2026-12-15 (going-public stop 5, note N446): stop 5 on its own branch, its code built.
+%% Updated 2026-12-16 (note N446 (14)): stop 6b, the visual design pass, added by the owner after stop 6 and before the landing page.
 flowchart TD
     s1["Stop 1: the gate, passed 2026-12-07<br/>Render with no card, a deploy and a rollback by API,<br/>Neon bootstrap and migrate with zero differences,<br/>GitHub Actions minutes, Healthchecks.io limits"]
     s2["Stop 2, done: the production prerequisites in code"]
@@ -13,7 +14,7 @@ flowchart TD
     s4["Stop 4, done: the first deploy, by hand, from the public image by digest<br/>the image test proves it holds no secret, the live service measured"]
     merge["Stop 4's close-out, done: pull request #17 merged<br/>stops 2, 3, 7, 9 and 4 into main as 60f48ce (the owner, N445 (15))"]
     s5["Stop 5, in progress: continuous deployment<br/>the code built on feat/continuous-deployment, nothing run on GitHub yet"]
-    rest["Stops 6, 8, then 9b (the landing page) and 10,<br/>each on its own branch from main, with its own pull request"]
+    rest["Stops 6 (the demo), 6b (the visual design pass, before the CV),<br/>8, then 9b (the landing page) and 10,<br/>each on its own branch from main, with its own pull request"]
     s1 --> s2 --> s3 --> s7 --> s9 --> flip
     flip -->|"after every finding has a verdict"| pub --> s4 --> merge --> s5 --> rest
     flip -->|"a finding not cleared"| stop["Stop and bring the owner options;<br/>nothing goes public"]
