@@ -1,6 +1,7 @@
 %% ADR 0016, going-public stop 4 (2026-12-15, notes N445 (13), (16), (17) and (18)): one request that wakes the sleeping service, with the times of three wakes measured on 2026-12-14.
 %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-15: stop 4 closed".
 %% Times count from the moment the request left the client. The client's clock and Render's are two clocks, so only the total and our own start are exact.
+%% Updated 2026-12-16 (going-public stop 5, note N446 (13)): a fourth wake, 39.36 s on GET /login, which contradicts the hypothesis below as it was written.
 sequenceDiagram
     autonumber
     participant U as Client (a JSON request)
@@ -22,4 +23,4 @@ sequenceDiagram
     R->>S: the held request, 0.4 to 0.6 s later
     S-->>R: 200, under 1 ms in the API
     R-->>U: 200 after 37.35 s, 37.35 s and 37.35 s
-    Note over R,S: Hypothesis, not verified: the checks run every 5 s from the wake, so a start 3 to 4 s shorter would save 5 s and a smaller saving nothing
+    Note over R,S: A fourth wake (2026-12-15, GET /login) took 39.36 s: 11.7 s to the supervisor, 25.1 s of our start, the first passing check at 38.3 s. So the total does not move in steps of 5 s from the wake, and what sets it is open
