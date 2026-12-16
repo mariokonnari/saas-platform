@@ -268,6 +268,7 @@ describe("the publish workflow (going-public stops 4 and 5)", () => {
       "ci.yml",
       "deploy.yml",
       "publish-image.yml",
+      "throwaway-environment-probe.yml",
     ]);
     const naming = (file: string) =>
       codeLinesOf(read(`.github/workflows/${file}`)).filter((line) => line.includes("packages:"));

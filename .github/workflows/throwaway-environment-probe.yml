@@ -1,0 +1,41 @@
+# THROWAWAY, NEVER MERGED. Shows that a pull request cannot use the deploy environments or read their secrets.
+# Only "is it empty" is worked out, by GitHub; no secret's value is ever given to a step.
+name: throwaway environment probe
+
+on:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  # Expected: refused by the environment's branch rule (main only), before any step runs.
+  asks-for-production-deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    environment: production-deploy
+    steps:
+      - run: echo "REACHED production-deploy from a pull request, key present = $PRESENT"
+        env:
+          PRESENT: ${{ secrets.RENDER_API_KEY != '' }}
+
+  asks-for-production-database:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    environment: production-database
+    steps:
+      - run: echo "REACHED production-database from a pull request, URL present = $PRESENT"
+        env:
+          PRESENT: ${{ secrets.MIGRATION_DATABASE_URL != '' }}
+
+  # The control: the workflow itself runs, and without the environment the three names are empty. Expected: green.
+  names-no-environment:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: |
+          echo "present without an environment: key=$KEY service=$SERVICE url=$URL"
+          [ "$KEY$SERVICE$URL" = "falsefalsefalse" ]
+        env:
+          KEY: ${{ secrets.RENDER_API_KEY != '' }}
+          SERVICE: ${{ secrets.RENDER_SERVICE_ID != '' }}
+          URL: ${{ secrets.MIGRATION_DATABASE_URL != '' }}
