@@ -1,6 +1,7 @@
 %% ADR 0016: one request on the public site, as planned (D6, note N418). The hop count is measured in stop 4, not assumed.
 %% Updated 2026-12-14 (going-public stop 4, note N445 (12)): measured on Render, no count from 1 to 4 keyed a known client, so TRUSTED_PROXY_HOPS is 1.
 %% Corrected 2026-12-15 (note N445 (20)): the client was known by one of its public addresses only, so whose address the key is stays open.
+%% Updated 2026-12-18 (going-public stop 5, note N446 (18)): every visitor gets the same key, confirmed by the phone test; finding the real client address comes before stop 6.
 sequenceDiagram
     autonumber
     participant B as Browser
@@ -15,7 +16,7 @@ sequenceDiagram
     I->>C: X-Forwarded-For client
     Note over C: trusted_proxies private_ranges: a peer's X-Forwarded-For is kept only if the peer is trusted, otherwise ignored (Caddy docs), and what Render's ingress sends and from where is not documented
     C->>A: POST /organizations/:id/projects (the /api prefix stripped)
-    Note over A: TRUSTED_PROXY_HOPS is 1, the entry Caddy writes for its peer, which no client chose in the tests of stop 4. Whose address it is stays open (the visitor's own or one of Render's edge), so visitors may share that key. A header the edge always overwrites is a landing row
+    Note over A: TRUSTED_PROXY_HOPS is 1, the entry Caddy writes for its peer, which no client chose in the tests of stop 4. It is not the visitor's: a phone on mobile data, the operator machine and GitHub's runner got the same key (2026-12-18), so every visitor shares the per-address limits. Finding the real client address is a landing row, before stop 6
     A->>A: CSRF layer 1 (same-origin only), session, layer 2 token, membership and permission
     A->>DB: the write as saas_runtime, in one transaction with its audit event
     DB-->>A: committed

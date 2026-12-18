@@ -8,6 +8,7 @@
 %% Corrected 2026-12-15 (note N445 (20)): the key was compared with one of the test machine's public addresses, so whose address it is stays open.
 %% Updated 2026-12-15 (going-public stop 4, note N445 (18)): live and measured. Still planned: the deploy workflow (stop 5), the demo reset (stop 6), the scheduled workflow (stop 8), the landing page (stop 9b). Merged into main as 60f48ce (pull request #17).
 %% Updated 2026-12-15 (going-public stop 5, note N446): the deploy workflow as built (not run yet), its two environments, the migration only when a release needs one.
+%% Updated 2026-12-18 (going-public stop 5, note N446 (18)): the deploy workflow ran, deploy 1 of 5e687d7; every visitor gets the same limiter key, confirmed.
 flowchart LR
     visitor["Visitor, from the CV link"]
     subgraph PAGES["GitHub Pages from this repository, on its github.io address (no domain for now, D2 revised), once the repository is public (O4 A)"]
@@ -15,7 +16,7 @@ flowchart LR
     end
     subgraph RENDER["Render free web service: one instance, sleeps after 15 min without requests"]
         direction TB
-        ingress["Render ingress, https://(service).onrender.com<br/>TLS, X-Forwarded-For (stop 4: no forged entry became the limiter's key, whose address the key is stays open, TRUSTED_PROXY_HOPS=1)"]
+        ingress["Render ingress, https://(service).onrender.com<br/>TLS, X-Forwarded-For (stop 4: no forged entry became the limiter's key; stop 5: every visitor gets the same key, TRUSTED_PROXY_HOPS=1; the real client address before stop 6)"]
         subgraph C["One container, one image: a supervisor stops it when any process exits (O1 A)"]
             direction TB
             caddy["Caddy<br/>serves apps/web/dist, CSP, HSTS, Referrer-Policy<br/>robots.txt disallows every crawler<br/>strips /api (N34)"]
