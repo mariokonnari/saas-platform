@@ -287,6 +287,37 @@ describe("the comparison, on a real git repository", () => {
     const sibling = commit(base, { "deploy/x": "1" });
     expect(plan(base, sibling, manual)).toMatchObject({ deploy: true, backwards: false });
   });
+
+  // The landing row "forward_only must not deploy a digest that this repository's registry does not hold" (N446 (20), fixed in N447):
+  // undefined is a digest the registry does not hold or whose image has no commit label (imageRevision); a SHA the clone lacks is a
+  // label of a commit this repository does not know.
+  it.each([
+    ["not in the registry, or no commit label", undefined],
+    ["a commit label the clone does not hold", "f".repeat(40)],
+  ])(
+    "by hand: a digest whose commit is %s stops, with and without forward_only",
+    (_what, target) => {
+      for (const forwardOnly of [false, true]) {
+        const result = plan(base, target, { mode: "manual", forwardOnly });
+        expect(result, `forward_only ${forwardOnly}`).toMatchObject({
+          deploy: false,
+          migrate: false,
+        });
+        expect(result.stop).toContain("registry");
+      }
+    },
+  );
+
+  it("negative control: forward_only with a known digest still deploys, with no schema check, even if the live commit is unknown", () => {
+    const target = commit(base, { "packages/db/package.json": manifest("12.40.0") });
+    for (const live of [base, undefined, "f".repeat(40)]) {
+      const result = plan(live, target, { mode: "manual", forwardOnly: true });
+      expect(result, String(live)).toMatchObject({ deploy: true, migrate: false });
+      expect(result.stop).toBeUndefined();
+    }
+    // ...and without forward_only an unknown live commit still stops: the schema cannot be compared.
+    expect(plan(undefined, target, { mode: "manual" }).stop).toContain("live image is not known");
+  });
 });
 
 describe("the commit of an image, from the registry", () => {
