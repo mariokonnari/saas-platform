@@ -1,0 +1,39 @@
+# The weekly audit of the production dependencies (going-public stop 5, note N446). CI runs the same command on every push and pull
+# request, but an advisory is published when it is found, not when somebody pushes: this run finds it in a quiet week. A red run emails
+# the person who last changed the schedule. GitHub switches schedules off after 60 days without activity in a public repository.
+#
+# No secret, read-only, and the same exact command as CI (tools/test/deploy-workflow.test.ts).
+
+name: Audit
+
+on:
+  schedule:
+    # Mondays, 05:23 UTC. An odd minute: GitHub delays, and sometimes drops, runs scheduled for the full hour.
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm (the version in package.json "packageManager")
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up Node (the version in .node-version)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Audit the production dependencies
+        run: pnpm audit --prod

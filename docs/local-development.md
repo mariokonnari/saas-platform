@@ -921,7 +921,7 @@ MSYS_NO_PATHCONV=1 docker run --rm --network none --cap-drop ALL --security-opt 
 
 Exit 0 means no finding; exit 1 lists each finding redacted (rule, file, commit, line). Without `--verbose`, Gitleaks prints only a count ("leaks found"). A test value that is flagged gets a narrow entry in `.gitleaks.toml` (a file and a pattern that names the user and host, or a file and the commits that added it), with a description saying why it is safe; never a `.gitleaksignore`, a stopword or a global entry. Before the repository went public, the whole history was scanned this way from a mirror clone that also held the pull request refs (`git clone --mirror`), which keep the commits of squash-merged branches (note N443).
 
-**Run the signals check on Windows, in a Linux container.** The worker needs a migrated PostgreSQL, so the command below is not enough on its own any more: start a throwaway `postgres:18.6-trixie` on a private Docker network, run `pnpm --filter @saas/ops bootstrap` and `pnpm --filter @saas/ops migrate` in the container with the four URLs pointing at it (the sequence of the `signals` job, note N178), and pass `RUNTIME_DATABASE_URL` to `pnpm signals`. The command below shows the container and the copy only. It mounts the repository read-only and works on a **copy** inside the container, so nothing can write to your `node_modules` (a Linux container must never share it: the native binaries are platform-specific). Docker Desktop must be running.
+**Run the signals check on Windows, in a Linux container.** The worker needs a migrated PostgreSQL, so the command below is not enough on its own any more: start a throwaway `postgres:18.6-trixie`, start this container in its network (`--network container:<its name>`, so that the database is at 127.0.0.1: since going-public stop 5 `ops` refuses any other host without `sslmode=verify-full`), run `pnpm --filter @saas/ops bootstrap` and `pnpm --filter @saas/ops migrate` in the container with the four URLs pointing at it (the sequence of the `signals` job, note N178), and pass `RUNTIME_DATABASE_URL` to `pnpm signals`. The command below shows the container and the copy only. It mounts the repository read-only and works on a **copy** inside the container, so nothing can write to your `node_modules` (a Linux container must never share it: the native binaries are platform-specific). Docker Desktop must be running.
 
 ```powershell
 docker run --rm -e CI=true -v "${PWD}:/src:ro" node:24.22.0-trixie-slim sh -c 'mkdir /work && cd /src && tar --exclude=node_modules --exclude=dist --exclude=build --exclude=reports --exclude=.git --exclude=.env -cf - . | tar -C /work -xf - && cd /work && npm install -g pnpm@12.14.0 > /dev/null 2>&1 && pnpm install --frozen-lockfile > /dev/null && pnpm signals'
@@ -929,7 +929,28 @@ docker run --rm -e CI=true -v "${PWD}:/src:ro" node:24.22.0-trixie-slim sh -c 'm
 
 Replace `pnpm signals` with `pnpm lint && pnpm typecheck && pnpm build && pnpm test && pnpm guard && pnpm signals` to run everything `check`, `guard` and `signals` run (the `e2e` job needs Mailpit and a browser as well: see the browser suite section above). PowerShell prints the container's output in red; that is only how it shows standard error. Run the command from the repository root in PowerShell: in Git Bash the `${PWD}` would be read by the shell.
 
-**Repository settings are not changed by this repository.** For a red job to block a merge, the five checks (`check`, `guard`, `signals`, `e2e`, `image`) must be made required in the GitHub settings, which is the owner's to do. There is no Dependabot, so the action pins in the workflow are updated by hand (the procedure is in the brief, under the table of pinned actions in the b5 section).
+**Repository settings are not changed by this repository; the owner sets them in GitHub.** Since 2026-12-16 two rulesets cover `main`. `require-ci` asks a pull request for six green checks (`check`, `guard`, `signals`, `e2e`, `image`, `secret-scan`); the repository admin can bypass it, which is how a docs-only push goes straight to `main` (git then prints that a rule was bypassed, as expected). `protect-main` forbids deleting `main` and force-pushing to it, with no bypass. Keep them apart: a bypass covers every rule of its ruleset (note N446 (15)). A new CI job blocks nothing until it is added to `require-ci`, and a renamed one leaves every pull request waiting for the old name. There is no Dependabot, so the action pins in the workflow are updated by hand (the procedure is in the brief, under the table of pinned actions in the b5 section).
+
+## Deploying (going-public stop 5)
+
+**Built, not run yet** (2026-12-15): the steps below are what the workflow is written to do. The environments, their secrets and the Render key exist since 2026-12-16 (note N446 (15)). The decisions are in [ADR 0016](adr/0016-deployment-and-going-public.md), amendment "2026-12-15: stop 5"; the diagrams are [0016-deploy-decision-flowchart.mmd](diagrams/0016-deploy-decision-flowchart.mmd) and [0016-deploy-sequence.mmd](diagrams/0016-deploy-sequence.mmd).
+
+**Normally you do nothing.** When CI is green on `main`, [deploy.yml](../.github/workflows/deploy.yml) compares the new commit with the one that is live and deploys it. It skips a push that changed only `.md` and `.mmd` files. If the release changes something `ops migrate` applies, the run waits for you: open it in Actions, read which files it names, then **Review deployments**. If the live service fails its smoke test twice, the previous image goes back by itself and the run is red.
+
+**Roll back by hand:** Actions, **Deploy**, **Run workflow**, on `main`, with the digest of the older image (`sha256:...`, printed in the summary of the run that published it). It builds nothing and migrates nothing, and it refuses a version that cannot work on today's schema. Two things to know:
+
+- A run that is waiting for an approval holds the queue. Reject it first.
+- The next push to `main` deploys `main` again. Revert or fix the bad change before it.
+
+**Write a migration** so that the version before it still works: add first, take away in a later release. `tools/test/migration-safety.test.ts` refuses anything else (a `DROP`, a `RENAME`, a new `NOT NULL`, a change of data). When no running version uses the thing any more, the migration that removes it starts with the oldest commit that works without it:
+
+```sql
+-- contract-after: <the 40 characters of that commit>
+```
+
+**A new pg-boss version** stops the run before anything is touched: pg-boss starts only on its own schema version, so there is no way back from it. Plan it: migrate by hand, then start the workflow by hand with `forward_only`.
+
+**The smoke test alone:** `pnpm smoke:live full` (add `pnpm --filter @saas/web exec playwright install chromium` once). It accepts no other address than the live one, logs nobody in, and wakes the service if it sleeps.
 
 ## Merging a pull request
 

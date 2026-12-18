@@ -970,3 +970,145 @@ This stop also updated the living sources `0016-stop-order.mmd`, `0016-landing-w
 **How I'd explain this in an interview:** "I measured the live service before deciding anything about it. Three cold starts took 37.35 seconds each, to the hundredth, although our own start varied by more than a second. That told me the wait is set by the host's health-check cycle, so shaving half a second would buy nothing; I wrote that down as a hypothesis, with what would prove it wrong. The same habit corrected two assumptions: none of the hop counts I tried gave a key that matched my own address, and I later found that my machine leaves through more than one public address, so that comparison could not prove whose address it was; I chose the setting no forged header could move, and wrote down what it may cost; and the limit to watch on the free plan is bandwidth, not the 750 hours everyone quotes."
 
 **Περίληψη:** Τρία ξυπνήματα μετρήθηκαν στο ζωντανό site και πήραν 37,35 s το καθένα: 9–10,6 s το Render, 25–26,4 s η εκκίνησή μας, και το υπόλοιπο η αναμονή για το health check. Αποφάσεις: `TRUSTED_PROXY_HOPS=1` (κανένας client δεν διάλεξε το κλειδί του στα τεστ, αλλά ίσως κάποιοι επισκέπτες μοιράζονται ένα όριο· η αιτία δεν έχει βρεθεί)· το `UV_THREADPOOL_SIZE` μένει ως έχει, με άνω όριο περίπου 355 από τα 512 MiB· τίποτα δεν μετακινείται μετά το `listen`, γιατί το 90% του χρόνου είναι η φόρτωση του κώδικα και οι έλεγχοι ασφαλείας πρέπει να προηγούνται· το branch γίνεται merge τώρα. Στο δωρεάν πλάνο, το πρώτο όριο που θα εξαντληθεί φαίνεται να είναι το bandwidth και όχι οι 750 ώρες. Δεν μετρήθηκε η συνολική μνήμη του container, γιατί το Render τη δείχνει μόνο σε πληρωμένα πλάνα.
+
+### 2026-12-15: stop 5, continuous deployment from main
+
+**Status of this amendment:** the plan and the decisions D1 to D8 below were approved by the owner on 2026-12-15, with two refinements. The code is built on `feat/continuous-deployment` (brief, note N446). **Nothing of it has run on GitHub when this is written:** no environment, no key and no required check exists yet. The first real deploy, the rollback proven live and what they show are recorded after they happen.
+
+- **What it adds:** a merge to `main` deploys itself after a green CI; the migration runs from Actions, and only when there is one; a smoke test over the internet; the previous image put back by itself when that fails; a weekly audit of the production dependencies.
+- **What it corrects:** the amendment of 2026-12-07 and note N430 say that a Render API key is limited only by workspace. Render now offers permissions per resource (its documentation, read 2026-12-15), so the key here has one: **Deploys: Run**, which includes reading deploys. It still covers every service of the workspace. And this ADR's deploy diagram had the smoke test use a demo session and a forged `X-Forwarded-For`: the demo does not exist before stop 6, and the forged header was settled by hand in stop 4, so both are gone from it.
+- **Unchanged:** the host, the database, the image and the publisher's own rules.
+
+Everyday analogy: a theatre that changes the set between two performances. The stagehands bring the new set in a sealed crate with a number on it (the digest), and nobody touches the stage until the crate was checked (CI, the secret scan). If the building itself needs work (the database), the owner signs for it first. Someone then sits in the audience and looks (the smoke test). If it looks wrong, twice, the old crate, still backstage, goes up again.
+
+**The decisions** (all eight: the owner, 2026-12-15, option A each):
+
+| | Chosen | Rejected | The strongest argument against the choice |
+|---|---|---|---|
+| **D1**, the tag `image-*` | Kept: it publishes and never deploys. One file, `publish-image.yml`, writes packages, and `deploy.yml` calls it | Remove it; let a tag deploy too | Two ways into the registry to guard |
+| **D2**, the trigger | A workflow of its own that starts when CI has completed (`workflow_run`), so `ci.yml` holds no secret | A last job inside `ci.yml` | It exists only once it is on `main`: the merge is its first real run |
+| **D3**, a failed smoke test | The previous digest goes back by itself, and the run is red. **The owner's refinement: the smoke test must fail twice, 30 seconds apart** | Stop and tell the owner | Two failures can still be a network's, and then a good release is undone |
+| **D4**, documents only | No deploy when only `.md` and `.mmd` files changed since the live image's commit; if unsure, deploy | Deploy every push | One more rule that could skip wrongly |
+| **D5**, TLS in `ops` | Every database URL of every command carries `sslmode=verify-full`, except for this machine (127.0.0.1, localhost, ::1) | Only when `NODE_ENV=production` | A tunnel that listens on localhost goes unchecked |
+| **D6**, a migration the old version cannot survive | A test refuses it, so it is split into two releases (expand, then contract). What cannot be split stops the pipeline before the database is touched | Leave it to the review | A check of the text misses some unsafe changes |
+| **D7**, required checks | CI's six jobs, with the owner on the bypass list | No bypass (documents would need pull requests too, against rule 13); none | The owner can still push past a red check, although a red `main` never deploys |
+| **D8**, comparing Neon's grants with the manifest | Deferred to stop 8 | Build it now | A drift stays unseen until then |
+
+**Who approves, and when (the owner's second refinement).** The job that migrates is bound to the environment `production-database`, whose required reviewer is the owner, for good. It runs only when the release changes something `ops migrate` applies. Any other release deploys without waiting for anybody: **the merge is the approval.**
+
+**How "adds a migration" is decided.** Not from the last push but from what is live: the plan asks Render for the live digest, reads from the registry which commit that image was built from, and compares the two commits' files with `git diff`. A migration that was merged but never went live therefore still counts. The inputs are the folder `packages/db/drizzle/` **and the six source files the command is made of**, because `ops migrate` applies more than SQL: pg-boss's schema, the job queues and schedules, the runtime role's grants on them, and the audit partitions. A worker whose queue is missing does not start, so a new queue without this job would be a broken release. A test computes the six files from the imports of `migrate.ts` and fails when the list is out of date. If the live commit cannot be read, the job runs and waits.
+
+**What stops a release before anything is touched:**
+
+1. **Another version of pg-boss.** It starts only on exactly its own schema version, so after such a migration neither the running version nor a rollback could start its worker. That release is planned: migrated by hand, then deployed by hand with `forward_only`, which switches the automatic rollback off.
+2. **A contraction that comes too early.** A migration that takes something away starts with the line `-- contract-after: <commit>`, the oldest version that works without it. The plan stops unless the live version holds that commit, and refuses a rollback by hand to a version that does not.
+
+The whole decision (source: [docs/diagrams/0016-deploy-decision-flowchart.mmd](../diagrams/0016-deploy-decision-flowchart.mmd)), a dated snapshot:
+
+```mermaid
+flowchart TD
+    %% ADR 0016, going-public stop 5 (2026-12-15, note N446): what a deploy run decides before it builds or touches anything (tools/src/deploy/plan.ts).
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-15: stop 5".
+    start(["CI completed on main, or a start by hand with a digest"])
+    start --> how{"How did it start?"}
+
+    how -->|"CI completed"| gate{"Green, a push, this repository,<br/>and still the tip of main?"}
+    gate -->|"no"| nothing["Nothing happens"]
+    gate -->|"yes"| known{"Is the live image's commit known?<br/>(its revision label on GHCR)"}
+    known -->|"no"| careful["Deploy, and run ops migrate<br/>after the owner's approval: never a guess"]
+    known -->|"yes"| docs{"Did anything but .md and .mmd change<br/>between the two commits?"}
+    docs -->|"no"| skip["No deploy"]
+    docs -->|"yes"| boss{"Another pg-boss version?"}
+    boss -->|"yes"| stop["STOP, red, nothing changed.<br/>pg-boss: a planned forward-only release.<br/>A contraction: first release the commit it names"]
+    boss -->|"no"| contract{"A migration that takes something away,<br/>and the live version does not hold<br/>the commit it names?"}
+    contract -->|"yes"| stop
+    contract -->|"no"| adds{"Did anything ops migrate applies change?<br/>packages/db/drizzle/, or the six files<br/>the command is made of"}
+    adds -->|"yes"| review["Deploy, with ops migrate first,<br/>after the owner's approval"]
+    adds -->|"no"| free["Deploy, waiting for nobody"]
+
+    how -->|"by hand"| forward{"forward_only?"}
+    forward -->|"yes"| only["Deploy with no schema check<br/>and no automatic rollback"]
+    forward -->|"no"| schema{"Both commits known, the same pg-boss version,<br/>and no contraction the target cannot live with?"}
+    schema -->|"no"| stop2["STOP, red, nothing changed"]
+    schema -->|"yes"| back{"An older commit of the live one?"}
+    back -->|"yes"| rollback["Deploy it: a rollback by hand,<br/>never undone automatically"]
+    back -->|"no"| needs{"Does it need a migration?"}
+    needs -->|"yes"| stop2
+    needs -->|"no"| byhand["Deploy it, with the full smoke test<br/>and the automatic rollback"]
+```
+
+**Who holds what:**
+
+| Job | Environment | Secret | Third-party code in it |
+|---|---|---|---|
+| gate | none | none | none |
+| plan, deploy, rollback | `production-deploy`, `main` only | the Render key and the service id | none: one file run by Node with no install, importing only Node's own modules |
+| image | none | the job's own token, `packages: write` | the dependencies, for the scan |
+| migrate | `production-database`, `main` only, the owner's approval | the migration role's URL | the image that was just scanned |
+| smoke, restored | none | none | the dependencies, and Chromium in `smoke` |
+
+The rule behind the table: **a job that is given a deploy secret installs nothing, and a job that installs something is given no deploy secret.** Two exceptions, stated: the image job installs the dependencies and also holds its own registry token, which only its last step is given; and the migrate job runs our own image, dependencies included, because that is the program it is there to run. The repository is public and so are its run logs, so the Render client prints statuses and codes, never the key, the service id or an answer's body, and `ops` now cuts the database's host name and every address out of its error messages.
+
+**One deploy** (source: [docs/diagrams/0016-deploy-sequence.mmd](../diagrams/0016-deploy-sequence.mmd)), a dated snapshot:
+
+```mermaid
+%% ADR 0016, going-public stop 5 (2026-12-15, note N446): continuous deployment from main to Render, as built in .github/workflows/deploy.yml. Not run yet when this was drawn.
+%% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-15: stop 5".
+%% The 2026-12-01 version (Northflank jobs) stays only in ADR 0016's Diagram section. Which release deploys, migrates or stops: 0016-deploy-decision-flowchart.mmd.
+sequenceDiagram
+    autonumber
+    participant M as main (a merged pull request)
+    participant CI as CI (six jobs, no secrets)
+    participant D as Deploy workflow (one at a time)
+    participant O as Owner (reviewer of production-database)
+    participant G as GHCR (a public package)
+    participant N as Neon
+    participant H as Render
+    M->>CI: push to main
+    alt a job is red, or the run is of a pull request or a fork
+        CI-->>D: the gate says no, nothing is read and nothing deployed
+    else all green, and the commit is still the tip of main
+        CI->>D: completed, with the commit SHA
+        D->>H: plan: which digest is live? (production-deploy, key with Deploys: Run only)
+        D->>G: plan: which commit was that image built from? (its revision label, no credential)
+        D->>D: plan: compare the two commits: only docs, or a stop, ends here with nothing changed
+        D->>G: image: build that commit, scan every layer for secrets, push, hand back the digest
+        opt the release changes something ops migrate applies
+            D->>O: migrate: wait for approval
+            O-->>D: approved, and only now is the migration URL released to the job
+            D->>N: ops migrate from that digest, over verify-full
+        end
+        Note over D,H: a failed build, a failed migration or a refusal stops here, the running version untouched
+        D->>H: deploy: run this digest (imageUrl, Render API)
+        H->>H: start, the startup identity check, the mail key check, the health check
+        D->>H: read the deploy every 10 s until it is live with that digest
+        D->>H: smoke: the page, its assets, robots.txt, health, sign-up off, the headers, two CSRF refusals, the CSP in Chromium
+        alt failed, and failed again 30 s later, or the deploy itself failed
+            D->>H: rollback: run the previous digest (imageUrl, not Render's rollback endpoint, N430)
+            D->>H: restored: what every version must do, without a browser
+            D-->>M: red, GitHub emails the owner
+        else passed
+            D-->>M: deployed
+        end
+    end
+    Note over D,N: Expand, then contract: a migration must work with the version before it, because a rollback never touches the database
+```
+
+**The check of what was put back is narrower on purpose.** After a rollback the service runs an older version, which may rightly differ from today's exact values (a header's text, the bytes of `robots.txt`). So `restored` checks what every version must do: it answers, sign-up is off, the five headers are there, crawlers are kept out, the two CSRF refusals work. It does not repeat the browser's check.
+
+**What this does not do, stated:**
+
+- **The smoke test logs nobody in.** It cannot see a broken login; the demo account of stop 6 can close that.
+- **A run that waits for approval holds the queue.** A rollback by hand has to wait behind it, so reject the waiting run first.
+- **Cancelling a run stops it where it is,** without a rollback.
+- **A release that fails stays the newest on `main`.** The next push deploys it again unless it fixes or reverts it.
+- **The scan of migrations reads text.** It does not see how long a statement locks a table, nor whether a change of data is right.
+- **The months of audit partitions are no longer topped up by every deploy,** since most deploys do not migrate. The last `ops migrate` made six months; the scheduled `ops audit-partitions` (stop 8) has to be running before they are used up. It needs the same secret, and an environment with a required reviewer would make a scheduled run wait for a person: stop 8 decides where that URL lives.
+
+**Required tests of this ADR met here, in the code:** every point of the table and of both diagrams, with negative controls; the conditions of all eight jobs run over every way a deploy can go; 33 mutations of the code, each caught. **Not shown yet:** anything that only GitHub or Render can show (the environments, the approval, a pull request that cannot read a secret, a deploy, a rollback).
+
+**Sources of this amendment, read on 2026-12-15:** GitHub's documentation on `workflow_run`, reusable workflows, environments and required reviewers, and concurrency; Render's on API keys and their permissions and on its deploys API; pg-boss 12.38.0's own code for the schema check.
+
+**How I'd explain this in an interview:** "A merge to main deploys itself, but the interesting part is what can stop it. Before anything is built, a small script asks what is live right now, which commit that image came from, and what changed since. If nothing touches the database, it just ships. If something does, I have to approve it, and only then does the job get the database URL. The database is never rolled back, so every migration has to work with the version before it; a test refuses one that doesn't, and the one dependency that breaks that rule, the job queue's own schema, stops the pipeline instead of surprising it. After the deploy, a smoke test looks at the real site from outside; if it fails twice, the previous image goes back by itself. And the key that can deploy is only ever given to one small file with no dependencies."
+
+**Περίληψη:** Κάθε merge στο `main` με πράσινο CI κάνει μόνο του deploy. Πρώτα ένα μικρό script βρίσκει ποιο commit τρέχει τώρα live και τι άλλαξε από τότε: αν άλλαξαν μόνο docs, δεν γίνεται deploy· αν δεν αλλάζει τίποτα στη βάση, το deploy προχωρά χωρίς αναμονή· αν υπάρχει migration, περιμένει την έγκριση του owner. Μετά το deploy ένα smoke test ελέγχει το δημόσιο site, και αν αποτύχει δύο φορές επιστρέφει αυτόματα η προηγούμενη έκδοση. Η βάση δεν γυρίζει ποτέ πίσω, άρα κάθε migration πρέπει να δουλεύει και με την προηγούμενη έκδοση· η αναβάθμιση του pg-boss δεν το επιτρέπει, γι' αυτό σταματά τη διαδικασία και γίνεται προγραμματισμένα. Τίποτα από αυτά δεν έχει τρέξει ακόμα στο GitHub.

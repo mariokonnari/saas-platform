@@ -290,6 +290,49 @@ describe("redaction helpers", () => {
     expect(secretsOf({ X: `postgres://u:${short}@h/db` }, ["X"])).not.toContain(short);
   });
 
+  // Going-public stop 5: the migrate command's output is in a public Actions log.
+  describe("the server's host name and address", () => {
+    const host = `ep-${token()}-pooler.eu.example.test`;
+    const endpoint = host.split("-pooler")[0]!;
+    const secrets = secretsOf({ X: `postgres://u:${token()}@${host}/db?sslmode=verify-full` }, [
+      "X",
+    ]);
+
+    it.each([
+      `getaddrinfo ENOTFOUND ${host}`,
+      `the requested endpoint could not be found: ${endpoint}`,
+    ])("the host name is cut out (%#)", (message) => {
+      const text = describeFailure(new Error(message), secrets);
+      expect(text).toContain("[redacted]");
+      expect(text).not.toContain(endpoint);
+      expect(text).not.toContain("example.test"); // the region in the rest of the name goes too
+      // Control: without the secrets the same line would show it.
+      expect(describeFailure(new Error(message), [])).toContain(endpoint);
+    });
+
+    it.each([
+      ["connect ETIMEDOUT 203.0.113.7:5432", "connect ETIMEDOUT [address]:5432"],
+      ["connect ENETUNREACH 2001:db8:a::7:5432 - Local", "connect ENETUNREACH [address] - Local"],
+      ['no pg_hba.conf entry for host "203.0.113.7"', 'no pg_hba.conf entry for host "[address]"'],
+      ["connect ETIMEDOUT ::ffff:203.0.113.7", "connect ETIMEDOUT [address]"],
+    ])("an address is cut out: %s", (message, expected) => {
+      expect(describeFailure(new Error(message), [])).toBe(`Error: ${expected}`);
+    });
+
+    it("control: this machine's address, a version and a schema-qualified name stay readable", () => {
+      for (const message of [
+        "connect ECONNREFUSED 127.0.0.1:5432",
+        "connect ECONNREFUSED ::1",
+        "pg-boss 12.38.0 schema 37",
+        "permission denied for table audit_logs::text",
+      ]) {
+        expect(describeFailure(new Error(message), [])).toBe(`Error: ${message}`);
+      }
+      const local = secretsOf({ X: "postgres://u@localhost/db" }, ["X"]);
+      expect(local).not.toContain("localhost");
+    });
+  });
+
   it("describeFailure shows the name and the PostgreSQL code, never the stack, and tolerates a non-Error", () => {
     const error = Object.assign(new Error("boom"), { code: "42501" });
     expect(describeFailure(error, [])).toBe("Error (42501): boom");

@@ -1,0 +1,308 @@
+# Deploy main to the live service (going-public stop 5; ADR 0016, the amendment for stop 5; note N446).
+#
+# It starts when CI has finished on main and deploys only when that run was green and its commit is still the tip of main. Started by
+# hand it deploys a digest that is already published: that is the rollback by hand, and the only way to deploy an image of a tag
+# image-*. One run at a time.
+#
+#   gate      may this event deploy? no secret, no environment
+#   plan      what is live, and what changed since: deploy or not, migrate or not, or stop (production-deploy: the Render key)
+#   image     build, scan, publish by digest: publish-image.yml, the one file that may write a package
+#   migrate   ops migrate from that image, ONLY when the plan says so (production-database: the owner approves, then the URL is released)
+#   deploy    tell Render to run that digest, wait until it is live (production-deploy)
+#   smoke     the live service, over the internet; twice before it counts as failed; no secret
+#   rollback  put the previous digest back when the deploy or the smoke test failed (production-deploy)
+#   restored  the smoke test of what was put back; no secret
+#
+# Policy, each point checked by tools/test/deploy-workflow.test.ts:
+# - No permission for the workflow; each job has contents: read and nothing more, except image, which passes packages: write on.
+# - A job that is given a deploy secret installs nothing: it runs one file that imports only Node's own modules (plan.ts, render.ts), or
+#   the scanned image. The jobs that install dependencies are given none (image has its own registry token, in its last step only).
+# - Each secret is named in one step's env, and only in a job bound to the environment that holds it. Both environments admit main only.
+# - Every value from the event reaches a script as an environment variable, never as script text.
+#
+# Two things to know when it is running (docs/local-development.md, "Deploying"): a run that waits for approval holds the queue, so
+# reject it before rolling back by hand; and cancelling a run stops it where it is, without a rollback.
+
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      digest:
+        description: "sha256:... of an image already published from this repository"
+        required: true
+        type: string
+      forward_only:
+        description: "Skip the schema checks and never roll back (a planned pg-boss upgrade, migrated by hand)"
+        required: true
+        default: false
+        type: boolean
+
+permissions: {}
+
+# One deploy at a time, never cancelled half-way. A CI run that cannot deploy (red, a pull request, a fork whose branch is called main)
+# gets a group of its own: GitHub keeps one waiting run per group, so in the same group it would push a real deploy out of the queue.
+concurrency:
+  group: ${{ (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository)) && 'deploy' || format('deploy-ignored-{0}', github.run_id) }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      go: ${{ steps.gate.outputs.go }}
+      mode: ${{ steps.gate.outputs.mode }}
+      sha: ${{ steps.gate.outputs.sha }}
+      digest: ${{ steps.gate.outputs.digest }}
+      forward_only: ${{ steps.gate.outputs.forward_only }}
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node (the version in .node-version)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Decide whether this event may deploy
+        id: gate
+        run: node tools/src/deploy/plan.ts gate
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REPOSITORY: ${{ github.repository }}
+          CI_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          CI_EVENT: ${{ github.event.workflow_run.event }}
+          CI_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          CI_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
+          CI_SHA: ${{ github.event.workflow_run.head_sha }}
+          DIGEST: ${{ inputs.digest }}
+          FORWARD_ONLY: ${{ inputs.forward_only }}
+
+  plan:
+    name: plan
+    needs: [gate]
+    if: needs.gate.outputs.go == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: production-deploy
+    permissions:
+      contents: read
+    outputs:
+      deploy: ${{ steps.compare.outputs.deploy }}
+      migrate: ${{ steps.compare.outputs.migrate }}
+      previous: ${{ steps.compare.outputs.previous }}
+      smoke: ${{ steps.compare.outputs.smoke }}
+    steps:
+      # The whole history and the tags: the live image's commit may be one that only a tag still holds.
+      - name: Check out main with its history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node (the version in .node-version)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Ask Render which digest is live
+        id: live
+        run: node tools/src/deploy/render.ts live
+        env:
+          REPOSITORY: ${{ github.repository }}
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ secrets.RENDER_SERVICE_ID }}
+
+      - name: Compare the live image's commit with the one to deploy
+        id: compare
+        run: node tools/src/deploy/plan.ts compare
+        env:
+          REPOSITORY: ${{ github.repository }}
+          MODE: ${{ needs.gate.outputs.mode }}
+          SHA: ${{ needs.gate.outputs.sha }}
+          DIGEST: ${{ needs.gate.outputs.digest }}
+          FORWARD_ONLY: ${{ needs.gate.outputs.forward_only }}
+          LIVE_DIGEST: ${{ steps.live.outputs.digest }}
+
+  image:
+    name: image
+    needs: [gate, plan]
+    if: needs.plan.outputs.deploy == 'true' && needs.gate.outputs.mode == 'release'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish-image.yml
+    with:
+      sha: ${{ needs.gate.outputs.sha }}
+
+  # Skipped when nothing that ops migrate applies has changed, so such a release waits for nobody.
+  migrate:
+    name: migrate
+    needs: [plan, image]
+    if: needs.plan.outputs.migrate == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: production-database
+    permissions: {}
+    steps:
+      - name: Pull the image that was just published
+        run: docker pull --quiet "ghcr.io/${REPOSITORY,,}@$DIGEST"
+        env:
+          REPOSITORY: ${{ github.repository }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+
+      - name: Run ops migrate from that image
+        run: |
+          docker run --rm -e MIGRATION_DATABASE_URL --entrypoint node \
+            "ghcr.io/${REPOSITORY,,}@$DIGEST" /app/apps/ops/dist/src/main.js migrate
+        env:
+          REPOSITORY: ${{ github.repository }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+          MIGRATION_DATABASE_URL: ${{ secrets.MIGRATION_DATABASE_URL }}
+
+  # image and migrate may be skipped, but only for the reason the plan gave: a failed or rejected one stops here.
+  deploy:
+    name: deploy
+    needs: [gate, plan, image, migrate]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.deploy == 'true' &&
+      (needs.image.result == 'success' || (needs.gate.outputs.mode == 'manual' && needs.image.result == 'skipped')) &&
+      (needs.migrate.result == 'success' || (needs.plan.outputs.migrate == 'false' && needs.migrate.result == 'skipped'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: production-deploy
+    permissions:
+      contents: read
+    outputs:
+      started: ${{ steps.deploy.outputs.started }}
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node (the version in .node-version)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Deploy the digest and wait until it is live
+        id: deploy
+        run: node tools/src/deploy/render.ts deploy
+        env:
+          REPOSITORY: ${{ github.repository }}
+          DIGEST: ${{ needs.gate.outputs.mode == 'manual' && needs.gate.outputs.digest || needs.image.outputs.digest }}
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ secrets.RENDER_SERVICE_ID }}
+
+  smoke:
+    name: smoke
+    needs: [plan, deploy]
+    if: ${{ !cancelled() && needs.deploy.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      verdict: ${{ steps.smoke.outputs.verdict }}
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm (the version in package.json "packageManager")
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up Node (the version in .node-version)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Chromium and its system libraries
+        run: pnpm --filter @saas/web exec playwright install --with-deps chromium
+
+      - name: Smoke test the live service (a failure is tried once more)
+        id: smoke
+        run: pnpm smoke:live "$MODE"
+        env:
+          MODE: ${{ needs.plan.outputs.smoke }}
+
+  # A failed deploy is put back too: Render keeps the old version running, but remembers the new image for its next start.
+  rollback:
+    name: rollback
+    needs: [plan, deploy, smoke]
+    if: >-
+      !cancelled() && needs.plan.outputs.previous != '' &&
+      ((needs.deploy.result == 'failure' && needs.deploy.outputs.started == 'true') || needs.smoke.outputs.verdict == 'failed')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: production-deploy
+    permissions:
+      contents: read
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node (the version in .node-version)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Deploy the previous digest and wait until it is live
+        run: node tools/src/deploy/render.ts deploy
+        env:
+          REPOSITORY: ${{ github.repository }}
+          DIGEST: ${{ needs.plan.outputs.previous }}
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ secrets.RENDER_SERVICE_ID }}
+
+  restored:
+    name: restored
+    needs: [rollback]
+    if: ${{ !cancelled() && needs.rollback.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm (the version in package.json "packageManager")
+        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+
+      - name: Set up Node (the version in .node-version)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Smoke test the version that was put back
+        run: pnpm smoke:live restored

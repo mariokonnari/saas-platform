@@ -438,6 +438,29 @@ describe("what counts", () => {
     SLOW.timeout,
   );
 
+  // The browser names the request's origin itself in Sec-Fetch-Site. The app's own Origin with "cross-site" is refused by that header
+  // alone, so this is the guard's other branch (going-public stop 5, note N446).
+  limiterIt(
+    "a request refused by CSRF because of Sec-Fetch-Site: cross-site is not counted; control: the same request without it is",
+    async () => {
+      const ip = anIp();
+      const email = anEmail();
+      const refused = await limited("/test/limited/login", {
+        ip,
+        email,
+        headers: { "sec-fetch-site": "cross-site" },
+      });
+      expect(refused.status).toBe(403);
+      expect(await countOf("login-address")).toBe(0);
+      expect(await countOf("login-account")).toBe(0);
+
+      expect((await limited("/test/limited/login", { ip, email })).status).toBe(200);
+      expect(await countOf("login-address")).toBe(1);
+      expect(await countOf("login-account")).toBe(1);
+    },
+    SLOW.timeout,
+  );
+
   limiterIt(
     "a body that cannot be parsed is not counted",
     async () => {

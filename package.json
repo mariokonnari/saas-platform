@@ -19,6 +19,7 @@
     "signals": "tsc -b && node tools/dist/src/signals/main.js",
     "image": "tsc -b && node tools/dist/src/image/main.js",
     "image:scan": "tsc -b && node tools/dist/src/image/scan-main.js",
+    "smoke:live": "tsc -b && node tools/dist/src/deploy/smoke-main.js",
     "build": "tsc -b && pnpm -r --if-present run build"
   },
   "devDependencies": {

@@ -1,5 +1,5 @@
 flowchart LR
-    %% The pipeline of .github/workflows/ci.yml (b5, and sub-step D of the runnable spike: PostgreSQL for the tests; sub-step 5c of the jobs step: PostgreSQL and the prepared database for the signals job; auth stop 8b: the e2e job, notes N248 to N250; going-public stop 2: the audit step and the signals of both services, note N435; going-public stop 3: the image job, notes N437 and N438; going-public stop 9: the secret-scan job, ADR 0017, notes N442 and N443). Dashed = not configured, or only on a failed job.
+    %% The pipeline of .github/workflows/ci.yml (b5, and sub-step D of the runnable spike: PostgreSQL for the tests; sub-step 5c of the jobs step: PostgreSQL and the prepared database for the signals job; auth stop 8b: the e2e job, notes N248 to N250; going-public stop 2: the audit step and the signals of both services, note N435; going-public stop 3: the image job, notes N437 and N438; going-public stop 9: the secret-scan job, ADR 0017, notes N442 and N443; going-public stop 5: the six jobs required to merge, note N446 (15)). Dashed = only on a failed job.
     trigger(["push to main, or a pull request<br/>read-only contents, no secrets<br/>a newer run cancels the older one"])
 
     subgraph check["job: check (ubuntu-24.04, 15 min)"]
@@ -50,7 +50,5 @@ flowchart LR
     gate -->|"yes"| ok["checks pass"]
     gate -->|"no"| stop["checks fail"]
 
-    required["required status checks<br/>NOT configured: repository settings<br/>are the owner's, nothing here changes them"]:::todo
-    ok -.-> required
-
-    classDef todo stroke-dasharray: 5 5
+    required["the merge into main is open<br/>the ruleset require-ci asks for these six jobs<br/>(a repository setting, since 2026-12-16;<br/>the owner can bypass it, a red main never deploys)"]
+    ok --> required

@@ -1,0 +1,29 @@
+flowchart TD
+    %% ADR 0016, going-public stop 5 (2026-12-15, note N446): what a deploy run decides before it builds or touches anything (tools/src/deploy/plan.ts).
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-15: stop 5".
+    start(["CI completed on main, or a start by hand with a digest"])
+    start --> how{"How did it start?"}
+
+    how -->|"CI completed"| gate{"Green, a push, this repository,<br/>and still the tip of main?"}
+    gate -->|"no"| nothing["Nothing happens"]
+    gate -->|"yes"| known{"Is the live image's commit known?<br/>(its revision label on GHCR)"}
+    known -->|"no"| careful["Deploy, and run ops migrate<br/>after the owner's approval: never a guess"]
+    known -->|"yes"| docs{"Did anything but .md and .mmd change<br/>between the two commits?"}
+    docs -->|"no"| skip["No deploy"]
+    docs -->|"yes"| boss{"Another pg-boss version?"}
+    boss -->|"yes"| stop["STOP, red, nothing changed.<br/>pg-boss: a planned forward-only release.<br/>A contraction: first release the commit it names"]
+    boss -->|"no"| contract{"A migration that takes something away,<br/>and the live version does not hold<br/>the commit it names?"}
+    contract -->|"yes"| stop
+    contract -->|"no"| adds{"Did anything ops migrate applies change?<br/>packages/db/drizzle/, or the six files<br/>the command is made of"}
+    adds -->|"yes"| review["Deploy, with ops migrate first,<br/>after the owner's approval"]
+    adds -->|"no"| free["Deploy, waiting for nobody"]
+
+    how -->|"by hand"| forward{"forward_only?"}
+    forward -->|"yes"| only["Deploy with no schema check<br/>and no automatic rollback"]
+    forward -->|"no"| schema{"Both commits known, the same pg-boss version,<br/>and no contraction the target cannot live with?"}
+    schema -->|"no"| stop2["STOP, red, nothing changed"]
+    schema -->|"yes"| back{"An older commit of the live one?"}
+    back -->|"yes"| rollback["Deploy it: a rollback by hand,<br/>never undone automatically"]
+    back -->|"no"| needs{"Does it need a migration?"}
+    needs -->|"yes"| stop2
+    needs -->|"no"| byhand["Deploy it, with the full smoke test<br/>and the automatic rollback"]

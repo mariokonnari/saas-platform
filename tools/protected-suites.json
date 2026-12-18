@@ -519,6 +519,25 @@
       "workspace": "packages/db",
       "files": ["test/api-projects.test.ts"],
       "minTests": 35
+    },
+    {
+      "name": "the deploy pipeline: which event may deploy, when a migration and its reviewer are due, what stops a release, which jobs run in every failure, who holds which secret, no key or id in a public log, the smoke test and its two failures, the migrations an older version survives, and the one publisher (going-public stop 5, note N446)",
+      "workspace": "tools",
+      "files": [
+        "test/deploy-plan.test.ts",
+        "test/deploy-render.test.ts",
+        "test/deploy-smoke.test.ts",
+        "test/deploy-workflow.test.ts",
+        "test/migration-safety.test.ts",
+        "test/publish-image-workflow.test.ts"
+      ],
+      "minTests": 199
+    },
+    {
+      "name": "ops: each command only its own URL, sslmode=verify-full on every URL that leaves this machine, and no URL, password, host name or address in its output (ADR 0007; register row 20; going-public stop 5, note N446)",
+      "workspace": "apps/ops",
+      "files": ["src/env.test.ts", "test/commands.test.ts"],
+      "minTests": 47
     }
   ]
 }
