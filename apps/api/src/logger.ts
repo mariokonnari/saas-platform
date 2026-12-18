@@ -1,6 +1,7 @@
 import { createLoggerOptions as coreLoggerOptions, withoutQuery } from "@saas/core";
 import type { FastifyRequest, FastifyServerOptions } from "fastify";
 import { clientPseudonym } from "./auth/rate-limit.js";
+import { clientAddressOf } from "./client-address.js";
 import type { ApiEnv } from "./env.js";
 
 // The API's logger is the core's (packages/core, ADR 0007 amendment of 2026-11-02: one logger, one redaction), plus the
@@ -17,7 +18,9 @@ function requestSerializer(keySecret: string) {
     method: request.method,
     url: withoutQuery(request.url),
     host: request.host,
-    clientKey: clientPseudonym(request.ip, keySecret),
+    // The same address the limiter keys (client-address.ts), so a log line and a counter name the same client. Through clientAddressOf,
+    // because this serializer also runs in apps that do not install clientAddress (the Stripe spike's), where it is request.ip.
+    clientKey: clientPseudonym(clientAddressOf(request), keySecret),
   });
 }
 

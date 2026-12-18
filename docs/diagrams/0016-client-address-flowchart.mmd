@@ -1,0 +1,17 @@
+flowchart TD
+    %% ADR 0016, going-public stop 5b (2026-12-18, note N447): which address keys the rate limiter and names the client in the log (apps/api/src/client-address.ts).
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-18: stop 5b".
+    %% What the live service delivers (measured 2026-12-18): X-Forwarded-For is client, Cloudflare's hop, Render's proxy, then Caddy's peer, Render's proxy on ::1.
+    start(["A request reaches the API"]) --> proxy{"Is TRUSTED_PROXY_HOPS set?<br/>(always in production)"}
+    proxy -->|"no: development, most tests"| socket["request.ip: the socket's address,<br/>no header believed"]
+    proxy -->|"yes"| caddy{"Is the socket loopback?<br/>(Caddy, in this container)"}
+    caddy -->|"no"| today["Today's key: request.ip, the last<br/>X-Forwarded-For entry (Caddy's peer),<br/>shared by everyone it stands for"]
+    caddy -->|"yes"| render{"Is the LAST X-Forwarded-For entry loopback?<br/>(Caddy's peer: Render's proxy, on ::1)"}
+    render -->|"no: a health check, or a request<br/>that bypassed Render's proxy"| today
+    render -->|"yes"| cf{"Is the entry THIRD from the right<br/>in Cloudflare's pinned ranges?<br/>(the hop that delivered to Render's proxy)"}
+    cf -->|"no: another hop count, a range Cloudflare added later,<br/>a bypass from outside Cloudflare"| today
+    cf -->|"yes"| one{"Does CF-Connecting-IP hold<br/>exactly one address?"}
+    one -->|"no"| today
+    one -->|"yes"| client["CF-Connecting-IP: the client's own address,<br/>a counter of its own"]
+    edge["The edge refuses a client's own CF-Connecting-IP with a 403 before our origin;<br/>the smoke test checks it at every deploy, in both modes.<br/>Not excluded, and accepted by the owner: a Cloudflare Worker<br/>with a direct path to Render's load balancer could choose its key"]
+    client -.- edge

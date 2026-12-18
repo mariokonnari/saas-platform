@@ -11,6 +11,7 @@ export {
   productionDatabaseUrlProblem,
   shutdownTimeoutMsSchema,
 } from "./env.js";
+export { CLOUDFLARE_IPV4_RANGES, CLOUDFLARE_IPV6_RANGES } from "./cloudflare-ranges.js";
 export { healthResponseSchema, type HealthResponse } from "./health.js";
 export {
   CSRF_HEADER,

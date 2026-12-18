@@ -1224,3 +1224,52 @@ sequenceDiagram
 
 - **The original text above and every earlier amendment, with its embedded diagrams, are unchanged.**
 - **Caused by:** stop 8b of the auth step (notes N248 to N252 in the brief).
+
+### 2026-12-18: D4's client IP behind Render and Cloudflare (going-public stop 5b)
+
+**Status of this amendment:** a pointer. The decision, its options and the strongest argument against it are in ADR 0016's amendment "2026-12-18: stop 5b" and the brief's note N447; decided by the owner on 2026-12-18 and built on `fix/client-address-and-forward-only`, not live until that pull request is merged and deployed.
+
+- **What changes in D4:** "Client IP: Fastify `trustProxy` is `false` unless `TRUSTED_PROXY_HOPS` is set to an integer; it is never `true`" still holds, but the limiter's address key and the log's pseudonym no longer read `request.ip`. They read `request.clientAddress` (`apps/api/src/client-address.ts`): `CF-Connecting-IP` when the request came from Caddy, through Render's proxy on loopback, with a Cloudflare hop third from the right of `X-Forwarded-For` (Cloudflare's ranges pinned in `packages/shared`), and the header holds one address; otherwise `request.ip`, as before. With no `TRUSTED_PROXY_HOPS`, nothing changes.
+- **Why:** behind Render, `request.ip` was Caddy's peer, Render's proxy, so every visitor shared the per-address counters (ADR 0016, amendment of 2026-12-18 and stop 5b).
+- **Unchanged:** the keys' derivation (HMAC-SHA-256 with `RATE_LIMIT_KEY_SECRET`, IPv4 whole, IPv6 by its /64), every limit, the per-account key, the failure mode.
+
+The rate limiter in a request, current (source: [docs/diagrams/0013-rate-limit.mmd](../diagrams/0013-rate-limit.mmd)); the copy in the amendment of 2026-11-09 is a dated snapshot:
+
+```mermaid
+sequenceDiagram
+    %% ADR 0013, stop 4: where the rate limiter sits in a request, as built (apps/api, 2026-11-09). The real routes attach it in stop 5.
+    %% Source of the diagram embedded in docs/adr/0013-auth-mechanics.md. Keep the copies in sync.
+    %% Updated 2026-12-18 (going-public stop 5b, note N447; ADR 0013's amendment of that date, which carries the current copy): the address is request.clientAddress.
+    autonumber
+    participant B as Client
+    participant G as Guards (preParsing, stop 3b)
+    participant L as Limiter (preValidation)
+    participant DB as PostgreSQL (runtime role)
+    participant H as Handler (later, password hashing)
+
+    B->>G: POST with a body
+    alt CSRF layer 1 refuses
+        G-->>B: 403 csrf_rejected, not counted
+    end
+    Note over G,L: the body is parsed here, and one that cannot be parsed is a 400, not counted
+    alt the route declares no buckets
+        L->>H: nothing is counted
+    else the route declares buckets
+        Note over L: the address comes from request.clientAddress: CF-Connecting-IP behind Render and Cloudflare when every condition holds (0016-client-address-flowchart.mmd), otherwise request.ip, so the trustProxy setting. IPv4 whole, an IPv4-mapped address as its IPv4, IPv6 by its /64. The account is the submitted email, trimmed and lower-cased, whether or not it exists
+        Note over L: each key is HMAC-SHA-256 with RATE_LIMIT_KEY_SECRET, never the raw value
+        L->>DB: one transaction of its own, one atomic INSERT ON CONFLICT per bucket
+        alt the database call fails
+            DB-->>L: an error
+            L-->>B: 503 temporarily_unavailable and Retry-After, it fails closed
+        else any count is over its maximum
+            DB-->>L: the counts and the seconds left
+            L-->>B: 429 rate_limited and Retry-After, the same for every account except the request id
+        else all within their maximum
+            DB-->>L: committed, so nothing later can undo the count
+            L->>H: the handler runs
+            H-->>B: the answer, and a failure here has still used up an attempt
+        end
+    end
+```
+
+**Περίληψη:** Το κλειδί διεύθυνσης του rate limiter δεν διαβάζει πια το `request.ip` αλλά το `request.clientAddress`: το `CF-Connecting-IP` όταν το αίτημα ήρθε από τον Caddy, μέσω του proxy του Render και ενός hop του Cloudflare, αλλιώς το `request.ip` όπως πριν. Η απόφαση και το ρίσκο που απομένει είναι στο ADR 0016.

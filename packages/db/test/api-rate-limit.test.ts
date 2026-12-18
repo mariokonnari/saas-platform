@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import type pg from "pg";
+import { CLOUDFLARE_IPV4_RANGES } from "@saas/shared";
 import { afterAll, beforeAll, beforeEach, describe, expect, inject, it } from "vitest";
 import {
   API_ORIGIN,
@@ -591,6 +592,61 @@ describe("no address or email in any log line (the real logger at trace level)",
       expect(written).toContain("a rate limit refused a request");
       expect(written).not.toContain(ip);
       expect(written).not.toContain(email);
+    },
+    SLOW.timeout,
+  );
+});
+
+// Going-public stop 5b (note N447; ADR 0016, the amendment "2026-12-18: stop 5b"): behind Render and Cloudflare, the address bucket keys
+// CF-Connecting-IP, and only when the chain is the one the edge delivers. The child runs with TRUSTED_PROXY_HOPS=1 and the test is its
+// loopback socket, like Caddy. The Cloudflare hop comes from the pinned ranges at run time; clients are TEST-NET addresses.
+describe("the client address behind Render and Cloudflare", () => {
+  const cloudflareHop = () => {
+    const [network] = CLOUDFLARE_IPV4_RANGES[0]!.split("/");
+    return `${network!.split(".").slice(0, 3).join(".")}.${1 + (randomBytes(1)[0]! % 200)}`;
+  };
+  const viaEdge = (client: string, hop: string = cloudflareHop()) =>
+    limited("/test/limited/login", {
+      ip: `${client}, ${hop}, ${anIp()}, ::1`,
+      email: anEmail(),
+      headers: { "cf-connecting-ip": client },
+    });
+  const addressKeys = async () =>
+    (
+      await owner.query<{ key_hash: Buffer }>(
+        "SELECT key_hash FROM rate_limits WHERE bucket = 'login-address'",
+      )
+    ).rows.map((row) => row.key_hash);
+  const keyOf = (material: string) =>
+    createHmac("sha256", api.rateLimitKey).update(`address|${material}`).digest();
+  const testNet = () => `203.0.113.${1 + (randomBytes(1)[0]! % 250)}`;
+
+  limiterIt(
+    "two visitors through the edge get two counters, each keyed on its own CF-Connecting-IP",
+    async () => {
+      const first = testNet();
+      let second = testNet();
+      while (second === first) second = testNet();
+      expect((await viaEdge(first)).status).toBe(200);
+      expect((await viaEdge(second)).status).toBe(200);
+      const keys = await addressKeys();
+      expect(keys).toHaveLength(2);
+      for (const visitor of [first, second]) {
+        expect(keys.some((key) => key.equals(keyOf(`v4:${visitor}`)))).toBe(true);
+      }
+    },
+    SLOW.timeout,
+  );
+
+  limiterIt(
+    "negative control: with a hop that is not Cloudflare's, every CF-Connecting-IP shares today's one counter, Caddy's peer",
+    async () => {
+      for (let index = 0; index < 3; index += 1) {
+        expect((await viaEdge(testNet(), anIp())).status).toBe(200);
+      }
+      const keys = await addressKeys();
+      expect(keys).toHaveLength(1);
+      expect(keys[0]!.equals(keyOf("v6:0:0:0:0/64"))).toBe(true);
     },
     SLOW.timeout,
   );

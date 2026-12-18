@@ -66,10 +66,17 @@ function replyTo(request: http.IncomingMessage): Reply {
 
 beforeAll(async () => {
   server = http.createServer((request, response) => {
-    seen.push(`${request.method} ${request.url}`);
-    const reply = replyTo(request);
-    // The live edge adds its own Server header, which the smoke test must accept.
-    reply.headers = { ...SECURITY_HEADERS, server: "cloudflare", ...reply.headers };
+    const viaHeader = "cf-connecting-ip" in request.headers;
+    seen.push(`${request.method} ${request.url}${viaHeader ? " (cf-connecting-ip)" : ""}`);
+    let reply: Reply;
+    if (viaHeader) {
+      // The edge refuses a client's own CF-Connecting-IP before our origin: none of our headers (going-public stop 5b, N447).
+      reply = { status: 403, headers: { server: "cloudflare" }, body: "error code: 1000" };
+    } else {
+      reply = replyTo(request);
+      // The live edge adds its own Server header, which the smoke test must accept.
+      reply.headers = { ...SECURITY_HEADERS, server: "cloudflare", ...reply.headers };
+    }
     spoil(request, reply);
     response.writeHead(reply.status, reply.headers).end(reply.body);
   });
@@ -83,10 +90,11 @@ async function check(mode: SmokeMode, change: Spoil = () => undefined): Promise<
   seen.length = 0;
   return smokeProblems(origin, senderFor(origin, 5_000), mode);
 }
+/** Spoils OUR ORIGIN's answer on one path. The request with a client's CF-Connecting-IP is the edge's to answer, so it is left alone. */
 const on =
   (url: string, change: (reply: Reply) => void): Spoil =>
   (request, reply) => {
-    if (request.url === url) change(reply);
+    if (request.url === url && !("cf-connecting-ip" in request.headers)) change(reply);
   };
 const status = (value: number) => (reply: Reply) => {
   reply.status = value;
@@ -110,6 +118,9 @@ describe("a healthy service", () => {
       ]);
       const assets = seen.filter((line) => /app-1|f\.woff2/.test(line));
       expect(assets).toHaveLength(mode === "full" ? 3 : 0);
+      expect(seen.filter((line) => line.endsWith("(cf-connecting-ip)"))).toEqual([
+        "GET /api/health (cf-connecting-ip)",
+      ]);
     },
   );
 });
@@ -162,6 +173,46 @@ describe("negative controls: one thing wrong", () => {
       });
       expect(problems).toEqual([`POST /api/auth/login with ${what}: status 400, expected 403`]);
     }
+  });
+
+  // Going-public stop 5b (N447): the edge's refusal that the API relies on, checked in both modes.
+  const viaHeader = (request: http.IncomingMessage) => "cf-connecting-ip" in request.headers;
+  it.each(["full", "restored"] as const)(
+    "%s: the edge lets a client's CF-Connecting-IP through to our origin",
+    async (mode) => {
+      const problems = await check(mode, (request, reply) => {
+        if (!viaHeader(request)) return;
+        Object.assign(reply, {
+          status: 200,
+          headers: { ...SECURITY_HEADERS },
+          body: '{"status":"ok"}',
+        });
+      });
+      expect(problems).toEqual([
+        "GET /api/health with a CF-Connecting-IP of the client's: status 200 with our CSP, expected the edge's 403 without it",
+      ]);
+    },
+  );
+
+  it.each(["full", "restored"] as const)(
+    "%s: a 403 from our origin, not from the edge, is not the edge's refusal",
+    async (mode) => {
+      const problems = await check(mode, (request, reply) => {
+        if (viaHeader(request)) reply.headers = { ...SECURITY_HEADERS };
+      });
+      expect(problems).toEqual([
+        "GET /api/health with a CF-Connecting-IP of the client's: status 403 with our CSP, expected the edge's 403 without it",
+      ]);
+    },
+  );
+
+  it("the edge answers that request with another status: a problem", async () => {
+    const problems = await check("full", (request, reply) => {
+      if (viaHeader(request)) reply.status = 400;
+    });
+    expect(problems).toEqual([
+      "GET /api/health with a CF-Connecting-IP of the client's: status 400, expected the edge's 403 without it",
+    ]);
   });
 
   it("no connection at all is a list of problems, not a crash", async () => {

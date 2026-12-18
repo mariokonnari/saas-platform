@@ -7,6 +7,7 @@ import type { ApiEnv } from "./env.js";
 import { errorHandler, notFoundHandler } from "./errors.js";
 import { installRequestGuards } from "./auth/guards.js";
 import { installRateLimiter } from "./auth/rate-limit.js";
+import { installClientAddress } from "./client-address.js";
 import { authRoutes } from "./auth/routes.js";
 import { createLoggerOptions } from "./logger.js";
 import { invitationLinkRoutes } from "./invitations/routes.js";
@@ -91,6 +92,8 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     },
   });
 
+  // Before anything reads it: the limiter, and the log line of every request (going-public stop 5b, N447).
+  installClientAddress(app, (options.trustProxyHops ?? 0) >= 1);
   installRoutePolicy(app);
   installSecurityHeaders(app);
   void app.register(fastifyCookie);

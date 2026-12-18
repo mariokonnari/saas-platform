@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -253,11 +253,13 @@ interface AppOptions {
 async function startApp(
   stack: Stack,
   options: AppOptions,
-): Promise<{ name: string; port: number; started: Result }> {
+): Promise<{ name: string; port: number; started: Result; rateLimitKey: string }> {
   const name = `${prefix}-${options.name}`;
+  // Returned too: the client-address case computes the log pseudonym it expects (going-public stop 5b).
+  const rateLimitKey = secret();
   const env: Record<string, string> = {
     RUNTIME_DATABASE_URL: options.runtimeUrl ?? stack.urls.runtime,
-    RATE_LIMIT_KEY_SECRET: secret(),
+    RATE_LIMIT_KEY_SECRET: rateLimitKey,
     MAIL_API_KEY: options.mailKey ?? stack.mailKey,
   };
   const args = [
@@ -309,7 +311,139 @@ async function startApp(
     IMAGE,
   ];
   const started = await docker(args, env);
-  return { name, port: started.code === 0 ? await hostPort(name, 10000) : 0, started };
+  return {
+    name,
+    port: started.code === 0 ? await hostPort(name, 10000) : 0,
+    started,
+    rateLimitKey,
+  };
+}
+
+/**
+ * The client address behind Render and Cloudflare (going-public stop 5b, note N447; apps/api/src/client-address.ts), through the real
+ * Caddy and the real API. On Render, Render's proxy reaches Caddy on loopback (::1); here a request from INSIDE the container plays it,
+ * over 127.0.0.1 and over ::1. A request from the HOST reaches Caddy from Docker's gateway, a peer that is not loopback, like a request
+ * that bypassed Render's proxy. The key is read from the API's own log line (its `clientKey`, the log pseudonym) and compared with the
+ * pseudonym computed here with the run's key. Clients are TEST-NET addresses; the Cloudflare hop comes from the pinned ranges.
+ */
+async function clientAddressCase(app: {
+  name: string;
+  port: number;
+  rateLimitKey: string;
+}): Promise<void> {
+  const label = "client address: CF-Connecting-IP only from loopback, through a Cloudflare hop";
+  const byte = () => randomBytes(1)[0]! % 200;
+  const pinned = readFileSync(path.join(root, "packages/shared/src/cloudflare-ranges.ts"), "utf8");
+  const range = /"(\d+)\.(\d+)\.(\d+)\.\d+\/(\d+)"/.exec(pinned);
+  if (range === null || Number(range[4]) > 24) {
+    record(
+      label,
+      ["no IPv4 range of /24 or wider in packages/shared/src/cloudflare-ranges.ts"],
+      "",
+    );
+    return;
+  }
+  const hop = () => `${range[1]}.${range[2]}.${range[3]}.${1 + byte()}`;
+  const client = () => `203.0.113.${1 + byte()}`;
+  const other = () => `198.51.100.${1 + byte()}`;
+  const pseudonym = (material: string) =>
+    createHmac("sha256", app.rateLimitKey)
+      .update(`log-client|${material}`)
+      .digest("hex")
+      .slice(0, 16);
+  const keyOf = async (requestPath: string): Promise<string | undefined> => {
+    let key: string | undefined;
+    await waitFor(async () => {
+      for (const line of (await logsOf(app.name)).split("\n")) {
+        if (!line.startsWith("{")) continue;
+        try {
+          const entry = JSON.parse(line) as {
+            msg?: string;
+            req?: { url?: string; clientKey?: string };
+          };
+          if (entry.msg === "incoming request" && entry.req?.url === requestPath) {
+            key = entry.req.clientKey;
+          }
+        } catch {
+          // not a JSON line
+        }
+      }
+      return key !== undefined;
+    }, 20);
+    return key;
+  };
+  // fetch inside the container: node is the image's only program that can make a request.
+  const FROM_INSIDE =
+    "const [u, h] = process.argv.slice(1); fetch(u, { headers: JSON.parse(h) }).then(async (r) => { await r.text(); console.log(r.status); }, (e) => { console.log('no answer: ' + (e.cause?.code ?? e.name)); process.exitCode = 1; });";
+  const problems: string[] = [];
+  const cases: {
+    what: string;
+    from: "127.0.0.1" | "[::1]" | "host";
+    chain: (address: string) => string;
+    expect: "the header" | "Caddy's peer, 127.0.0.1" | "not the header";
+  }[] = [
+    {
+      what: "from loopback (127.0.0.1), through a Cloudflare hop",
+      from: "127.0.0.1",
+      chain: (address) => `${address}, ${hop()}, ${other()}`,
+      expect: "the header",
+    },
+    {
+      what: "from loopback (::1, as Render's proxy connects), through a Cloudflare hop",
+      from: "[::1]",
+      chain: (address) => `${address}, ${hop()}, ${other()}`,
+      expect: "the header",
+    },
+    {
+      what: "from loopback, through a hop that is not Cloudflare's",
+      from: "127.0.0.1",
+      chain: (address) => `${address}, ${other()}, ${other()}`,
+      expect: "Caddy's peer, 127.0.0.1",
+    },
+    {
+      what: "from the host (a peer that is not loopback), with a perfect chain",
+      from: "host",
+      chain: (address) => `${address}, ${hop()}, ${other()}`,
+      expect: "not the header",
+    },
+  ];
+  const lines: string[] = [];
+  for (const item of cases) {
+    const address = client();
+    const requestPath = `/client-address-${randomBytes(4).toString("hex")}`;
+    const headers = { "x-forwarded-for": item.chain(address), "cf-connecting-ip": address };
+    let status: string;
+    if (item.from === "host") {
+      const response = await fetch(`http://127.0.0.1:${app.port}/api${requestPath}`, { headers });
+      await response.text();
+      status = String(response.status);
+    } else {
+      const sent = await docker([
+        "exec",
+        app.name,
+        "node",
+        "-e",
+        FROM_INSIDE,
+        `http://${item.from}:10000/api${requestPath}`,
+        JSON.stringify(headers),
+      ]);
+      status = sent.out.trim();
+    }
+    const key = await keyOf(requestPath);
+    const header = pseudonym(`v4:${address}`);
+    const ok =
+      key !== undefined &&
+      (item.expect === "the header"
+        ? key === header
+        : item.expect === "not the header"
+          ? key !== header
+          : key === pseudonym("v4:127.0.0.1"));
+    lines.push(
+      `${ok ? "ok" : "WRONG"}: ${item.what}: HTTP ${status}, the key is ${item.expect === "not the header" ? (key === header ? "the header" : "not the header") : key === header ? "the header" : key === pseudonym("v4:127.0.0.1") ? "Caddy's peer, 127.0.0.1" : key === undefined ? "not logged" : "something else"}`,
+    );
+    if (!ok) problems.push(`${item.what}: expected ${item.expect} (HTTP ${status})`);
+  }
+  record(label, problems, lines.join("; "), problems.length > 0 ? await logsOf(app.name) : "");
 }
 
 /**
@@ -821,6 +955,9 @@ async function main(): Promise<number> {
       routeProblems,
       `${RESPONSE_EXPECTATIONS.length} requests: the five security headers and no Server header on each; /api stripped; robots.txt; sign-up 404`,
     );
+
+    // 5b. The client address behind Render and Cloudflare (going-public stop 5b, N447).
+    await clientAddressCase(app);
 
     // 6. The worker takes a job: a password-reset request for an (unverified) user sends a verification email through the fake provider
     // over HTTPS; the worker verified the fake's certificate against the run's CA, and its key at start (GET /domains, stop 7).
