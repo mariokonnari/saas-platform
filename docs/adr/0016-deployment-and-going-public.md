@@ -1115,7 +1115,7 @@ sequenceDiagram
 
 ### 2026-12-18: stop 5, deploy 1, and the shared key confirmed
 
-**Status of this amendment:** what the first automatic deploy showed (brief, note N446 (18)), and one finding it confirmed. Nothing in the decisions D1 to D8 changes. The rollback is still to be shown live.
+**Status of this amendment:** what the first automatic deploy showed (brief, note N446 (18)), and one finding it confirmed. Nothing in the decisions D1 to D8 changes. The rollback is still to be shown live. *(Later the same day: the automatic rollback shown live by the drill, and a gap found in the forward-only path, a digest the registry does not hold; brief, note N446 (19) and (20).)*
 
 - **Deploy 1 went as the amendment of 2026-12-15 describes.** The merge of pull request #18 (`5e687d7`) passed CI on `main`; the deploy run then checked the commit, published the image, skipped `ops migrate` (no release input changed since the live commit), deployed the digest and ran the smoke test, green at the first attempt, with no rollback: 10 minutes 7 seconds from the merge. The live image is `sha256:698ffe99…e9b3`.
 - **The finding, confirmed:** the API does not see the visitor's address. A phone on mobile data, the operator machine and GitHub's runner all got the same pseudonym in the log, so every visitor reaches the API as one address in front of the service, most likely Render's edge. Decision 1 of the amendment of 2026-12-15 (`TRUSTED_PROXY_HOPS=1`) named this as its strongest argument against; it is now a fact, not a risk. **The impact:** one client can use up the per-address login limit, 30 per 15 minutes, for everyone, and the other per-address limits are shared the same way. Nothing is exposed, and the per-account limit still holds.

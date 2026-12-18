@@ -933,7 +933,7 @@ Replace `pnpm signals` with `pnpm lint && pnpm typecheck && pnpm build && pnpm t
 
 ## Deploying (going-public stop 5)
 
-**Running since 2026-12-18** (deploy 1, note N446 (18)); the rollback has not been shown live yet. The environments, their secrets and the Render key exist since 2026-12-16 (note N446 (15)). The decisions are in [ADR 0016](adr/0016-deployment-and-going-public.md), amendment "2026-12-15: stop 5"; the diagrams are [0016-deploy-decision-flowchart.mmd](diagrams/0016-deploy-decision-flowchart.mmd) and [0016-deploy-sequence.mmd](diagrams/0016-deploy-sequence.mmd).
+**Running since 2026-12-18** (deploy 1, note N446 (18)); the automatic rollback was shown live the same day (note N446 (19)). The environments, their secrets and the Render key exist since 2026-12-16 (note N446 (15)). The decisions are in [ADR 0016](adr/0016-deployment-and-going-public.md), amendment "2026-12-15: stop 5"; the diagrams are [0016-deploy-decision-flowchart.mmd](diagrams/0016-deploy-decision-flowchart.mmd) and [0016-deploy-sequence.mmd](diagrams/0016-deploy-sequence.mmd).
 
 **Normally you do nothing.** When CI is green on `main`, [deploy.yml](../.github/workflows/deploy.yml) compares the new commit with the one that is live and deploys it. It skips a push that changed only `.md` and `.mmd` files. If the release changes something `ops migrate` applies, the run waits for you: open it in Actions, read which files it names, then **Review deployments**. If the live service fails its smoke test twice, the previous image goes back by itself and the run is red.
 
@@ -948,7 +948,7 @@ Replace `pnpm signals` with `pnpm lint && pnpm typecheck && pnpm build && pnpm t
 -- contract-after: <the 40 characters of that commit>
 ```
 
-**A new pg-boss version** stops the run before anything is touched: pg-boss starts only on its own schema version, so there is no way back from it. Plan it: migrate by hand, then start the workflow by hand with `forward_only`.
+**A new pg-boss version** stops the run before anything is touched: pg-boss starts only on its own schema version, so there is no way back from it. Plan it: migrate by hand, then start the workflow by hand with `forward_only`. **Do not use `forward_only` until the brief's landing row on it is closed** (note N446 (20)): today it deploys a digest even when this repository's registry does not hold it, with no rollback, and Render keeps that image for its next start.
 
 **The smoke test alone:** `pnpm smoke:live full` (add `pnpm --filter @saas/web exec playwright install chromium` once). It accepts no other address than the live one, logs nobody in, and wakes the service if it sleeps.
 

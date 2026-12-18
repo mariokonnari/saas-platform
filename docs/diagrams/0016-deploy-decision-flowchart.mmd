@@ -1,6 +1,7 @@
 flowchart TD
     %% ADR 0016, going-public stop 5 (2026-12-15, note N446): what a deploy run decides before it builds or touches anything (tools/src/deploy/plan.ts).
     %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-15: stop 5".
+%% Updated 2026-12-18 (note N446 (20)): a gap, as built: the forward_only branch does not check that the digest is in this repository's registry. A landing row, before stop 6.
     start(["CI completed on main, or a start by hand with a digest"])
     start --> how{"How did it start?"}
 

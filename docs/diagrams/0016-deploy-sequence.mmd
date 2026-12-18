@@ -1,5 +1,6 @@
 %% ADR 0016, going-public stop 5 (2026-12-15, note N446): continuous deployment from main to Render, as built in .github/workflows/deploy.yml. Not run yet when this was drawn.
 %% Updated 2026-12-18 (note N446 (18)): its first run, deploy 1 of 5e687d7, went as drawn: no migration, the smoke test green at the first attempt, no rollback.
+%% Updated 2026-12-18 (note N446 (19)): the rollback path shown live by a drill: a harmless image failed the smoke test twice, the previous digest went back, the restored check passed.
 %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-15: stop 5".
 %% The 2026-12-01 version (Northflank jobs) stays only in ADR 0016's Diagram section. Which release deploys, migrates or stops: 0016-deploy-decision-flowchart.mmd.
 sequenceDiagram
