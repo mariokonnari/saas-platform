@@ -2,22 +2,24 @@
 %% Updated 2026-12-14 (going-public stop 4, note N445 (12)): measured on Render, no count from 1 to 4 keyed a known client, so TRUSTED_PROXY_HOPS is 1.
 %% Corrected 2026-12-15 (note N445 (20)): the client was known by one of its public addresses only, so whose address the key is stays open.
 %% Updated 2026-12-18 (going-public stop 5, note N446 (18)): every visitor gets the same key, confirmed by the phone test; finding the real client address comes before stop 6.
+%% Updated 2026-12-18 (going-public stop 5b, note N447): the chain measured by the diagnostic, and CF-Connecting-IP trusted only through it (0016-client-address-flowchart.mmd).
 sequenceDiagram
     autonumber
     participant B as Browser
-    participant I as Host ingress
+    participant I as Host ingress (Cloudflare, then Render's proxy)
     participant C as Caddy (API container)
     participant A as API (Node)
     participant DB as PostgreSQL
     B->>I: GET /projects (a page of the SPA)
-    I->>C: same request, X-Forwarded-For client
+    I->>C: same request, from Render's proxy on ::1
     C-->>B: index.html with CSP, HSTS, Referrer-Policy no-referrer, no-cache
     B->>I: POST /api/organizations/:id/projects with Origin, Sec-Fetch-Site same-origin, X-CSRF-Token, cookie __Host-sid
-    I->>C: X-Forwarded-For client
-    Note over C: trusted_proxies private_ranges: a peer's X-Forwarded-For is kept only if the peer is trusted, otherwise ignored (Caddy docs), and what Render's ingress sends and from where is not documented
+    Note over I: Cloudflare sets CF-Connecting-IP to the client's address and refuses a request that brings its own (403). X-Forwarded-For becomes client, Cloudflare's hop, Render's proxy (measured 2026-12-18, N447 (2))
+    I->>C: from ::1, with X-Forwarded-For and CF-Connecting-IP
+    Note over C: trusted_proxies private_ranges: ::1 is trusted, so Caddy keeps the header and appends its peer, ::1 (Caddy 2.11.9, shown locally)
     C->>A: POST /organizations/:id/projects (the /api prefix stripped)
-    Note over A: TRUSTED_PROXY_HOPS is 1, the entry Caddy writes for its peer, which no client chose in the tests of stop 4. It is not the visitor's: a phone on mobile data, the operator machine and GitHub's runner got the same key (2026-12-18), so every visitor shares the per-address limits. Finding the real client address is a landing row, before stop 6
-    A->>A: CSRF layer 1 (same-origin only), session, layer 2 token, membership and permission
+    Note over A: request.clientAddress: CF-Connecting-IP only if the socket and the last entry are loopback and the entry third from the right is in Cloudflare's pinned ranges, otherwise today's key, Caddy's peer, which every visitor shared before (0016-client-address-flowchart.mmd)
+    A->>A: CSRF layer 1 (same-origin only), session, layer 2 token, membership and permission, and the limiter keys that address
     A->>DB: the write as saas_runtime, in one transaction with its audit event
     DB-->>A: committed
     A-->>B: 201 through Caddy and the ingress

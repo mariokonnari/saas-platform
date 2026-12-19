@@ -1155,3 +1155,148 @@ sequenceDiagram
 **How I'd explain this in an interview:** "The first automatic deploy worked, but I had also planned a small test for an open question: whose address does the rate limiter actually see? I opened a page from my phone on mobile data and sent a request from my laptop, and compared the two pseudonyms in the log. They were the same, and so were the requests from GitHub's servers. So the per-address limit was really one limit for everyone. It leaks nothing, and the per-account limit still protects each account, but anyone could block logins for everyone. I recorded it as a confirmed finding and put the fix before the public demo."
 
 **Περίληψη:** Το πρώτο αυτόματο deploy πέτυχε όπως είχε σχεδιαστεί: χωρίς migration, με πράσινο smoke test από την πρώτη προσπάθεια και χωρίς rollback, σε περίπου 10 λεπτά από το merge. Το τεστ με το κινητό επιβεβαίωσε ένα εύρημα: το API δεν βλέπει τη διεύθυνση του επισκέπτη, και όλοι οι επισκέπτες, ακόμα και το GitHub, παίρνουν το ίδιο κλειδί. Άρα το όριο ανά διεύθυνση στο login είναι κοινό για όλους, και ένας επισκέπτης μπορεί να μπλοκάρει το login όλων. Δεν διαρρέουν δεδομένα και το όριο ανά λογαριασμό ισχύει. Η πραγματική διεύθυνση του επισκέπτη πρέπει να βρεθεί πριν από το δημόσιο demo.
+
+### 2026-12-18: stop 5b, the real client address, and a manual deploy that refuses an unknown digest
+
+**Status of this amendment:** decided by the owner on 2026-12-18 and built on `fix/client-address-and-forward-only` (brief, note N447). **Not live until its pull request is merged and deployed.** The diagnostic that the decision rests on ran live once, on a throwaway image, and the previous image was put back the same hour. Two fixes before stop 6's public demo, the landing rows "Key the rate limit on a client address the edge always overwrites" and "`forward_only` must not deploy a digest that this repository's registry does not hold".
+
+- **What it adds:** the API keys the rate limiter, and names the client in its log, by `CF-Connecting-IP` when, and only when, the request came through Cloudflare and Render's proxy; Cloudflare's IP ranges pinned in the repository; a smoke check, in both modes, that the edge refuses a client's own `CF-Connecting-IP`; a manual deploy that stops on a digest whose commit is not known, with or without `forward_only`.
+- **What it corrects:** (1) the amendment of 2026-12-18 above said every visitor reaches the API "as one address in front of the service, most likely Render's edge". The shared key is **Caddy's peer, Render's proxy reaching Caddy on the IPv6 loopback (`::1`)**. (2) Stop 4's range test (N445 (12)) searched the private ranges but not 127.0.0.0/8 or `::1`, so "key A is in none of them" fits loopback. (3) The first reading of this stop (N447 (1), b1) said that Caddy drops Render's `X-Forwarded-For` because its peer is outside `private_ranges`. It does not: the peer is loopback, which `private_ranges` trusts, so Caddy keeps the header and appends its peer. (4) The owner's design said that "a bypass of Cloudflare, a changed hop count or outdated ranges all degrade to the shared key, never to a client-chosen one". The last two hold; a bypass holds only for one that comes from outside Cloudflare (the strongest argument against, below).
+- **Unchanged:** `TRUSTED_PROXY_HOPS=1`, the Caddyfile, every Render setting; the limits and the per-account key; D1 to D8 of the amendment of 2026-12-15. No deploy beyond the merge's.
+
+Everyday analogy: a parcel passes three post offices, and each one stamps the label on the right. The sender can draw fake stamps on the left before posting it, so the left end proves nothing. The first office, Cloudflare, also prints its own "sent by" label and turns away a parcel that already carries one. We read that label, but only on a parcel whose last two stamps are the ones we expect: our own doorman's (loopback), and, two places before it, one of Cloudflare's offices. Any other parcel is filed under "the street", as every parcel was before.
+
+**What the live service showed** (one diagnostic image, 2026-12-18 13:00 to 13:13 UTC, N447 (2); every value seen only as a keyed pseudonym and an address class, never written):
+
+| `X-Forwarded-For` at the API, left to right | Phone (mobile data) | This machine | GitHub's runner | What it is |
+|---|---|---|---|---|
+| 1, public | its own | its own | its own | the client; a value the client sends is kept, to its left |
+| 2, public | changes per request | changes per request | changes per request | in Cloudflare's published IPv4 ranges, all 11 values (checked in the process) |
+| 3, private | shared | shared | shared | Render's internal proxy |
+| 4, loopback (`::1`) | the same for all | the same for all | the same for all | Caddy's peer: **the key every visitor shared** |
+
+`CF-Connecting-IP` and `True-Client-IP` held the client's own address, different for the phone and this machine; `X-Real-IP` never arrived. Render's health checks come from a private peer straight to Caddy, with no `X-Forwarded-For` and no Cloudflare header. **Forged one at a time:** `X-Forwarded-For` was kept on the left; `CF-Connecting-IP` was refused by the edge with a 403 that carried none of our headers, and never reached the API; `True-Client-IP` was overwritten with the client's address; `X-Real-IP` was dropped.
+
+**The options** (the owner, 2026-12-18):
+
+| | Option | The strongest argument against it |
+|---|---|---|
+| **A (chosen, made fail-safe by the owner)** | `CF-Connecting-IP`, believed only when the socket and Caddy's peer are loopback and the entry third from the right is in Cloudflare's pinned ranges; otherwise today's key | Below |
+| B | `True-Client-IP`, the same way | It is overwritten, not refused, so no check from outside can see it; Cloudflare adds it only on an Enterprise zone with a setting Render controls, and "If you do not add this header, its value can be spoofed to any value" (Cloudflare) |
+| C | Count from the right: `TRUSTED_PROXY_HOPS=4`, a Render setting and no code | The fragile count the landing row warned about: one hop fewer and the key is what the client wrote; stop 4's key at 2 hops does not match today's chain, so the count may not be stable |
+| D | Keep the shared key | On the public demo, one client can refuse every login for everyone |
+
+**The rule, as built** (`apps/api/src/client-address.ts`, the flowchart below). `request.clientAddress` is `CF-Connecting-IP` when all four hold: the socket is loopback (Caddy); the last `X-Forwarded-For` entry, which Caddy writes for its own peer, is loopback (`127.0.0.0/8` or `::1`: Render's proxy); the entry third from the right, the hop that delivered the request to Render's proxy, is in the pinned ranges; and the header holds exactly one address. Otherwise it is `request.ip`, today's key. Without `TRUSTED_PROXY_HOPS` (development, most tests) no header is believed, as before. The limiter's address key and the log's `clientKey` both read it (the log through `clientAddressOf`, which is `request.ip` in an app that does not install it, such as the Stripe spike's), and a tools test refuses `request.ip` anywhere else in the API. The check runs in the API, not in Caddy: Caddy cannot compare a position in the header with a list of ranges, and the API's header ends with Caddy's own entry, which is why the Cloudflare hop is third from the right there and second in the header Caddy receives.
+
+**The pinned ranges** (`packages/shared/src/cloudflare-ranges.ts`): 15 IPv4 and 7 IPv6 ranges, copied from `https://www.cloudflare.com/ips-v4` and `ips-v6` on 2026-12-18 at 13:29 UTC; Cloudflare's page said "Last updated: Sep 28, 2023". A range Cloudflare adds later is not trusted until it is copied, so its visitors fall back to the shared key. Comparing the copy with Cloudflare's list is a landing row.
+
+**The strongest argument against A, and why the owner accepts it.** Cloudflare's own reference says: "A connection from a Cloudflare IP address does not prove that a request passed through your zone or its security rules. Cloudflare IP ranges are shared across customers", and "For Worker subrequests to destinations not proxied by Cloudflare, the Worker can set or overwrite `CF-Connecting-IP`." So an attacker with a Cloudflare Worker of their own, **and** a direct path to Render's load balancer that does not pass through Render's Cloudflare zone, could arrive from a Cloudflare address with a `CF-Connecting-IP` of their choice and pass every check. Render documents no such path and does not document Cloudflare at all; whether it exists is not known, and it was not tested (that would need a Worker). **Accepted by the owner (2026-12-18) because:** today anyone can refuse every login, with certainty; afterwards only that attacker could, and only to escape the per-address limit or to fill the counter of an address they already know; the per-account limit still holds; nothing is exposed; and the full fix, an authenticated connection from Cloudflare to the origin (Cloudflare recommends mutual TLS or a Tunnel), is Render's to configure, not ours.
+
+**The owner's overclaim, corrected:** a bypass degrades to the shared key when it comes from outside Cloudflare's ranges (the third entry is then not Cloudflare's) or does not pass through Render's proxy (Caddy's peer is then not loopback). A bypass from inside Cloudflare's ranges, the Worker case, does not.
+
+**What the smoke test can and cannot check** (the owner: yes, in both modes). It sends `GET /api/health` with a TEST-NET `CF-Connecting-IP` and passes only on a 403 without our `Content-Security-Policy`, which Caddy puts on every answer of ours: the edge, not our origin, refused it. That is the property option A rests on, and it belongs to the edge, not to the image, so it is checked after a rollback too. It cannot see the key: it has no database and no log, and the Render key can only deploy. The key is shown in the suite (below) and, once, live at the merge's deploy.
+
+**`forward_only`** (the landing row; the owner's a1, 2026-12-18): a manual deploy now first needs the digest's commit label, of a commit the clone holds, with or without `forward_only`; only then does `forward_only` skip the schema checks. It still switches the automatic rollback off. Mutations: the check removed, the label without the clone, the check only without `forward_only` (the old behaviour): each caught.
+
+**Not shown, stated:** the Worker case (above); whether Cloudflare's 403 for a client's `CF-Connecting-IP` is documented (it is not, in the pages read; it was observed, and the smoke test now watches it); the IPv6 ranges were not searched against the log (no value needed them); the key on the live service after the fix, until the merge's deploy and its phone test; what Render's inbound IP rules match (they need a paid plan).
+
+**Required tests of this decision, in the code:** the rule's every branch with negative controls (`apps/api/test/client-address.test.ts`, 26 tests: IPv4 and IPv6 loopback, a mapped loopback, an IPv6 Cloudflare hop and client, entries the client wrote, one hop fewer and one more, no socket, a non-loopback peer, a hop outside the ranges or with a port, no header, an empty, malformed or repeated header, no proxy declared, and an app with the API's logger but not the decorator, whose log names today's key and whose request is still answered); the limiter through the real API on a real database (two visitors get two counters, each keyed on its own header; with a hop that is not Cloudflare's, every header shares one counter, Caddy's peer); the image check through the real Caddy (from loopback over `127.0.0.1` and over `::1`, the header's address; through a hop that is not Cloudflare's, Caddy's peer; from a peer that is not loopback, never the header's); the tools test that refuses `request.ip` outside `client-address.ts`; the smoke check and its negative controls. Each branch's mutation caught (N447 (3)).
+
+**Sources, read on 2026-12-18:** Render, `render.com/docs/web-services` ("Render forwards inbound requests to your web service at this port (it is not _directly_ reachable via the public internet)"), `render.com/docs/private-network` ("Free web services can _send_ private network requests, but they can't _receive_ them"), `render.com/docs/inbound-ip-rules` (paid plans only, public connections only); Cloudflare, `developers.cloudflare.com/fundamentals/reference/http-headers/` (the quotes above, and "`CF-Connecting-IP` provides the client IP address connecting to Cloudflare to the origin web server"), `www.cloudflare.com/ips/`; Caddy 2.11.9's behaviour shown locally (a trusted peer's `X-Forwarded-For` is appended to; an untrusted peer's is replaced); the diagnostic's log, saved by the owner outside the repository, read only through a script that printed labels.
+
+Which address keys the limiter (source: [docs/diagrams/0016-client-address-flowchart.mmd](../diagrams/0016-client-address-flowchart.mmd)), a dated snapshot:
+
+```mermaid
+flowchart TD
+    %% ADR 0016, going-public stop 5b (2026-12-18, note N447): which address keys the rate limiter and names the client in the log (apps/api/src/client-address.ts).
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-18: stop 5b".
+    %% What the live service delivers (measured 2026-12-18): X-Forwarded-For is client, Cloudflare's hop, Render's proxy, then Caddy's peer, Render's proxy on ::1.
+    start(["A request reaches the API"]) --> proxy{"Is TRUSTED_PROXY_HOPS set?<br/>(always in production)"}
+    proxy -->|"no: development, most tests"| socket["request.ip: the socket's address,<br/>no header believed"]
+    proxy -->|"yes"| caddy{"Is the socket loopback?<br/>(Caddy, in this container)"}
+    caddy -->|"no"| today["Today's key: request.ip, the last<br/>X-Forwarded-For entry (Caddy's peer),<br/>shared by everyone it stands for"]
+    caddy -->|"yes"| render{"Is the LAST X-Forwarded-For entry loopback?<br/>(Caddy's peer: Render's proxy, on ::1)"}
+    render -->|"no: a health check, or a request<br/>that bypassed Render's proxy"| today
+    render -->|"yes"| cf{"Is the entry THIRD from the right<br/>in Cloudflare's pinned ranges?<br/>(the hop that delivered to Render's proxy)"}
+    cf -->|"no: another hop count, a range Cloudflare added later,<br/>a bypass from outside Cloudflare"| today
+    cf -->|"yes"| one{"Does CF-Connecting-IP hold<br/>exactly one address?"}
+    one -->|"no"| today
+    one -->|"yes"| client["CF-Connecting-IP: the client's own address,<br/>a counter of its own"]
+    edge["The edge refuses a client's own CF-Connecting-IP with a 403 before our origin;<br/>the smoke test checks it at every deploy, in both modes.<br/>Not excluded, and accepted by the owner: a Cloudflare Worker<br/>with a direct path to Render's load balancer could choose its key"]
+    client -.- edge
+```
+
+One request on the public site, as measured (source: [docs/diagrams/0016-one-origin-request-sequence.mmd](../diagrams/0016-one-origin-request-sequence.mmd)), a dated snapshot:
+
+```mermaid
+%% ADR 0016: one request on the public site, as planned (D6, note N418). The hop count is measured in stop 4, not assumed.
+%% Updated 2026-12-14 (going-public stop 4, note N445 (12)): measured on Render, no count from 1 to 4 keyed a known client, so TRUSTED_PROXY_HOPS is 1.
+%% Corrected 2026-12-15 (note N445 (20)): the client was known by one of its public addresses only, so whose address the key is stays open.
+%% Updated 2026-12-18 (going-public stop 5, note N446 (18)): every visitor gets the same key, confirmed by the phone test; finding the real client address comes before stop 6.
+%% Updated 2026-12-18 (going-public stop 5b, note N447): the chain measured by the diagnostic, and CF-Connecting-IP trusted only through it (0016-client-address-flowchart.mmd).
+sequenceDiagram
+    autonumber
+    participant B as Browser
+    participant I as Host ingress (Cloudflare, then Render's proxy)
+    participant C as Caddy (API container)
+    participant A as API (Node)
+    participant DB as PostgreSQL
+    B->>I: GET /projects (a page of the SPA)
+    I->>C: same request, from Render's proxy on ::1
+    C-->>B: index.html with CSP, HSTS, Referrer-Policy no-referrer, no-cache
+    B->>I: POST /api/organizations/:id/projects with Origin, Sec-Fetch-Site same-origin, X-CSRF-Token, cookie __Host-sid
+    Note over I: Cloudflare sets CF-Connecting-IP to the client's address and refuses a request that brings its own (403). X-Forwarded-For becomes client, Cloudflare's hop, Render's proxy (measured 2026-12-18, N447 (2))
+    I->>C: from ::1, with X-Forwarded-For and CF-Connecting-IP
+    Note over C: trusted_proxies private_ranges: ::1 is trusted, so Caddy keeps the header and appends its peer, ::1 (Caddy 2.11.9, shown locally)
+    C->>A: POST /organizations/:id/projects (the /api prefix stripped)
+    Note over A: request.clientAddress: CF-Connecting-IP only if the socket and the last entry are loopback and the entry third from the right is in Cloudflare's pinned ranges, otherwise today's key, Caddy's peer, which every visitor shared before (0016-client-address-flowchart.mmd)
+    A->>A: CSRF layer 1 (same-origin only), session, layer 2 token, membership and permission, and the limiter keys that address
+    A->>DB: the write as saas_runtime, in one transaction with its audit event
+    DB-->>A: committed
+    A-->>B: 201 through Caddy and the ingress
+    Note over B,A: Separate app and api subdomains were rejected: the browser would send Sec-Fetch-Site same-site, which layer 1 refuses (ADR 0013 D3, note N417 R1)
+```
+
+What a deploy run decides, with the manual run's new first check (source: [docs/diagrams/0016-deploy-decision-flowchart.mmd](../diagrams/0016-deploy-decision-flowchart.mmd)), a dated snapshot:
+
+```mermaid
+flowchart TD
+    %% ADR 0016, going-public stop 5 (2026-12-15, note N446): what a deploy run decides before it builds or touches anything (tools/src/deploy/plan.ts).
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-15: stop 5".
+%% Updated 2026-12-18 (note N446 (20)): a gap, as built: the forward_only branch does not check that the digest is in this repository's registry. A landing row, before stop 6.
+%% Updated 2026-12-18 (going-public stop 5b, note N447): the gap closed: every start by hand, forward_only or not, first needs this repository's image with a commit label of a commit the clone holds.
+    start(["CI completed on main, or a start by hand with a digest"])
+    start --> how{"How did it start?"}
+
+    how -->|"CI completed"| gate{"Green, a push, this repository,<br/>and still the tip of main?"}
+    gate -->|"no"| nothing["Nothing happens"]
+    gate -->|"yes"| known{"Is the live image's commit known?<br/>(its revision label on GHCR)"}
+    known -->|"no"| careful["Deploy, and run ops migrate<br/>after the owner's approval: never a guess"]
+    known -->|"yes"| docs{"Did anything but .md and .mmd change<br/>between the two commits?"}
+    docs -->|"no"| skip["No deploy"]
+    docs -->|"yes"| boss{"Another pg-boss version?"}
+    boss -->|"yes"| stop["STOP, red, nothing changed.<br/>pg-boss: a planned forward-only release.<br/>A contraction: first release the commit it names"]
+    boss -->|"no"| contract{"A migration that takes something away,<br/>and the live version does not hold<br/>the commit it names?"}
+    contract -->|"yes"| stop
+    contract -->|"no"| adds{"Did anything ops migrate applies change?<br/>packages/db/drizzle/, or the six files<br/>the command is made of"}
+    adds -->|"yes"| review["Deploy, with ops migrate first,<br/>after the owner's approval"]
+    adds -->|"no"| free["Deploy, waiting for nobody"]
+
+    how -->|"by hand"| ours{"Is the digest this repository's image,<br/>with a commit label of a commit the clone holds?"}
+    ours -->|"no"| stop2
+    ours -->|"yes"| forward{"forward_only?"}
+    forward -->|"yes"| only["Deploy with no schema check<br/>and no automatic rollback"]
+    forward -->|"no"| schema{"The live commit known, the same pg-boss version,<br/>and no contraction the target cannot live with?"}
+    schema -->|"no"| stop2["STOP, red, nothing changed"]
+    schema -->|"yes"| back{"An older commit of the live one?"}
+    back -->|"yes"| rollback["Deploy it: a rollback by hand,<br/>never undone automatically"]
+    back -->|"no"| needs{"Does it need a migration?"}
+    needs -->|"yes"| stop2
+    needs -->|"no"| byhand["Deploy it, with the full smoke test<br/>and the automatic rollback"]
+```
+
+This stop also updated the living sources `0016-deploy-sequence.mmd`, `0016-deployment-topology.mmd` and `0013-rate-limit.mmd` (its current copy is in ADR 0013's amendment of 2026-12-18); their current copies are in the brief.
+
+**How I'd explain this in an interview:** "Behind two proxies, the rate limiter saw one address for everybody: the proxy's. Instead of guessing which header to trust, I shipped a throwaway diagnostic for ten minutes that logged a keyed pseudonym and a class for every candidate, never a raw address, and compared a phone on mobile data with my laptop. Only Cloudflare's header told them apart, and the edge refuses a client that sends its own. So I trust it, but only when the request's path is the one I measured: from the local proxy, through a Cloudflare address two hops back. Every other path falls back to the old shared key, so a mistake costs availability, not a key the attacker picks. I wrote down the case that slips through: Cloudflare's own docs say a Worker could forge the header if it can reach Render's load balancer directly. I can't close that from my side; it needs an authenticated origin connection, which is Render's to configure, and the per-account limit still holds. And the smoke test checks the one property it all rests on at every deploy."
+
+**Περίληψη:** Το rate limiter έβλεπε για όλους τους επισκέπτες την ίδια διεύθυνση, του proxy του Render πάνω στο loopback (`::1`). Ένα προσωρινό diagnostic έδειξε ότι μόνο το `CF-Connecting-IP` ξεχωρίζει το κινητό από τον υπολογιστή, και ότι το edge απορρίπτει με 403 όποιον το στέλνει μόνος του. Επιλογή του owner: το A, με ασφαλή αποτυχία. Το API εμπιστεύεται το header μόνο αν η σύνδεση και ο peer του Caddy είναι loopback και η τρίτη από δεξιά εγγραφή του `X-Forwarded-For` ανήκει στα καρφωμένα ranges του Cloudflare· αλλιώς μένει το κοινό κλειδί. Το ισχυρότερο επιχείρημα κατά: ένας Cloudflare Worker με απευθείας δρόμο προς το load balancer του Render θα μπορούσε να διαλέξει το κλειδί του. Το δέχεται ο owner, γιατί σήμερα ο καθένας μπλοκάρει όλα τα logins, το όριο ανά λογαριασμό ισχύει, τίποτα δεν εκτίθεται, και η πλήρης λύση είναι του Render. Το smoke test ελέγχει σε κάθε deploy ότι το πλαστό header απορρίπτεται. Επίσης ένα χειροκίνητο deploy σταματά πια σε digest άγνωστου commit, και με `forward_only`.

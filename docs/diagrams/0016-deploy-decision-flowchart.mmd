@@ -2,6 +2,7 @@ flowchart TD
     %% ADR 0016, going-public stop 5 (2026-12-15, note N446): what a deploy run decides before it builds or touches anything (tools/src/deploy/plan.ts).
     %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-15: stop 5".
 %% Updated 2026-12-18 (note N446 (20)): a gap, as built: the forward_only branch does not check that the digest is in this repository's registry. A landing row, before stop 6.
+%% Updated 2026-12-18 (going-public stop 5b, note N447): the gap closed: every start by hand, forward_only or not, first needs this repository's image with a commit label of a commit the clone holds.
     start(["CI completed on main, or a start by hand with a digest"])
     start --> how{"How did it start?"}
 
@@ -19,9 +20,11 @@ flowchart TD
     adds -->|"yes"| review["Deploy, with ops migrate first,<br/>after the owner's approval"]
     adds -->|"no"| free["Deploy, waiting for nobody"]
 
-    how -->|"by hand"| forward{"forward_only?"}
+    how -->|"by hand"| ours{"Is the digest this repository's image,<br/>with a commit label of a commit the clone holds?"}
+    ours -->|"no"| stop2
+    ours -->|"yes"| forward{"forward_only?"}
     forward -->|"yes"| only["Deploy with no schema check<br/>and no automatic rollback"]
-    forward -->|"no"| schema{"Both commits known, the same pg-boss version,<br/>and no contraction the target cannot live with?"}
+    forward -->|"no"| schema{"The live commit known, the same pg-boss version,<br/>and no contraction the target cannot live with?"}
     schema -->|"no"| stop2["STOP, red, nothing changed"]
     schema -->|"yes"| back{"An older commit of the live one?"}
     back -->|"yes"| rollback["Deploy it: a rollback by hand,<br/>never undone automatically"]

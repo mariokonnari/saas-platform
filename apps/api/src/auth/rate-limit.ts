@@ -19,7 +19,8 @@ import { rateLimitedBody, temporarilyUnavailableBody } from "../errors.js";
 //   ITS OWN TRANSACTION. The hits commit before the handler starts, so nothing the handler does can undo them.
 //   KEYS. HMAC-SHA-256 with RATE_LIMIT_KEY_SECRET, never the raw value and never a plain hash: a plain SHA-256 of an IPv4 address or a
 //   likely email is reversed by trying every candidate (measured, note N218). Rotating the secret resets the counters for one window.
-//   ADDRESS. `request.ip` only, so the `trustProxy` setting decides it. IPv4 is the whole address, an IPv4-mapped IPv6 address is that
+//   ADDRESS. `request.clientAddress` only (client-address.ts, going-public stop 5b, N447): CF-Connecting-IP behind Render and
+//   Cloudflare when every condition there holds, otherwise `request.ip`, which the `trustProxy` setting decides. IPv4 is the whole address, an IPv4-mapped IPv6 address is that
 //   IPv4, and IPv6 is grouped by /64: a client holding a whole prefix must not get a new counter per address.
 //   ACCOUNT. The SUBMITTED email, after the normalization of the data layer (trim, then lower case), whether or not the account exists.
 //   USER. The session's user id (stop 5b: change password, whose body names no email). Each kind keys under its own label.
@@ -121,7 +122,7 @@ function planHits(request: FastifyRequest, declared: readonly RateLimitBucket[],
   return declared.flatMap((bucket) => {
     const { key } = RATE_LIMIT_BUCKETS[bucket];
     let value: string | undefined;
-    if (key === "address") value = request.ip;
+    if (key === "address") value = request.clientAddress;
     else if (key === "account") value = submittedEmail(request);
     // The organization of an organization route, as the group's membership hook proved it (preParsing, before this preValidation hook):
     // never the raw path value, so a stranger's 404 is not counted against the organization (orgs-and-invites stop 5).

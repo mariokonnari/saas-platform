@@ -249,8 +249,16 @@ export function planDeploy(repo: Repository, input: PlanInput): Plan {
     commit !== undefined && repo.has(commit);
 
   if (input.mode === "manual") {
-    const backwards =
-      known(input.target) && known(input.live) && repo.isAncestor(input.target, input.live);
+    // First, with or without forward_only (the landing row "forward_only must not deploy a digest that this repository's registry does
+    // not hold", note N447): the digest must be this repository's image, with a commit label, of a commit the clone holds. Render keeps
+    // a digest it cannot pull as the service's image (N430), so a typo or another repository's digest would leave the site down at its
+    // next start, with no rollback.
+    if (!known(input.target)) {
+      return stop(
+        "the commit of this digest is not known: it is not in this repository's registry with a commit label, or that commit is not in the clone",
+      );
+    }
+    const backwards = known(input.live) && repo.isAncestor(input.target, input.live);
     if (input.forwardOnly) {
       return {
         deploy: true,
@@ -261,10 +269,8 @@ export function planDeploy(repo: Repository, input: PlanInput): Plan {
         ],
       };
     }
-    if (!known(input.target) || !known(input.live)) {
-      return stop(
-        "the commit of the live image or of this digest is not known, so the schema cannot be compared",
-      );
+    if (!known(input.live)) {
+      return stop("the commit of the live image is not known, so the schema cannot be compared");
     }
     const { live, target } = input;
     if (pgBossVersion(repo, live) !== pgBossVersion(repo, target)) return stop(PG_BOSS);

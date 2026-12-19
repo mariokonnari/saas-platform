@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import http from "node:http";
 import https from "node:https";
 import {
@@ -182,6 +183,25 @@ export async function smokeProblems(
     if (answer !== undefined && answer.status !== 403) {
       problems.push(`POST /api/auth/login with ${what}: status ${answer.status}, expected 403`);
     }
+  }
+
+  // The edge refuses a request that carries a CF-Connecting-IP of its own (going-public stop 5b, note N447): the property that lets the
+  // API believe that header (apps/api/src/client-address.ts). Refused BY THE EDGE means a 403 without our CSP, which Caddy puts on every
+  // answer of ours. Both modes: it is the edge's behaviour, not the image's. A TEST-NET-3 value (RFC 5737), a different one each run.
+  const forged = { "cf-connecting-ip": `203.0.113.${randomInt(1, 255)}` };
+  try {
+    const answer = await send("GET", "/api/health", forged);
+    const ours = answer.headers["content-security-policy"] !== undefined;
+    if (answer.status !== 403 || ours) {
+      problems.push(
+        `GET /api/health with a CF-Connecting-IP of the client's: status ${answer.status}${ours ? " with our CSP" : ""}, expected the edge's 403 without it`,
+      );
+    }
+  } catch (error) {
+    const { name, code } = error as { name?: string; code?: string };
+    problems.push(
+      `GET /api/health with a CF-Connecting-IP of the client's: no answer (${code ?? name ?? "unknown"})`,
+    );
   }
   return problems;
 }
