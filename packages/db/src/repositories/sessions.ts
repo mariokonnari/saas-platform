@@ -11,7 +11,7 @@ import {
 import { isUuid } from "../guards.js";
 import type { Tx } from "../handle.js";
 import type { SessionIdentity } from "../models.js";
-import { sessions } from "../schema/tables.js";
+import { demoMembers, demoOrganizations, sessions } from "../schema/tables.js";
 
 // Sessions (auth step, stop 1b; ADR 0003 and ADR 0013; register row 25). A session is identity only: it names a user and
 // nothing else, and the table is GLOBAL (no organization, no role). Four rules shape every function in this file.
@@ -27,6 +27,11 @@ import { sessions } from "../schema/tables.js";
 //      session alive). No error carries a value: see auth-input.ts.
 //   4. THE IDLE EXPIRY NEVER PASSES THE ABSOLUTE ONE. The CHECK `sessions_idle_before_absolute_check` says so in the
 //      database; this file says it in the statement too (`least(...)`), so the CHECK is the net and not the mechanism.
+//   5. A DEMO USER'S SESSION NEVER OUTLIVES ITS DEMO (going-public stop 6, C2 A; register row 36). `create` reads the end of the
+//      user's demo IN the INSERT (`least(..., demo_organizations.expires_at)`), so every way of making a session (login, the demo
+//      start, the switch, the demo accept) is clamped and no caller can forget it. For a user who is not a demo member the
+//      subquery is NULL, and `least` ignores a NULL: nothing changes for them. The read is by user id, which register row 36
+//      records as an exception to ADR 0001 rule 5 (a tenant-owned row read with no organization context).
 
 export interface SessionsScope {
   /**
@@ -79,12 +84,16 @@ export function sessionsRepository(tx: Tx): SessionsScope {
         const csrfToken = requireCsrfToken("sessions.create", input.csrfToken);
         const absolute = requireSeconds("sessions.create", input.absoluteSeconds);
         const idle = Math.min(requireSeconds("sessions.create", input.idleSeconds), absolute);
+        // Rule 5: the end of the user's demo, or NULL when the user is not a demo member.
+        const demoEnd = sql`(select ${demoOrganizations.expiresAt} from ${demoMembers}
+          join ${demoOrganizations} on ${demoOrganizations.organizationId} = ${demoMembers.organizationId}
+          where ${demoMembers.userId} = ${input.userId}::uuid)`;
         await tx.insert(sessions).values({
           idHash,
           userId: input.userId,
           csrfToken,
-          idleExpiresAt: sql`now() + make_interval(secs => ${idle}::double precision)`,
-          absoluteExpiresAt: sql`now() + make_interval(secs => ${absolute}::double precision)`,
+          idleExpiresAt: sql`least(now() + make_interval(secs => ${idle}::double precision), ${demoEnd})`,
+          absoluteExpiresAt: sql`least(now() + make_interval(secs => ${absolute}::double precision), ${demoEnd})`,
         });
       }),
 

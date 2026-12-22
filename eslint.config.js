@@ -878,6 +878,13 @@ export const DB_EXCEPTIONS = [
       "The audit erasure (ops erasure) runs on its own client under the erasure role, which the application's pool never holds: the read-only lookup of register row 1 and one DELETE on audit.audit_subjects per organization, with organization_id and subject_user_id in every statement; the audit tables are not described in schema.ts.",
   },
   {
+    file: "packages/db/src/repositories/demo.ts",
+    lifts: [RAW_SQL.tag, RAW_CALL.tag],
+    register: 39,
+    reason:
+      "The demo repository inserts a demo_organizations row and the seed's invitations with raw statements that name only the columns the runtime role may insert (migrations 0007 and 0011), with the sql tag and .execute(): Drizzle's insert names every column and sends DEFAULT, which a column grant refuses (42501). Its liveness reads compare expires_at with the database's now() through the sql tag.",
+  },
+  {
     file: "packages/db/src/runtime-identity.ts",
     lifts: [RAW_CALL.tag],
     register: 34,

@@ -3,6 +3,9 @@
 // (exceptions-register row 21).
 export {
   authTokens,
+  demoInbox,
+  demoMembers,
+  demoOrganizations,
   invitations,
   memberships,
   organizations,

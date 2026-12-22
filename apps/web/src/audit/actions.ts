@@ -19,6 +19,7 @@ export const AUDIT_ACTION_WORDS: Readonly<Record<AuditAction, string>> = {
   "project.created": "Project created",
   "project.renamed": "Project renamed",
   "project.deleted": "Project deleted",
+  "demo.identity_switched": "Switched person (demo)",
 };
 
 /** Every registered action, in the registry's order: the choices of the action filter. */

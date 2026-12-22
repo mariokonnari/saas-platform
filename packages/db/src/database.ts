@@ -8,6 +8,11 @@ import { createJobLayer, type JobLayer } from "./jobs/layer.js";
 import { createSender, type JobSender } from "./jobs/sender.js";
 import type { AuditRequest } from "./repositories/audit.js";
 import {
+  createDemoOrganizationIn,
+  type DemoSessionInput,
+  type DemoStart,
+} from "./repositories/demo.js";
+import {
   previewInvitationIn,
   registerByInvitationIn,
   RegistrationRefusal,
@@ -252,6 +257,21 @@ export async function registerByInvitation(
     if (error instanceof RegistrationRefusal) return error.result;
     throw error;
   }
+}
+
+/**
+ * A new demo organization for a visitor (exceptions-register row 35; going-public stop 6, C1 B): no session, no user and no organization
+ * yet, so it is bound to nothing; it takes the visitor's new session (made by the caller, only its digest stored) and the request's
+ * correlation id, and nothing that names an organization or a person. ONE transaction: the organization, its demo row, the fictional
+ * people, their memberships, the projects, the invitations, every event by the system actor `demo-seed`, and the session, clamped to
+ * the demo's end. A failure leaves nothing. For the demo route only (an API route; a scan holds its callers).
+ */
+export function createDemoOrganization(
+  database: Database,
+  session: DemoSessionInput,
+  audit: AuditRequest,
+): Promise<DemoStart> {
+  return runInTransaction(poolOf(database), (tx) => createDemoOrganizationIn(tx, session, audit));
 }
 
 /**

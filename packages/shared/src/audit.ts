@@ -37,10 +37,13 @@ export function defineAuditEvents<const R extends Readonly<Record<string, AuditE
 
 const none = () => z.strictObject({});
 
+// THE SYSTEM ACTOR ON THREE EVENTS (going-public stop 6, C6 A, N449): a new demo organization is seeded by the system actor
+// `demo-seed`, so its first events say who really made those rows. Only `membership.added`, `invite.created` and
+// `project.created` may be the system's, and only through the demo seed's writer in packages/db, which takes no label from input.
 export const AUDIT_EVENTS = defineAuditEvents({
   "membership.added": {
     target: "user",
-    actors: ["user"],
+    actors: ["user", "system"],
     metadata: z.strictObject({ role: roleSchema }),
   },
   "membership.removed": {
@@ -55,7 +58,7 @@ export const AUDIT_EVENTS = defineAuditEvents({
   },
   "invite.created": {
     target: "invitation",
-    actors: ["user"],
+    actors: ["user", "system"],
     metadata: z.strictObject({ role: roleSchema }),
   },
   "invite.revoked": { target: "invitation", actors: ["user"], metadata: none() },
@@ -78,9 +81,13 @@ export const AUDIT_EVENTS = defineAuditEvents({
   // carries none, and only the system writer may cause it (ADR 0006: a webhook, not a person).
   "plan.changed": { target: "organization", actors: ["system"], metadata: none() },
   // Project events carry ids only: the project is the target, and a rename records no name (rule 14).
-  "project.created": { target: "project", actors: ["user"], metadata: none() },
+  "project.created": { target: "project", actors: ["user", "system"], metadata: none() },
   "project.renamed": { target: "project", actors: ["user"], metadata: none() },
   "project.deleted": { target: "project", actors: ["user"], metadata: none() },
+  // "View as" in a demo (going-public stop 6, C4 A, N449 Q2): every switch of a demo session to another person of the same demo.
+  // The actor is who the visitor was, the target who they become. Ids only: the target's role is read from the log's own
+  // membership, never stored here.
+  "demo.identity_switched": { target: "user", actors: ["user"], metadata: none() },
 });
 
 export type AuditEvents = typeof AUDIT_EVENTS;

@@ -103,8 +103,8 @@ describe("A1: a hand-written PARTITION BY migration survives drizzle-kit generat
           }
         ).entries.length,
       ).padStart(4, "0");
-      // 0009 is the hand-written grants of orgs-and-invites stop 4b (users.name and updated_at), so the stand-in is 0010.
-      expect(next).toBe("0010");
+      // 0011 is the hand-written demo grants of going-public stop 6.1 (0009 was orgs-and-invites stop 4b's), so the stand-in is 0012.
+      expect(next).toBe("0012");
       expect(folder.custom).toBe(`${next}_a1_stand_in.sql`);
       expect(listFiles(folder.migrations)).toContain(`meta/${next}_snapshot.json`);
       const journal = JSON.parse(

@@ -428,6 +428,7 @@ describe("tenant and system queues stay on their own scope (ADR 0005 rule 8)", (
       const unscopedKeys = await withUnscoped(database, async (scope) => Object.keys(scope).sort());
       expect(organizationKeys).toEqual([
         "audit",
+        "demoInbox",
         "invitations",
         "jobs",
         "memberships",

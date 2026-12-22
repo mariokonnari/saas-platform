@@ -71,6 +71,20 @@
       "when": 1795528033152,
       "tag": "0009_invitation_register_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797957040766,
+      "tag": "0010_demo_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797957054599,
+      "tag": "0011_demo_grants",
+      "breakpoints": true
     }
   ]
 }

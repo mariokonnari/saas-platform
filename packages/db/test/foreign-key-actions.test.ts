@@ -14,6 +14,14 @@ const SLOW = { timeout: 300_000 };
 
 /** RESTRICT: the tenant tables (note N126). A person or an organization with rows cannot be deleted by accident. */
 const RESTRICTED = [
+  // The demo tables (going-public stop 6, migration 0010): each has its key to organizations (the classification) and to
+  // demo_organizations (so a demo row exists only for a demo), RESTRICT as every tenant table.
+  "demo_inbox.organization_id -> demo_organizations.organization_id ON DELETE RESTRICT ON UPDATE NO ACTION",
+  "demo_inbox.organization_id -> organizations.id ON DELETE RESTRICT ON UPDATE NO ACTION",
+  "demo_members.organization_id -> demo_organizations.organization_id ON DELETE RESTRICT ON UPDATE NO ACTION",
+  "demo_members.organization_id -> organizations.id ON DELETE RESTRICT ON UPDATE NO ACTION",
+  "demo_members.user_id -> users.id ON DELETE RESTRICT ON UPDATE NO ACTION",
+  "demo_organizations.organization_id -> organizations.id ON DELETE RESTRICT ON UPDATE NO ACTION",
   "invitations.invited_by_user_id -> users.id ON DELETE RESTRICT ON UPDATE NO ACTION",
   "invitations.organization_id -> organizations.id ON DELETE RESTRICT ON UPDATE NO ACTION",
   "memberships.organization_id -> organizations.id ON DELETE RESTRICT ON UPDATE NO ACTION",
@@ -27,7 +35,13 @@ const CASCADING = [
   "sessions.user_id -> users.id ON DELETE CASCADE ON UPDATE NO ACTION",
   "user_credentials.user_id -> users.id ON DELETE CASCADE ON UPDATE NO ACTION",
 ];
-const PINNED = [...RESTRICTED, ...CASCADING].sort();
+/**
+ * The ONE tenant-table key that cascades (the owner's choice at going-public stop 6.1, N450): a Demo inbox message dies with its
+ * invitation, which accept, register, revoke and create's replacement delete, so no dead raw token stays at rest (register row 38).
+ */
+const TENANT_CASCADE =
+  "demo_inbox.organization_id,invitation_id -> invitations.organization_id,id ON DELETE CASCADE ON UPDATE NO ACTION";
+const PINNED = [...RESTRICTED, ...CASCADING, TENANT_CASCADE].sort();
 
 const template = inject("saasTemplate");
 const clones = trackClones(template);
@@ -52,14 +66,16 @@ describe("the foreign-key actions of the schema are pinned", SLOW, () => {
   it("the real schema has exactly the pinned keys with exactly the pinned actions (the control for every failure below)", async () => {
     const actual = await actionsOf(clone);
     expect(compareForeignKeys(PINNED, actual)).toEqual({ missing: [], unexpected: [] });
-    expect(actual).toHaveLength(9); // 7, and the two of invitations (orgs-and-invites stop 2)
+    expect(actual).toHaveLength(16); // 7, the two of invitations (orgs-and-invites stop 2), the seven of the demo tables (stop 6)
   });
 
-  it("every tenant-table key is RESTRICT and every auth-table key is CASCADE, and nothing else exists", async () => {
+  it("every tenant-table key is RESTRICT but the one named demo_inbox key, every auth-table key is CASCADE, and nothing else exists", async () => {
     const actual = await actionsOf(clone);
+    expect(actual).toContain(TENANT_CASCADE);
     for (const line of actual) {
-      const authTable = /^(auth_tokens|sessions|user_credentials)\./.test(line);
-      expect(line, line).toContain(authTable ? "ON DELETE CASCADE" : "ON DELETE RESTRICT");
+      const cascades =
+        /^(auth_tokens|sessions|user_credentials)\./.test(line) || line === TENANT_CASCADE;
+      expect(line, line).toContain(cascades ? "ON DELETE CASCADE" : "ON DELETE RESTRICT");
       expect(line, line).toContain("ON UPDATE NO ACTION");
     }
   });

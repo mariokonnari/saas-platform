@@ -75,6 +75,11 @@ interface EventAuthor {
   readonly role: Role;
 }
 
+/** Who writes the row: a member (`EventAuthor`), or the system actor of the demo seed, with its one fixed label (C6 A). */
+type Author =
+  | { readonly type: "user"; readonly member: EventAuthor }
+  | { readonly type: "system"; readonly organizationId: string; readonly label: "demo-seed" };
+
 /**
  * The membership row that the SAME transaction has just inserted, read back from its INSERT ... RETURNING (ADR 0014 D6). It
  * is the author of the event of a write that has no verified context yet: creating an organization (register row 11), and
@@ -96,8 +101,15 @@ export async function recordEvent(
   input: unknown,
   request: unknown,
 ): Promise<{ id: string }> {
-  return writeEvent(tx, context, input, request);
+  return writeEvent(tx, { type: "user", member: authorOf(context) }, input, request);
 }
+
+/** The three facts of an author, copied out, so nothing else of a context or a row reaches the statement. */
+const authorOf = (author: EventAuthor): EventAuthor => ({
+  organizationId: author.organizationId,
+  userId: author.userId,
+  role: author.role,
+});
 
 /**
  * THE PACKAGE-PRIVATE WRITER (ADR 0014 D6, orgs-and-invites stop 3). For the writes that have no VerifiedContext, the author is
@@ -111,12 +123,42 @@ export async function recordForNewMembership(
   input: unknown,
   request: unknown,
 ): Promise<{ id: string }> {
-  return writeEvent(tx, membership, input, request);
+  return writeEvent(tx, { type: "user", member: authorOf(membership) }, input, request);
+}
+
+/**
+ * THE DEMO SEED'S WRITER (going-public stop 6, C6 A; register row 35). The events of a new demo organization are by the system actor
+ * `demo-seed`: no person made those rows. The label is fixed here, never taken from a caller, and the registry lets the system cause
+ * only `membership.added`, `invite.created` and `project.created`. Package-private like the writer above: not exported from the entry,
+ * and test/private-writer-callers.test.ts holds its one caller to repositories/demo.ts. Every other rule of the writer applies.
+ */
+export async function recordForDemoSeed(
+  tx: Tx,
+  organizationId: string,
+  input: unknown,
+  request: unknown,
+): Promise<{ id: string }> {
+  if (!isUuid(organizationId)) throw new DataError("audit.record", "INVALID_INPUT");
+  return writeEvent(tx, { type: "system", organizationId, label: "demo-seed" }, input, request);
+}
+
+/**
+ * THE DEMO SWITCH'S WRITER (going-public stop 6, C4 A, N449 Q2; register rows 36 and 37). A switch has no VerifiedContext (its route
+ * has no organization in the path), so its author is the caller's membership as the SAME transaction has just read it, under the
+ * organization's lock: never values a caller types. Package-private, its one caller repositories/demo.ts (the same scan).
+ */
+export async function recordForDemoMember(
+  tx: Tx,
+  member: EventAuthor,
+  input: unknown,
+  request: unknown,
+): Promise<{ id: string }> {
+  return writeEvent(tx, { type: "user", member: authorOf(member) }, input, request);
 }
 
 async function writeEvent(
   tx: Tx,
-  context: EventAuthor,
+  author: Author,
   input: unknown,
   request: unknown,
 ): Promise<{ id: string }> {
@@ -135,36 +177,44 @@ async function writeEvent(
   }
   const { action, targetId = null, metadata } = input as Record<string, unknown>;
   const { correlationId } = request as Record<string, unknown>;
-  const event = parseAuditEvent(action, metadata, "user");
+  const event = parseAuditEvent(action, metadata, author.type);
   if (event === null) throw new DataError(operation, "INVALID_INPUT");
   if (correlationId !== null && !isUuid(correlationId))
     throw new DataError(operation, "INVALID_INPUT");
+  const organizationId =
+    author.type === "user" ? author.member.organizationId : author.organizationId;
+  // A system actor has no user and no role, and its label goes to actor_label (the CHECK of migration 0005 holds the shape).
+  const actorUserId = author.type === "user" ? author.member.userId : null;
+  const actorRole = author.type === "user" ? author.member.role : null;
+  const actorLabel = author.type === "system" ? author.label : null;
   // The target: an organization event is about the context's organization and takes no id from the input; every other
   // kind needs a uuid. A user target also gets a snapshot (rule 8).
   let target: string;
   if (event.target === "organization") {
     if (targetId !== null) throw new DataError(operation, "INVALID_INPUT");
-    target = context.organizationId;
+    target = organizationId;
   } else {
     if (!isUuid(targetId)) throw new DataError(operation, "INVALID_INPUT");
     target = targetId;
   }
   const targetUser = event.target === "user" ? target : null;
   const targetInvitation = event.target === "invitation" ? target : null;
-  const targetIsHere = targetInOrganization(event.target, context.organizationId, target);
+  const targetIsHere = targetInOrganization(event.target, organizationId, target);
 
   return dataGuarded(operation, async () => {
     const result = await tx.execute<{ id: string; subjects: number }>(sql`
       WITH event AS (
         INSERT INTO audit.audit_logs
-          (organization_id, action, actor_type, actor_user_id, actor_role, target_type, target_id, metadata, correlation_id)
-        SELECT ${context.organizationId}::uuid, ${event.action}, 'user', ${context.userId}::uuid, ${context.role},
+          (organization_id, action, actor_type, actor_user_id, actor_role, actor_label, target_type, target_id, metadata,
+           correlation_id)
+        SELECT ${organizationId}::uuid, ${event.action}, ${author.type}, ${actorUserId}::uuid, ${actorRole}, ${actorLabel},
                ${event.target}, ${target}::uuid, ${JSON.stringify(event.metadata)}::jsonb, ${correlationId}::uuid
          WHERE ${targetIsHere}
         RETURNING id, occurred_at, organization_id
       ),
+      -- A system actor's user id is NULL, so the join below finds no actor subject for it (the log reads "the system").
       people (subject_kind, user_id) AS (
-        VALUES ('actor', ${context.userId}::uuid), ('target', ${targetUser}::uuid)
+        VALUES ('actor', ${actorUserId}::uuid), ('target', ${targetUser}::uuid)
       ),
       subjects AS (
         INSERT INTO audit.audit_subjects

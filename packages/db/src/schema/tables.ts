@@ -8,6 +8,8 @@
 //   memberships    tenant-owned carries organization_id; the role lives here, never on the user (ADR 0002 rule 3)
 //   projects       tenant-owned carries organization_id; the demo resource (project brief)
 //   invitations    tenant-owned carries organization_id; a pending invitation is NOT a membership (ADR 0002 rule 5, ADR 0014)
+//   demo_organizations, demo_members, demo_inbox (going-public stop 6, ADR 0016's amendment of 2026-12-22): tenant-owned, each
+//                  with organization_id; a demo is marked by rows of its organization, never by a column of users or sessions
 //   user_credentials, sessions, auth_tokens, rate_limits (auth step, ADR 0013): all GLOBAL, none carries an
 //                  organization_id: they hold who a person is and how they prove it, which spans organizations
 //                  (ADR 0003: a session is identity-only). Their foreign keys to users are ON DELETE CASCADE, a
@@ -21,6 +23,7 @@ import { sql } from "drizzle-orm";
 import {
   check,
   customType,
+  foreignKey,
   index,
   integer,
   pgTable,
@@ -341,5 +344,105 @@ export const rateLimits = pgTable(
     check("rate_limits_key_hash_check", sql`length(${table.keyHash}) = 32`),
     // A negative counter, which would give an attacker extra attempts.
     check("rate_limits_count_check", sql`${table.count} >= 0`),
+  ],
+);
+
+// ---------------------------------------------------------------------------------------------------------
+// The demo tables (going-public stop 6, sub-step 6.1; ADR 0016's amendment of 2026-12-22, C3 A; notes N448 to N450). All
+// three are TENANT-OWNED. A demo is marked by rows that belong to its organization, never by a column of users (a global
+// table has no organization_id) or of sessions (ADR 0003 rule 1: identity only). Each has the foreign key to organizations
+// that the classification asks of every tenant-owned table, AND a key to demo_organizations, so a demo row can exist only
+// for an organization that is a demo. Every key is RESTRICT, as on every tenant table (note N126), except demo_inbox's key
+// to its invitation, which CASCADEs (the owner's choice at 6.1, N450): accept, register, revoke and the replacement of an
+// expired invitation delete the invitation row, and its message goes with it, so a raw link lives only as long as the
+// invitation it opens.
+// ---------------------------------------------------------------------------------------------------------
+
+// demo_organizations: which organizations are demos, and until when (C2 A: sealed at expiry, never deleted here).
+export const demoOrganizations = pgTable(
+  "demo_organizations",
+  {
+    // The primary key IS the foreign key: an organization is a demo at most once.
+    organizationId: uuid("organization_id")
+      .primaryKey()
+      .references(() => organizations.id, { onDelete: "restrict" }),
+    createdAt: timestamptz("created_at"),
+    // 24 hours on the DATABASE clock (N449 Q3). The runtime role may INSERT only organization_id (migration 0011), so the
+    // application cannot choose a demo's length: the default is the only way a value gets here.
+    expiresAt: timestamp("expires_at", { withTimezone: true })
+      .notNull()
+      .default(sql`now() + interval '24 hours'`),
+  },
+  (table) => [
+    // An immortal demo, or a demo of any other length (a session clamped to it would then outlive the 24 hours).
+    check(
+      "demo_organizations_expires_check",
+      sql`${table.expiresAt} = ${table.createdAt} + interval '24 hours'`,
+    ),
+  ],
+);
+
+// demo_members: the passwordless people of a demo (fictional users made by the seed or by the demo accept). A users row with a
+// demo_members row is a demo user; it has no user_credentials row, so the login form can never open it.
+export const demoMembers = pgTable(
+  "demo_members",
+  {
+    // The primary key IS the user: a demo user belongs to exactly one demo, so a switch can never reach another demo's people
+    // through a second row. RESTRICT, as every tenant table.
+    userId: uuid("user_id")
+      .primaryKey()
+      .references(() => users.id, { onDelete: "restrict" }),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "restrict" }),
+  },
+  (table) => [
+    // A demo member of an organization that is not a demo: a real organization's member made passwordless and switchable.
+    foreignKey({
+      name: "demo_members_demo_organizations_fk",
+      columns: [table.organizationId],
+      foreignColumns: [demoOrganizations.organizationId],
+    }).onDelete("restrict"),
+    // The switch's list of a demo's people, and both keys above (foreign-key-indexes.test.ts).
+    index("demo_members_organization_id_idx").on(table.organizationId),
+  ],
+);
+
+// demo_inbox: a demo invitation's message with its RAW link (register row 38; C5 A). The one table that holds a raw token at
+// rest, and only for a demo: the key to demo_organizations makes the database refuse a row for a real organization (M16).
+export const demoInbox = pgTable(
+  "demo_inbox",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "restrict" }),
+    invitationId: uuid("invitation_id").notNull(),
+    // The token of the link, as the worker made it (32 random bytes as base64url). The invitation stores only its hash, and
+    // the demo accept compares the hash of what the browser presents with that, never this column (row 37).
+    linkToken: text("link_token").notNull(),
+    createdAt: timestamptz("created_at"),
+  },
+  (table) => [
+    // A raw token for a real organization (the owner's addition, N449): only a demo has an inbox.
+    foreignKey({
+      name: "demo_inbox_demo_organizations_fk",
+      columns: [table.organizationId],
+      foreignColumns: [demoOrganizations.organizationId],
+    }).onDelete("restrict"),
+    // A message for an invitation of another organization (the pair, ADR 0001 rule 5). CASCADE (N450): the message dies with
+    // its invitation (accepted, revoked or replaced), so no dead raw token stays at rest.
+    foreignKey({
+      name: "demo_inbox_invitation_fk",
+      columns: [table.organizationId, table.invitationId],
+      foreignColumns: [invitations.organizationId, invitations.id],
+    }).onDelete("cascade"),
+    // Two messages for one invitation: a resend replaces the link (the earlier one stops working, ADR 0014).
+    unique("demo_inbox_organization_id_invitation_id_unique").on(
+      table.organizationId,
+      table.invitationId,
+    ),
+    // Anything that is not a token of the worker's shape: an address, a whole URL or a hash stored by mistake.
+    check("demo_inbox_link_token_check", sql`${table.linkToken} ~ '^[A-Za-z0-9_-]{43}$'`),
   ],
 );

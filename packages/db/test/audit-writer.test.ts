@@ -503,10 +503,13 @@ describe("one statement (the owner's requirement after stop 2, note N265)", () =
     const source = readFileSync(path.join(packageRoot, "src", "repositories", "audit.ts"), "utf8");
     // The writer's function only: since stop 5 the same file also holds the read, with its own statement. Since
     // orgs-and-invites stop 3 the statement is in writeEvent, and both entry points (recordEvent with a VerifiedContext,
-    // recordForNewMembership with the membership row just inserted, ADR 0014 D6) do nothing but call it.
+    // recordForNewMembership with the membership row just inserted, ADR 0014 D6) do nothing but call it. Since going-public stop 6
+    // there are two more: recordForDemoMember (the caller's membership read in the same transaction) and recordForDemoSeed (the
+    // system actor `demo-seed`, after checking its organization id); each still ends in the one writeEvent.
     for (const [entry, author] of [
-      ["recordEvent", "context"],
-      ["recordForNewMembership", "membership"],
+      ["recordEvent", '{ type: "user", member: authorOf(context) }'],
+      ["recordForNewMembership", '{ type: "user", member: authorOf(membership) }'],
+      ["recordForDemoMember", '{ type: "user", member: authorOf(member) }'],
     ] as const) {
       const at = source.indexOf(`export async function ${entry}(`);
       expect(at, entry).toBeGreaterThan(-1);
@@ -515,6 +518,12 @@ describe("one statement (the owner's requirement after stop 2, note N265)", () =
       const body = whole.slice(whole.lastIndexOf("> {") + 2).trim();
       expect(body, entry).toBe(`{ return writeEvent(tx, ${author}, input, request); }`);
     }
+    const seedAt = source.indexOf("export async function recordForDemoSeed(");
+    expect(seedAt).toBeGreaterThan(-1);
+    const seed = source.slice(seedAt, source.indexOf("\n}\n", seedAt) + 2).replace(/\s+/g, " ");
+    expect(seed.slice(seed.lastIndexOf("> {") + 2).trim()).toBe(
+      '{ if (!isUuid(organizationId)) throw new DataError("audit.record", "INVALID_INPUT"); return writeEvent(tx, { type: "system", organizationId, label: "demo-seed" }, input, request); }',
+    );
     const start = source.indexOf("async function writeEvent(");
     const end = source.indexOf("\n}\n", start);
     expect(start).toBeGreaterThan(-1);

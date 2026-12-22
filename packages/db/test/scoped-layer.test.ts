@@ -609,12 +609,13 @@ describe("the shape of the scopes", SLOW, () => {
     });
   });
 
-  it("the organization scope has exactly organization, memberships, invitations (orgs-and-invites stop 4a), projects and audit (the writer, stop 4), and jobs (the queue, not a table)", async () => {
+  it("the organization scope has exactly organization, memberships, invitations (orgs-and-invites stop 4a), projects, audit (the writer, stop 4), demoInbox (going-public stop 6) and jobs (the queue, not a table)", async () => {
     const keys = await withOrganization(database, asAdminOfA, async (scope) =>
       Object.keys(scope).sort(),
     );
     expect(keys).toEqual([
       "audit",
+      "demoInbox",
       "invitations",
       "jobs",
       "memberships",

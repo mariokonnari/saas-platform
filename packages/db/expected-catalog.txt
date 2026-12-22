@@ -12,6 +12,37 @@ table auth_tokens
   constraint auth_tokens_user_id_users_id_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   index CREATE UNIQUE INDEX auth_tokens_live_user_purpose_unique ON public.auth_tokens USING btree (user_id, purpose) WHERE (consumed_at IS NULL)
   index CREATE UNIQUE INDEX auth_tokens_pkey ON public.auth_tokens USING btree (token_hash)
+table demo_inbox
+  column id uuid NOT NULL DEFAULT gen_random_uuid()
+  column organization_id uuid NOT NULL
+  column invitation_id uuid NOT NULL
+  column link_token text NOT NULL
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  constraint demo_inbox_demo_organizations_fk FOREIGN KEY (organization_id) REFERENCES demo_organizations(organization_id) ON DELETE RESTRICT
+  constraint demo_inbox_invitation_fk FOREIGN KEY (organization_id, invitation_id) REFERENCES invitations(organization_id, id) ON DELETE CASCADE
+  constraint demo_inbox_link_token_check CHECK ((link_token ~ '^[A-Za-z0-9_-]{43}$'::text))
+  constraint demo_inbox_organization_id_invitation_id_unique UNIQUE (organization_id, invitation_id)
+  constraint demo_inbox_organization_id_organizations_id_fk FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE RESTRICT
+  constraint demo_inbox_pkey PRIMARY KEY (id)
+  index CREATE UNIQUE INDEX demo_inbox_organization_id_invitation_id_unique ON public.demo_inbox USING btree (organization_id, invitation_id)
+  index CREATE UNIQUE INDEX demo_inbox_pkey ON public.demo_inbox USING btree (id)
+table demo_members
+  column user_id uuid NOT NULL
+  column organization_id uuid NOT NULL
+  constraint demo_members_demo_organizations_fk FOREIGN KEY (organization_id) REFERENCES demo_organizations(organization_id) ON DELETE RESTRICT
+  constraint demo_members_organization_id_organizations_id_fk FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE RESTRICT
+  constraint demo_members_pkey PRIMARY KEY (user_id)
+  constraint demo_members_user_id_users_id_fk FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT
+  index CREATE INDEX demo_members_organization_id_idx ON public.demo_members USING btree (organization_id)
+  index CREATE UNIQUE INDEX demo_members_pkey ON public.demo_members USING btree (user_id)
+table demo_organizations
+  column organization_id uuid NOT NULL
+  column created_at timestamp with time zone NOT NULL DEFAULT now()
+  column expires_at timestamp with time zone NOT NULL DEFAULT (now() + '24:00:00'::interval)
+  constraint demo_organizations_expires_check CHECK ((expires_at = (created_at + '24:00:00'::interval)))
+  constraint demo_organizations_organization_id_organizations_id_fk FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE RESTRICT
+  constraint demo_organizations_pkey PRIMARY KEY (organization_id)
+  index CREATE UNIQUE INDEX demo_organizations_pkey ON public.demo_organizations USING btree (organization_id)
 table invitations
   column id uuid NOT NULL DEFAULT gen_random_uuid()
   column organization_id uuid NOT NULL

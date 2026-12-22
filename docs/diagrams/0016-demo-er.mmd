@@ -1,5 +1,6 @@
-%% ADR 0016, amended 2026-12-22 (going-public stop 6's plan, notes N448 and N449): the demo tables, as planned for sub-step 6.1. Not built.
-%% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-22: stop 6's plan".
+%% ADR 0016, amended 2026-12-22 (going-public stop 6's plan, notes N448 and N449): the demo tables, as planned for sub-step 6.1.
+%% Updated 2026-12-22 (going-public stop 6.1, note N450): as built in migration 0010. Each demo table also has the foreign key to organizations that the classification asks of every tenant-owned table; demo_inbox's key to its invitation CASCADEs (the owner's choice, N450), every other key is RESTRICT. The audit edge says "within the retention": production's retention becomes a few months in stop 8 (the owner, N450).
+%% Living source: embedded in the brief's "Going public decision notes (step l)"; dated snapshots in ADR 0016's amendments "2026-12-22: stop 6's plan" and "2026-12-22: stop 6.1".
 %% A demo user is a users row with a demo_members row and no user_credentials row. The three demo tables are tenant-owned (C3 A), never a column on users or sessions (ADR 0003 rule 1, the classification's global definition).
 erDiagram
     organizations ||--o| demo_organizations : "is a demo, at most once"
@@ -9,21 +10,21 @@ erDiagram
     users ||--o{ memberships : "holds"
     organizations ||--o{ invitations : "has"
     demo_organizations ||--o{ demo_inbox : "only a demo has an inbox"
-    invitations ||--o| demo_inbox : "its message, with the raw link"
-    organizations ||--o{ audit_logs : "RESTRICT and append-only, so no delete for 24 months"
+    invitations ||--o| demo_inbox : "its message, CASCADE: it dies with the invitation"
+    organizations ||--o{ audit_logs : "RESTRICT and append-only, so no delete within the retention (24 months by default; production a few months from stop 8, N450)"
     demo_organizations {
         uuid organization_id PK, FK "organizations, RESTRICT"
         timestamptz created_at "the database's clock"
-        timestamptz expires_at "created_at plus 24 hours, the database's clock"
+        timestamptz expires_at "exactly created_at plus 24 hours (CHECK), the database's clock"
     }
     demo_members {
         uuid user_id PK, FK "users, RESTRICT, so one demo organization per user"
-        uuid organization_id FK "demo_organizations, RESTRICT"
+        uuid organization_id FK "demo_organizations and organizations, RESTRICT"
     }
     demo_inbox {
         uuid id PK
         uuid organization_id FK "demo_organizations, so the database refuses a real organization"
-        uuid invitation_id FK "invitations, of the same organization"
-        text link_token "the raw token, demo organizations only (register row 38)"
+        uuid invitation_id FK "with organization_id, invitations of the same organization, CASCADE"
+        text link_token "the raw token, 43 base64url characters (register row 38)"
         timestamptz created_at "the database's clock"
     }

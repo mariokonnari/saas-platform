@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { databaseFromPool } from "../src/database.js";
 import { createSender } from "../src/jobs/sender.js";
 import {
+  createDemoOrganization,
   registerByInvitation,
   verifyMembership,
   withOrganization,
@@ -62,6 +63,13 @@ const PENDING_UNGUARDED: readonly string[] = [];
 const PENDING_CEILING = 0;
 
 type Arguments = () => unknown[];
+const demoSession = () => ({
+  idHash: digest(),
+  csrfToken: csrf(),
+  idleSeconds: 60,
+  absoluteSeconds: 120,
+});
+const demoSwap = () => ({ current: digest(), next: demoSession() });
 const email = () => `s${randomBytes(8).toString("hex")}@example.test`;
 
 const UNSCOPED_CALLS: Readonly<Record<string, Arguments>> = {
@@ -121,6 +129,8 @@ const ORGANIZATION_CALLS: Readonly<Record<string, Arguments>> = {
   // A TENANT queue: the organization scope refuses a system queue before any statement (JobEnqueueError), which would test nothing
   // about a failing statement. Until stop 4a this entry named email.send and was pending, so the refusal went unnoticed.
   "jobs.enqueue": () => ["invitation.send", { invitationId: randomUUID() }],
+  // Born guarded in going-public stop 6.1 (register row 38): the Demo inbox of the context's organization.
+  "demoInbox.list": () => [],
 };
 
 /** The job scope of a tenant job (register row 24, orgs-and-invites stop 4a), born guarded. */
@@ -137,6 +147,11 @@ const USER_CALLS: Readonly<Record<string, Arguments>> = {
   "myOrganizations.create": () => [{ name: "A new organization" }, { correlationId: null }],
   // Born guarded in orgs-and-invites stop 4b (register row 12).
   "invitations.accept": () => [digest(), { correlationId: null }],
+  // Born guarded in going-public stop 6.1 (register rows 36 and 37): a session's digest and a new session are what a failed
+  // statement would carry into a message.
+  "demo.identity": () => [],
+  "demo.switchMember": () => [randomUUID(), demoSwap(), { correlationId: null }],
+  "demo.acceptInvitation": () => [digest(), demoSwap(), { correlationId: null }],
 };
 
 type Scope = Record<string, Record<string, (...args: unknown[]) => Promise<unknown>>>;
@@ -323,6 +338,17 @@ describe("a failing statement lets no value out", () => {
           { tokenHash: digest(), name: "A person", passwordHash: phc() },
           { correlationId: null },
         ),
+      );
+      expect(isGuardedFailure(error)).toBe(true);
+    },
+  );
+
+  it(
+    "createDemoOrganization (the named function of register row 35, born guarded in going-public stop 6.1)",
+    SLOW,
+    async () => {
+      const error = await failureOf(() =>
+        createDemoOrganization(database, demoSession(), { correlationId: null }),
       );
       expect(isGuardedFailure(error)).toBe(true);
     },

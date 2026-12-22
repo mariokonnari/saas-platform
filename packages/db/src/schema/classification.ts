@@ -84,6 +84,24 @@ export const TABLE_DECLARATIONS: Readonly<Record<string, TableDeclaration>> = {
     reason:
       "A pending invitation into one organization (ADR 0014); it grants no access until accepted, and every row belongs to that organization.",
   },
+  "public.demo_organizations": {
+    kind: "tenant-owned",
+    scopedBy: "organization_id",
+    reason:
+      "Marks one organization as a demo and holds when it ends (ADR 0016, amendment of 2026-12-22, C3 A); its key is the organization itself.",
+  },
+  "public.demo_members": {
+    kind: "tenant-owned",
+    scopedBy: "organization_id",
+    reason:
+      "A passwordless person of one demo organization (C3 A): the demo mark lives here, never on users, which is global, or on sessions (ADR 0003 rule 1).",
+  },
+  "public.demo_inbox": {
+    kind: "tenant-owned",
+    scopedBy: "organization_id",
+    reason:
+      "A demo invitation's message with its link (C5 A, register row 38), in one demo organization; its key to demo_organizations refuses a real one.",
+  },
   "audit.audit_logs": {
     kind: "tenant-owned",
     scopedBy: "organization_id",

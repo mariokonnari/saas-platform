@@ -41,6 +41,7 @@ const VALID: Record<AuditAction, Record<string, unknown>> = {
   "project.created": {},
   "project.renamed": {},
   "project.deleted": {},
+  "demo.identity_switched": {},
 };
 
 describe("the real registry", () => {
@@ -58,6 +59,7 @@ describe("the real registry", () => {
         "project.created",
         "project.renamed",
         "project.deleted",
+        "demo.identity_switched",
       ].sort(),
     );
   });
@@ -77,6 +79,19 @@ describe("the real registry", () => {
   it("plan.changed is the system's: a member's action may not cause it (ADR 0006, ADR 0010 rule 16)", () => {
     expect(parseAuditEvent("plan.changed", {}, "user")).toBeNull();
     expect(parseAuditEvent("plan.changed", {}, "system")).not.toBeNull();
+  });
+
+  it("the demo seed's system actor may cause exactly membership.added, invite.created and project.created (C6 A)", () => {
+    const systemEvents = (Object.keys(AUDIT_EVENTS) as AuditAction[])
+      .filter((action) => (AUDIT_EVENTS[action].actors as readonly string[]).includes("system"))
+      .sort();
+    expect(systemEvents).toEqual(
+      ["invite.created", "membership.added", "plan.changed", "project.created"].sort(),
+    );
+    expect(parseAuditEvent("membership.added", { role: "viewer" }, "system")).not.toBeNull();
+    expect(parseAuditEvent("project.renamed", {}, "system")).toBeNull();
+    expect(parseAuditEvent("demo.identity_switched", {}, "system")).toBeNull();
+    expect(parseAuditEvent("demo.identity_switched", {}, "user")?.target).toBe("user");
   });
 
   it("the largest valid metadata of every event is far below the database's 2048-byte CHECK", () => {

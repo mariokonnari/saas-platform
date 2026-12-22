@@ -1469,3 +1469,101 @@ sequenceDiagram
 **How I'd explain this in an interview:** "An interviewer on an earlier project never got in, because the instant-login buttons sat next to a login form. So here the first screen has one button, and one click makes a private company just for you, filled with fictional people in every role. 'View as' really swaps your session on the server, so when you are a viewer the API refuses you, and a button lets you watch it refuse. Invitations land in an in-app inbox instead of anyone's email. I planned to delete expired demos with a job and found I couldn't: my audit log is append-only and every event references its organization, so a demo with history cannot be deleted until its log partitions expire. I kept the audit log's guarantee and sealed demos instead, and I sized the daily cap so that the worst case fits the free database by arithmetic, not by hoping an alarm fires."
 
 **Περίληψη:** Το D3 αλλάζει με απόφαση του owner: κάθε επισκέπτης παίρνει με ένα κλικ δικό του ιδιωτικό demo οργανισμό, με φανταστικά μέλη σε κάθε ρόλο, και μετά από 24 ώρες ο οργανισμός σφραγίζεται. Δεν διαγράφεται, γιατί το append-only audit log τον αναφέρει με RESTRICT· η διαγραφή περιμένει το ADR 0012. Το «View as» αλλάζει το session στον server μόνο μέσα στον ίδιο demo οργανισμό, και κάθε αλλαγή γράφεται στο audit log. Οι προσκλήσεις πηγαίνουν σε εσωτερικό Demo inbox, και η βάση αρνείται raw token για πραγματικό οργανισμό. Το ημερήσιο όριο υπολογίζεται ώστε η χειρότερη περίπτωση να χωράει στο δωρεάν όριο αποθήκευσης. Το χειρότερο demo φράσσεται με N = 100 audited writes ανά UTC ημέρα, τα demos του smoke test μετράνε στο ίδιο όριο με σαφές μήνυμα όταν είναι γεμάτο, και αν οι αριθμοί δεν βγαίνουν, ο owner διαλέγει ανάμεσα σε επιλογές με αριθμούς.
+
+### 2026-12-22: stop 6.1, the demo tables built, and the storage bound (the owner's combination of B, A and C)
+
+**Status of this amendment:** decided by the owner on 2026-12-22 (brief, note N450). **Built on `feat/demo-access`, not merged:** migrations `0010_demo_tables` and `0011_demo_grants`, the classification, the grants manifest, the named function `createDemoOrganization`, "View as" and the demo accept at the data layer, the session clamp, the leak tests (register rows 35 to 37 Registered, 38 half built, 39 new). **Not built here:** the per-demo bucket and the global cap (6.2), the inbox writer (6.3), the purge and the production retention (stop 8).
+
+Everyday analogy: a hotel that never throws a room away needs a rule for how many guests it lets in a day. The first count said one guest a day, because every room was assumed to be wrecked to the limit and kept for two years. So the owner did three things at once: each guest may wreck the room less (the bucket), rooms are cleared out after about three months instead of two years (the retention and the purge), and until the cleaners are hired (stop 8) the hotel does not advertise (the link is not published) and knows the day it would be full (the deadline).
+
+**The two choices raised by rule 16 during the build** (the owner, 2026-12-22):
+
+| | Options | Choice | The strongest argument against it |
+|---|---|---|---|
+| **The key from `demo_inbox` to its invitation** | A: `(organization_id, invitation_id)` to `invitations` ON DELETE CASCADE; B: RESTRICT, so the accept and the revoke must delete the inbox row first (both paths of `invitations.ts` change, and the runtime needs `DELETE` on `demo_inbox`); C: no key to the invitation (a message could outlive its invitation, a dead link) | **A** (recommended). The plan named no action, and the repository's default, RESTRICT, would have refused every accept and every revoke, which delete the invitation row | A delete on `invitations` now reaches a second table without a line of code saying so: a named exception in the foreign-key pins (`TENANT_CASCADE`), and a message can vanish while a visitor is looking at it (its link would be dead anyway) |
+| **The demo email domain** | A: `demo.example`, under the `.example` top-level domain that RFC 2606 reserves (never resolves, never deliverable); B: a subdomain of a domain we own (none, D2 revised); C: `example.com` (a real domain, IANA's) | **A** (recommended), in `@saas/shared` as `DEMO_EMAIL_DOMAIN`, needed in 6.1 because the accept creates the invitee's user | Every demo address looks plainly fake; and nothing stops a real user from typing an address at `demo.example` except the reserved-domain check of 6.2 (M9) and sign-up being off |
+
+**The storage bound.** The Q1 rule of the plan's amendment is **(V + K) x S x H <= m x (L - U)**, with m = 0.5 and L = 1 GiB (1,073,741,824 bytes, Neon's "1024 MB"). S was measured on scratch clones with `pg_total_relation_size` (tables, indexes, TOAST) of every table a demo touches, over 200 demos (N450 has every table and case). With the plan's bounds (N = 100 a UTC day, so seed + 200 events, invitations unbounded) the worst case was **S = 435,569 bytes**, so S x H = 303.2 MiB for each demo a day and **V = 1** for any U (V = 2 would need L - U >= 1,213 MiB). That is below real use: one deploy's smoke test fills the day. The options brought to the owner, with V at U = 0:
+
+| Option | V a day |
+|---|---|
+| A: a shorter production audit retention with a purge (C2 B), H = 365 / 180 / 90 / 30 days | 3 / 6 / 13 / 41 |
+| B: a smaller N at H = 730, N = 50 / 25 / 15 | 3 / 6 / 9 |
+| C: a horizon under 730 days covered by stop 8's alarm (the same V as A for the same H, nothing built) | as A |
+
+**The owner's decision, a combination:**
+
+1. **B:** a demo is bounded at **N = 50 audited writes and at most 10 invitations**. The rate limiter's windows are fixed and aligned to the epoch (`floor(epoch / seconds) x seconds`, at most 31 days), so no window length stops a 24-hour demo from straddling a boundary: **the bound stays per UTC day**, as the owner's instruction said if a lifetime bound was not simple, and a demo can reach 100 writes and 20 invitations. A lifetime bound (a window starting at the demo's `created_at`, or a count of the demo's own audit rows under the organization lock) is an option for 6.2; it would roughly halve S (an estimate, about 108 KB, not measured).
+2. **A:** **production's audit retention becomes a few months, as a production setting only;** ADR 0010's 24 months (and 12 for `audit_subjects`) stay the documented default for real deployments. ADR 0010 already says retention is one period for all organizations; that is acceptable in production because **every production organization is a demo**: sign-up is off (D4; `SIGNUP_ENABLED` is required in production and every deploy's smoke test checks "/api/auth/options says sign-up is off"), no `ops` command creates a user or an organization, and the paths a demo could use to make a real organization are refused by M8 (6.3) and M12 (6.2). **The purge of sealed demos is built in stop 8**, after register row 8 (ADR 0012) is decided, beside the scheduled `ops audit-partitions`.
+3. **C as the bridge:** until stop 8 ships nothing is deleted; **stop 8's deadline** is the number of days until m x (L - U) is reached at the full daily cap with no purge, counted from the day the demo opens (6.5); **the demo link is not published before stop 8 is live.**
+
+**Re-measured with the new bounds** (200 demos; requests counted as bucket hits, so an accept is one request and two events, the conservative count): 20 invitations at the longest address, an accept of every invitation the demo holds (2 seeded + 20), each with the inbox row 6.3's worker will write (the accept's CASCADE removes it), one switch back, then 57 project creates at the longest name (the heaviest of creates, renames and role changes): **S = 203,776 bytes**, 131 audit events. Leaving the invitations unaccepted is lighter (about 181,574 bytes, estimated from the first run's per-event figures).
+
+**What rule 16 found in the decision's words (N450):** (a) retention is set in **whole months** (a month's partition is dropped when all of it lies before the current month minus the retention), so "90 days" is either **2 months** (a row lives at most 92 days) or **3 months** (at most 123 days); H adds one day for a demo spanning two months and one for a daily purge. The plan's H = 730 had the same gap: 24 months is up to about 761 days. (b) Stop 8's row plans the scheduled `ops audit-partitions` and its alarm, but **no storage alarm**; the instruction's "the storage alarm already planned there" is not in the record, so none is added here (an open question for the owner, N450).
+
+**The arithmetic,** V = floor(m x (L - U) / (S x H)) and the deadline D = floor(m x (L - U) / (V x S)):
+
+| H | S x H | V at U = 0 | V at U = 100 MiB | D at that V | U at which V falls below 10 |
+|---|---|---|---|---|---|
+| 90 days (the instruction's figure) | 18,339,840 B | 536,870,912 / 18,339,840 = 29.27, **29** | 484,442,112 / 18,339,840 = 26.41, **26** | 90 days (U = 0), 91 (U = 100 MiB) | over 674 MiB |
+| 94 days (2 months, at most 92, plus 2) | 19,154,944 B | 28.03, **28** | 25.29, **25** | 94, 95 | over 658 MiB |
+| 125 days (3 months, at most 123, plus 2) | 25,472,000 B | 21.08, **21** | 19.02, **19** | 125, 125 | over 538 MiB |
+
+V is at least 19 a day in every case, above the owner's threshold of 10. **The cap that 6.2 builds waits for two inputs:** U (the production branch's "Data size" on Neon's Branches page, read by the owner) and the retention in months (2 or 3, the owner's choice). By construction D is about H: the deadline is H days after the demo opens, when the first demos' partitions can drop.
+
+The demo tables as built (source: [docs/diagrams/0016-demo-er.mmd](../diagrams/0016-demo-er.mmd)), a dated snapshot:
+
+```mermaid
+%% ADR 0016, amended 2026-12-22 (going-public stop 6's plan, notes N448 and N449): the demo tables, as planned for sub-step 6.1.
+%% Updated 2026-12-22 (going-public stop 6.1, note N450): as built in migration 0010. Each demo table also has the foreign key to organizations that the classification asks of every tenant-owned table; demo_inbox's key to its invitation CASCADEs (the owner's choice, N450), every other key is RESTRICT. The audit edge says "within the retention": production's retention becomes a few months in stop 8 (the owner, N450).
+%% Living source: embedded in the brief's "Going public decision notes (step l)"; dated snapshots in ADR 0016's amendments "2026-12-22: stop 6's plan" and "2026-12-22: stop 6.1".
+%% A demo user is a users row with a demo_members row and no user_credentials row. The three demo tables are tenant-owned (C3 A), never a column on users or sessions (ADR 0003 rule 1, the classification's global definition).
+erDiagram
+    organizations ||--o| demo_organizations : "is a demo, at most once"
+    demo_organizations ||--o{ demo_members : "has passwordless members"
+    users ||--o| demo_members : "is a demo user of exactly one"
+    organizations ||--o{ memberships : "has"
+    users ||--o{ memberships : "holds"
+    organizations ||--o{ invitations : "has"
+    demo_organizations ||--o{ demo_inbox : "only a demo has an inbox"
+    invitations ||--o| demo_inbox : "its message, CASCADE: it dies with the invitation"
+    organizations ||--o{ audit_logs : "RESTRICT and append-only, so no delete within the retention (24 months by default; production a few months from stop 8, N450)"
+    demo_organizations {
+        uuid organization_id PK, FK "organizations, RESTRICT"
+        timestamptz created_at "the database's clock"
+        timestamptz expires_at "exactly created_at plus 24 hours (CHECK), the database's clock"
+    }
+    demo_members {
+        uuid user_id PK, FK "users, RESTRICT, so one demo organization per user"
+        uuid organization_id FK "demo_organizations and organizations, RESTRICT"
+    }
+    demo_inbox {
+        uuid id PK
+        uuid organization_id FK "demo_organizations, so the database refuses a real organization"
+        uuid invitation_id FK "with organization_id, invitations of the same organization, CASCADE"
+        text link_token "the raw token, 43 base64url characters (register row 38)"
+        timestamptz created_at "the database's clock"
+    }
+```
+
+How the demo's storage stays bounded (source: [docs/diagrams/0016-demo-storage-flowchart.mmd](../diagrams/0016-demo-storage-flowchart.mmd)), a dated snapshot:
+
+```mermaid
+flowchart TD
+    %% ADR 0016, amended 2026-12-22 (going-public stop 6.1, note N450): how the demo's storage stays bounded, the owner's combination of B, A and C.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)"; a dated snapshot in ADR 0016's amendment "2026-12-22: stop 6.1".
+    %% S is measured on scratch clones (200 demos): 203,776 bytes kept per demo at the worst case of the bounds below. V is the daily global cap, K (the smoke test's demos) inside it.
+    visit(["A visitor's demo, 24 hours"]) --> bounds["B: the per-demo bucket, 50 audited writes and 10 invitations a UTC day.<br/>The limiter's windows are fixed UTC windows, so a demo can see two:<br/>at most 100 writes and 20 invitations, S = 203,776 bytes"]
+    bounds --> cap["The global cap V a day, from (V + K) x S x H <= m x (L - U),<br/>m = 0.5, L = 1 GiB, U read on Neon's Branches page,<br/>H = the longest a demo's rows can live"]
+    cap --> stop8{"Is stop 8 live?<br/>(the purge of sealed demos, the production retention,<br/>the scheduled audit-partitions)"}
+    stop8 -->|"no: the bridge, C"| bridge["Nothing is deleted. The rows grow by at most V x S a day,<br/>so m x (L - U) is reached H days after the demo opens:<br/>stop 8's deadline. The demo link is not published"]
+    stop8 -->|"yes: A"| purge["Production keeps the audit log for a few months (a production setting;<br/>ADR 0010's 24 months stays the default). A sealed demo is purged<br/>once its audit partitions are dropped, the organization row last"]
+    bridge --> late{"Deadline reached<br/>before stop 8?"}
+    late -->|"yes"| off["Not decided (an open point of N450). DEMO_ENABLED off stops the growth;<br/>left on, Neon's limit fails every INSERT and UPDATE,<br/>logins included"]
+    late -->|"no"| purge
+    purge --> steady["Steady state: at most V x S x H bytes of demos,<br/>within half of what is left of Neon's free storage"]
+```
+
+**How I'd explain this in an interview:** "I sized the demo's daily cap from a measured worst case, not a guess, and the first answer was one demo a day. That was the useful result: it showed that the horizon, how long rows must be kept, was the real lever, not the size of a demo. So the owner bounded each demo, made production's audit retention a few months as a production setting, and kept the public link back until the purge exists, with a dated deadline. I also found my own first measurement was wrong: a size query that silently returned zero for unpartitioned tables, caught because the numbers looked too small, and fixed with a self-check."
+
+**Περίληψη:** Το 6.1 έφτιαξε τους πίνακες του demo, τις μετακινήσεις, το κλείσιμο της συνεδρίας και τα leak tests. Μετρήσαμε το μέγεθος ενός demo στη χειρότερη περίπτωση και το ημερήσιο όριο βγήκε 1 demo, πολύ λίγο. Ο owner αποφάσισε συνδυασμό: κάθε demo φράσσεται σε 50 audited writes και 10 προσκλήσεις ανά UTC ημέρα, η διατήρηση του audit log στην παραγωγή γίνεται λίγοι μήνες (τα 24 μήνες μένουν η προεπιλογή), και ο καθαρισμός των σφραγισμένων demos χτίζεται στο stop 8. Μέχρι τότε δεν σβήνεται τίποτα, ο σύνδεσμος του demo δεν δημοσιεύεται, και η προθεσμία του stop 8 είναι περίπου H ημέρες από το άνοιγμα. Με τα νέα όρια το όριο βγαίνει 19 έως 29 demos την ημέρα· μένουν το U από το Neon και η επιλογή 2 ή 3 μηνών.

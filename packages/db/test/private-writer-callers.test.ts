@@ -35,6 +35,40 @@ const namingFiles = (all: Record<string, string>) =>
     .map(([file]) => file)
     .sort();
 
+// Going-public stop 6 (register rows 35 to 37): two more package-private writers, the demo seed's (the system actor `demo-seed`, C6 A)
+// and the demo switch's (the caller's membership read in the same transaction, N449 Q2). Each has ONE caller, repositories/demo.ts.
+const DEMO_WRITERS = ["recordForDemoSeed", "recordForDemoMember"] as const;
+const DEMO_CALLERS = ["src/repositories/demo.ts"];
+
+const filesNaming = (all: Record<string, string>, writer: string) =>
+  Object.entries(all)
+    .filter(([file, text]) => file !== DEFINED_IN && new RegExp(`\\b${writer}\\b`).test(text))
+    .map(([file]) => file)
+    .sort();
+
+describe.each(DEMO_WRITERS)(
+  "who may call the demo writer %s (register rows 35 to 37)",
+  (writer) => {
+    it("only repositories/demo.ts names it, and the package entry does not export it", () => {
+      const all = sources();
+      expect(all[DEFINED_IN]).toContain(`export async function ${writer}(`);
+      expect(filesNaming(all, writer)).toEqual(DEMO_CALLERS);
+      expect(all["src/index.ts"]).not.toMatch(new RegExp(`\\b${writer}\\b`));
+    });
+
+    it("control: a call planted in the projects repository is reported", () => {
+      const all = sources();
+      const planted = {
+        ...all,
+        "src/repositories/projects.ts": `${all["src/repositories/projects.ts"]}\nvoid ${writer};`,
+      };
+      expect(filesNaming(planted, writer)).toEqual(
+        [...DEMO_CALLERS, "src/repositories/projects.ts"].sort(),
+      );
+    });
+  },
+);
+
 describe("who may call the package-private writer (ADR 0014 D6)", () => {
   it("only the named user-scoped functions name it, and the package entry does not export it", () => {
     const all = sources();

@@ -1,4 +1,5 @@
 %% ADR 0016, amended 2026-12-22 (going-public stop 6's plan, notes N448 and N449): a demo invitation goes to the Demo inbox, never to email (C5 A), as planned for sub-step 6.3. Not built.
+%% Updated 2026-12-22 (going-public stop 6.1, note N450): the demo accept is built in the data layer (6.1), its route in 6.3; a message dies with its invitation (the CASCADE the owner chose, N450).
 %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-22: stop 6's plan".
 sequenceDiagram
     autonumber
@@ -23,7 +24,7 @@ sequenceDiagram
     alt any check fails
         A-->>V: one refusal, nothing written
     else every check passes
-        A->>DB: ONE transaction, a fictional user with no credential, its membership<br/>with the invited role, its demo_members row, the invitation consumed,<br/>the events, and the session switched to the new member (clamped)
+        A->>DB: ONE transaction, a fictional user with no credential, its membership<br/>with the invited role, its demo_members row, the invitation consumed,<br/>the events, and the session switched to the new member (clamped).<br/>Its inbox message goes with the invitation (CASCADE, N450)
         A-->>V: now viewing as the new member
     end
     Note over A,DB: Register by invitation (with a password) refuses every invitation of a demo organization,<br/>so the demo is never a way around sign-up being off (D4)

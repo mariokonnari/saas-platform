@@ -69,7 +69,7 @@ const withTables = (extra: Record<string, TableDeclaration>) => ({
 });
 
 describe("the real database, as built by `ops migrate`", () => {
-  it("holds the eleven declared tables and the three other schemas (so an empty read cannot pass)", () => {
+  it("holds the fourteen declared tables and the three other schemas (so an empty read cannot pass)", () => {
     expect(
       real.tables
         .filter((table) => table.schema === "public" || table.schema === "audit")
@@ -78,6 +78,9 @@ describe("the real database, as built by `ops migrate`", () => {
       "audit.audit_logs",
       "audit.audit_subjects",
       "public.auth_tokens",
+      "public.demo_inbox",
+      "public.demo_members",
+      "public.demo_organizations",
       "public.invitations",
       "public.memberships",
       "public.organizations",

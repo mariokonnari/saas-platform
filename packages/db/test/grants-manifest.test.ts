@@ -140,6 +140,17 @@ describe("the manifest says what we intend (checked on the file, not on the data
     expect(lineFor("table public.projects")).toContain(
       `grants: ${ROLE_NAMES.runtime}=DELETE,INSERT,SELECT`,
     );
+    // Going-public stop 6 (migration 0011): the demo tables are created and read, never changed or deleted by the runtime role. A demo's
+    // times come only from their defaults (the column INSERT below), and demo_inbox is read only until the worker writes it (6.3).
+    expect(lineFor("table public.demo_organizations")).toMatch(
+      new RegExp(`grants: ${ROLE_NAMES.runtime}=SELECT$`),
+    );
+    expect(lineFor("table public.demo_members")).toMatch(
+      new RegExp(`grants: ${ROLE_NAMES.runtime}=INSERT,SELECT$`),
+    );
+    expect(lineFor("table public.demo_inbox")).toMatch(
+      new RegExp(`grants: ${ROLE_NAMES.runtime}=SELECT$`),
+    );
     // rate_limits is the one table whose every column changes through its single upsert (migration 0004 says why).
     for (const line of lines().filter(
       (l) => l.startsWith("table public.") && !l.startsWith("table public.rate_limits "),
@@ -155,6 +166,8 @@ describe("the manifest says what we intend (checked on the file, not on the data
     const columns = lines().filter((l) => l.startsWith("column public."));
     expect(columns.map((l) => l.split(" owner=")[0])).toEqual([
       "column public.auth_tokens.consumed_at",
+      // Migration 0011 (going-public stop 6): a demo row names its organization; both of its times are the database's.
+      "column public.demo_organizations.organization_id",
       "column public.invitations.email",
       "column public.invitations.invited_by_user_id",
       "column public.invitations.organization_id",
@@ -178,6 +191,7 @@ describe("the manifest says what we intend (checked on the file, not on the data
     // their defaults: invitations (migration 0007). Every other column line is an UPDATE only (memberships.role and
     // organizations' name and updated_at among them, migration 0008).
     const EXACT: Record<string, string> = {
+      "column public.demo_organizations.organization_id": "INSERT",
       "column public.invitations.email": "INSERT",
       "column public.invitations.invited_by_user_id": "INSERT",
       "column public.invitations.organization_id": "INSERT",
@@ -202,6 +216,10 @@ describe("the manifest says what we intend (checked on the file, not on the data
       // A membership's role is its one changeable column (migration 0008): never its organization, its person or its dates.
       memberships: ["id", "organization_id", "user_id", "created_at"],
       organizations: ["id", "created_at"],
+      // A demo's length is the database's, and its members and messages are never rewritten (migration 0011).
+      demo_organizations: ["created_at", "expires_at"],
+      demo_members: ["user_id", "organization_id"],
+      demo_inbox: ["id", "organization_id", "invitation_id", "link_token", "created_at"],
     };
     for (const [table, immutableColumns] of Object.entries(never)) {
       for (const immutable of immutableColumns) {

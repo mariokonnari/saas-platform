@@ -25,6 +25,12 @@ import { auditRepository, type AuditScope } from "./audit.js";
 import { authTokensRepository, type AuthTokensScope } from "./auth-tokens.js";
 import { credentialsRepository, type CredentialsScope } from "./credentials.js";
 import {
+  demoInboxRepository,
+  demoUserRepository,
+  type DemoInboxScope,
+  type DemoUserScope,
+} from "./demo.js";
+import {
   invitationAcceptRepository,
   invitationJobRepository,
   invitationsRepository,
@@ -49,6 +55,8 @@ export interface OrganizationScope<R extends QueueRegistry = JobQueues> {
   memberships: MembershipsScope;
   invitations: InvitationsScope;
   projects: ProjectsScope;
+  /** The Demo inbox of this organization (going-public stop 6, register row 38): always empty for a real organization. */
+  demoInbox: DemoInboxScope;
   /** Write an audit event of this organization, by this member, in THIS transaction (ADR 0010, audit foundation stop 4). */
   audit: AuditScope;
   /** Enqueue a tenant job in THIS transaction (ADR 0005 rule 1): a rollback removes it, a commit keeps it. */
@@ -85,6 +93,8 @@ export interface UserScope {
   myOrganizations: MyOrganizationsScope;
   /** Accept an invitation as this user (register row 12, orgs-and-invites stop 4b): bound to the invited address (D3). */
   invitations: InvitationAcceptScope;
+  /** The demo identity read, "View as" and the demo accept (going-public stop 6, register rows 36 and 37). */
+  demo: DemoUserScope;
 }
 
 /** What `memberships.verifyActor` returns: a fresh read, frozen, and NOT a VerifiedContext (withOrganization refuses it). */
@@ -115,6 +125,7 @@ export function userScope(tx: Tx, userId: string): UserScope {
   return Object.freeze({
     myOrganizations: myOrganizationsRepository(tx, userId),
     invitations: Object.freeze(invitationAcceptRepository(tx, userId)),
+    demo: Object.freeze(demoUserRepository(tx, userId)),
   });
 }
 
@@ -136,6 +147,7 @@ export function organizationScope<R extends QueueRegistry>(
       realJobLayer.organizationJobs(tx, context, sender),
     ),
     projects: projectsRepository(tx, context),
+    demoInbox: Object.freeze(demoInboxRepository(tx, context)),
     audit: auditRepository(tx, context),
     jobs: layer.organizationJobs(tx, context, sender),
   });

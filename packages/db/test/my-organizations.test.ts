@@ -156,18 +156,21 @@ describe("list my organizations (register row 10)", SLOW, () => {
 });
 
 describe("the scope: the named functions only, and never on the scope jobs get", SLOW, () => {
-  it("withUser offers myOrganizations (list and create) and nothing else", async () => {
+  it("withUser offers myOrganizations (list and create), the invitation accept and the demo functions, and nothing else", async () => {
     const person = await newUser(owner);
     const keys = await withUser(database, person.id, async (s) => ({
       scope: Object.keys(s).sort(),
       functions: Object.keys(s.myOrganizations).sort(),
       invitations: Object.keys(s.invitations).sort(),
+      demo: Object.keys(s.demo).sort(),
     }));
-    // `invitations.accept` joined the user scope in orgs-and-invites stop 4b (register row 12).
+    // `invitations.accept` joined the user scope in orgs-and-invites stop 4b (register row 12); `demo` in going-public stop 6
+    // (register rows 36 and 37).
     expect(keys).toEqual({
-      scope: ["invitations", "myOrganizations"],
+      scope: ["demo", "invitations", "myOrganizations"],
       functions: ["create", "list"],
       invitations: ["accept"],
+      demo: ["acceptInvitation", "identity", "switchMember"],
     });
   });
 

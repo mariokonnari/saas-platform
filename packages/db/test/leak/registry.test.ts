@@ -56,6 +56,7 @@ describe("rule 1: every tenant-owned table of the classification has an entry", 
         .sort(),
     ).toEqual([
       "audit.audit_logs",
+      "public.demo_inbox",
       "public.invitations",
       "public.memberships",
       "public.organizations",
@@ -105,6 +106,7 @@ describe("rule 2: the operations of each scope equal the registered ones, in bot
         organization: Object.keys(scope.organization).sort(),
         audit: Object.keys(scope.audit).sort(),
         invitations: Object.keys(scope.invitations).sort(),
+        demoInbox: Object.keys(scope.demoInbox).sort(),
       }));
       // `jobs` is the queue, not a model: its rules are in jobs-enqueue.test.ts.
       expect(found.scopes.filter((key) => key !== "jobs")).toEqual(
@@ -145,10 +147,13 @@ describe("rule 2: the operations of each scope equal the registered ones, in bot
       if ("noWritePath" in model) expect(writes, model.table).toEqual([]);
       else expect(writes.length, model.table).toBeGreaterThan(0);
     }
-    // Until orgs-and-invites stop 3, memberships and organizations had no write path; they have their audited writes now, so
-    // no model claims to have none. The rule stays for the next read-only model, and the control below keeps it able to fail.
-    for (const model of Object.values(REGISTRY))
-      expect("noWritePath" in model, model.table).toBe(false);
+    // Until orgs-and-invites stop 3, memberships and organizations had no write path; they have their audited writes now. The demo
+    // inbox is the one model that claims none (until the worker writes it in 6.3), and the control below keeps the rule able to fail.
+    expect(
+      Object.values(REGISTRY)
+        .filter((model) => "noWritePath" in model)
+        .map((model) => model.table),
+    ).toEqual(["public.demo_inbox"]);
     const claims = { ...REGISTRY.memberships, noWritePath: "a claim the operations contradict" };
     const contradicted = Object.values(claims.operations).filter((operation) =>
       WRITE_KINDS.includes(operation.kind),

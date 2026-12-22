@@ -392,7 +392,7 @@ export interface InvitationRegisterInput {
   passwordAllowedFor?: (email: string) => boolean;
 }
 
-interface Pending {
+export interface Pending {
   id: string;
   organizationId: string;
   email: string;
@@ -409,14 +409,14 @@ const liveWithHash = (tokenHash: Buffer) =>
   and(eq(invitations.tokenHash, tokenHash), sql`${invitations.expiresAt} > now()`);
 const INVALID = { ok: false, reason: "invalid_invitation" } as const;
 
-/** The live invitation with this token, read with NO lock: an unknown token stops here, before any lock is taken. */
-async function peekByToken(tx: Tx, tokenHash: Buffer): Promise<Pending | null> {
+/** The live invitation with this token, read with NO lock: an unknown token stops here, before any lock is taken. Also the demo accept's. */
+export async function peekByToken(tx: Tx, tokenHash: Buffer): Promise<Pending | null> {
   const [row] = await tx.select(pendingColumns).from(invitations).where(liveWithHash(tokenHash));
   return row === undefined ? null : { ...row, role: asInvitationRole(row.role) };
 }
 
 /** Under the organization's lock: the same live invitation, its row locked. Null when another consumer or a revoke took it first. */
-async function claimByToken(
+export async function claimByToken(
   tx: Tx,
   tokenHash: Buffer,
   organizationId: string,
@@ -429,8 +429,11 @@ async function claimByToken(
   return row === undefined ? null : { ...row, role: asInvitationRole(row.role) };
 }
 
-/** The membership with the invited role, invite.accepted by it (before the delete, D7), then the invitation row deleted. */
-async function join(
+/**
+ * The membership with the invited role, invite.accepted by it (before the delete, D7), then the invitation row deleted. Shared with the
+ * demo accept (register row 37), whose invitee is a demo user it has just made; a Demo inbox message goes with the row (CASCADE, N450).
+ */
+export async function join(
   tx: Tx,
   invitation: Pending,
   userId: string,

@@ -30,10 +30,13 @@ export interface RegisteredOperation {
 export interface RegisteredModel {
   /** The tenant-owned table of the classification that this model stands for, keyed `schema.table`. */
   table: string;
-  /** Other tenant-owned tables the model's operations write (the audit model writes audit_subjects with each event). */
+  /**
+   * Other tenant-owned tables the model stands for: the audit model writes audit_subjects with each event, and the demo inbox's model
+   * stands for the two demo tables that only the named demo functions reach (their paths below attack them).
+   */
   alsoCovers?: readonly string[];
   /** Where the model sits in `OrganizationScope`. (The organization is `organization`, singular: one row.) */
-  scope: "projects" | "memberships" | "organization" | "audit" | "invitations";
+  scope: "projects" | "memberships" | "organization" | "audit" | "invitations" | "demoInbox";
   /** One entry per function of the repository, by its real name: `Object.keys(scope.projects)` must equal these. */
   operations: Record<string, RegisteredOperation>;
   /** The other ways into the table that the suite attacks: constraints and the second organization. */
@@ -121,6 +124,28 @@ export const REGISTRY = {
       "[invitations.job-organization]",
       "[invitations.job-scope]",
     ],
+  },
+  // The demo (going-public stop 6.1, register rows 35 to 38). The organization scope's one demo function is the inbox read; the worker
+  // writes demo_inbox in 6.3, so until then the model has no write path. demo_organizations and demo_members are reached only by the
+  // named functions (the seed, the identity read, the switch, the demo accept, all with no organization context), attacked here from
+  // a second demo: [demo.*] in leak/demo.test.ts.
+  demoInbox: {
+    table: "public.demo_inbox",
+    alsoCovers: ["public.demo_organizations", "public.demo_members"],
+    scope: "demoInbox",
+    operations: {
+      list: { kind: "list", covers: ["[demoInbox.list]"] },
+    },
+    paths: [
+      "[demoInbox.real-organization]",
+      "[demoInbox.cascade]",
+      "[demo.seed]",
+      "[demo.identity]",
+      "[demo.switch]",
+      "[demo.accept]",
+    ],
+    noWritePath:
+      "The worker's demo branch of invitation.send writes the inbox in going-public sub-step 6.3 (register row 38), with its own grant.",
   },
 } satisfies Record<string, RegisteredModel>;
 

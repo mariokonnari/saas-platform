@@ -7,6 +7,7 @@
 export {
   checkRuntimeIdentity,
   createDatabase,
+  createDemoOrganization,
   previewInvitation,
   registerByInvitation,
   withOrganization,
@@ -40,6 +41,16 @@ export type {
   InvitationToSend,
   InvitationsScope,
 } from "./repositories/invitations.js";
+export type {
+  DemoIdentity,
+  DemoInboxMessage,
+  DemoInboxScope,
+  DemoSessionInput,
+  DemoSessionSwap,
+  DemoStart,
+  DemoSwitch,
+  DemoUserScope,
+} from "./repositories/demo.js";
 export type { MembershipRefusal, MembershipWrite } from "./repositories/memberships.js";
 export type { OrganizationWrite } from "./repositories/organizations.js";
 export type { ProjectCreate, ProjectRename } from "./repositories/projects.js";
