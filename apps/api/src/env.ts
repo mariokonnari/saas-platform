@@ -45,6 +45,7 @@ import { z } from "zod";
 //   - RUNTIME_DATABASE_URL must carry sslmode=verify-full exactly once (`productionDatabaseUrlProblem`).
 //   - SIGNUP_ENABLED is REQUIRED (`true` or `false`, D4): a deployment says whether public sign-up is open. Outside production it
 //     defaults to true, so development, the tests and the browser suite keep today's behaviour.
+// Going-public stop 6.2: DEMO_ENABLED is REQUIRED in production too, and defaults to false elsewhere.
 const apiEnvSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -63,6 +64,11 @@ const apiEnvSchema = z
     TRUSTED_PROXY_HOPS: trustedProxyHopsSchema.optional(),
     // Public sign-up (ADR 0016 D4): off means POST /auth/sign-up is not registered (404) and GET /auth/options says so.
     SIGNUP_ENABLED: booleanSettingSchema.optional(),
+    // The demo (going-public stop 6.2; ADR 0016's amendment of 2026-12-22, guard (2)): off means POST /demo and POST /demo/switch are not
+    // registered (404) and GET /auth/options says so. REQUIRED in production, like SIGNUP_ENABLED, so a deployment says whether it offers
+    // one; elsewhere it defaults to false, so development and the tests keep today's behaviour unless they ask for it. The owner sets it
+    // on Render with "Save only" at 6.5, before the merge (N449 Q6).
+    DEMO_ENABLED: booleanSettingSchema.optional(),
     // The one origin a browser may send on a state-changing request (ADR 0013 D3). The same variable the worker's email links start with.
     APP_BASE_URL: z.string().min(1),
     // The key of the rate limiter's keyed hash (note N218). Rotating it resets the counters for one window, and nothing else.
@@ -82,6 +88,9 @@ const apiEnvSchema = z
       }
       if (env.SIGNUP_ENABLED === undefined) {
         problem("SIGNUP_ENABLED", "is required in production (true or false)");
+      }
+      if (env.DEMO_ENABLED === undefined) {
+        problem("DEMO_ENABLED", "is required in production (true or false)");
       }
       const urlProblem = productionDatabaseUrlProblem(env.RUNTIME_DATABASE_URL);
       if (urlProblem !== undefined) problem("RUNTIME_DATABASE_URL", urlProblem);
@@ -120,6 +129,7 @@ const apiEnvSchema = z
   .transform((env) => ({
     ...env,
     SIGNUP_ENABLED: env.SIGNUP_ENABLED ?? env.NODE_ENV !== "production",
+    DEMO_ENABLED: env.DEMO_ENABLED ?? false,
   }));
 
 export type ApiEnv = z.infer<typeof apiEnvSchema>;

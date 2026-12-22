@@ -1,11 +1,12 @@
 flowchart TD
     %% ADR 0016, amended 2026-12-22 (going-public stop 6's plan, notes N448 and N449): the "View as" switch (C4 A), as planned for sub-steps 6.1 and 6.2.
     %% Updated 2026-12-22 (going-public stop 6.1, note N450): the data layer's checks as built (switchMember in packages/db/src/repositories/demo.ts), in their real order; the route of 6.2 is not built.
+    %% Updated 2026-12-22 (going-public stop 6.2, note N451): the route built (apps/api/src/demo/routes.ts), registered only when DEMO_ENABLED is on; every refusal is the generic 404.
     %% Living source: embedded in the brief's "Going public decision notes (step l)"; dated snapshots in ADR 0016's amendments "2026-12-22: stop 6's plan" and "2026-12-22: stop 6.1".
-    start(["POST /demo/switch with a userId, from a signed-in session (6.2)"]) --> guards{"CSRF layers 1 and 2, the session,<br/>the demo's write bucket? (6.2)"}
-    guards -->|"no"| own["The guard's own refusal"]
+    start(["POST /demo/switch with exactly a userId, from a signed-in session<br/>(registered only when DEMO_ENABLED is on)"]) --> guards{"CSRF layers 1 and 2, the session,<br/>the caller's demo-write bucket (50 a UTC day)?"}
+    guards -->|"no"| own["The guard's own refusal<br/>(403, 401, or the limiter's 429)"]
     guards -->|"yes"| caller{"Is the caller a member of their own demo?<br/>(memberships joined to the caller's demo_members row, M3)"}
-    caller -->|"no"| same["ONE refusal, the same for every case below,<br/>nothing written"]
+    caller -->|"no"| same["ONE refusal, the generic 404, the same for every case below,<br/>nothing written"]
     caller -->|"yes"| live{"Is the caller's demo still live?<br/>(expires_at after now, the database's clock)"}
     live -->|"no"| same
     live -->|"yes"| session{"Is the presented session the caller's own, and live?<br/>(locked FOR UPDATE)"}
@@ -14,4 +15,4 @@ flowchart TD
     lock --> target{"Is the target a member of the SAME organization (M1)<br/>with a demo_members row of it (M2)?"}
     target -->|"no: another demo's, a real user,<br/>a removed member, unknown, malformed"| same
     target -->|"yes"| switch["ONE transaction: this session deleted, the target's created<br/>by sessions.create, which clamps both expiries to the demo's end (M4),<br/>and demo.identity_switched (actor the caller, target the new user)"]
-    switch --> done["Set-Cookie and the new identity,<br/>announced in a status live region (6.2, 6.4)"]
+    switch --> done["Set-Cookie for the new session and the new identity with its CSRF token (6.2),<br/>announced in a status live region (6.4)"]

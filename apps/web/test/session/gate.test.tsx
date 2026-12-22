@@ -86,6 +86,7 @@ describe("the session's source and its states", () => {
           emailVerifiedAt: null,
         },
         csrfToken: api.csrfToken,
+        demo: null,
       });
     });
     renderApp("/account", api);

@@ -75,6 +75,10 @@ export async function startApiServer(
     trustedProxyHops?: number;
     /** Another runtime connection string for the child, e.g. a statement counter in front of the clone (statement-counter.ts). */
     runtimeUrl?: string;
+    /** DEMO_ENABLED for the child (going-public stop 6.2). Absent: the default, off. */
+    demo?: boolean;
+    /** The storage fuse's reading in the child: a size in bytes, or "fail". Absent: the real reading of the clone. */
+    demoStorage?: number | "fail";
   } = {},
 ): Promise<ApiServer> {
   if (!existsSync(ENTRY)) throw new Error("apps/api is not built. Run `pnpm build` from the root.");
@@ -84,7 +88,8 @@ export async function startApiServer(
   const give = clones.reserve(API_POOL + 1, "the API child process and its job sender");
   const rateLimitKey = randomBytes(32).toString("base64url");
   const env: Record<string, string | undefined> = { ...process.env, NO_COLOR: "1" };
-  for (const name of CREDENTIAL_VARIABLES) delete env[name];
+  for (const name of [...CREDENTIAL_VARIABLES, "DEMO_ENABLED", "TEST_DEMO_STORAGE"])
+    delete env[name];
   Object.assign(env, {
     NODE_ENV: "test",
     LOG_LEVEL: "trace",
@@ -95,6 +100,10 @@ export async function startApiServer(
       ? {}
       : { TRUSTED_PROXY_HOPS: String(options.trustedProxyHops) }),
     TEST_SERVER_POOL_MAX: String(API_POOL),
+    ...(options.demo === undefined ? {} : { DEMO_ENABLED: String(options.demo) }),
+    ...(options.demoStorage === undefined
+      ? {}
+      : { TEST_DEMO_STORAGE: String(options.demoStorage) }),
   });
   const child = spawn(process.execPath, [ENTRY], {
     cwd: repoRoot,

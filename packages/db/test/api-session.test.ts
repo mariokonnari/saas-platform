@@ -132,6 +132,8 @@ describe("GET /auth/me", () => {
       expect(authMeResponseSchema.parse(JSON.parse(response.body))).toEqual({
         user: { id: user.id, name: user.name, email: user.email, emailVerifiedAt: null },
         csrfToken: token,
+        // A real account has no demo (going-public stop 6.2).
+        demo: null,
       });
       expect(response.headers["cache-control"]).toBe("no-store");
       expect(response.headers["x-content-type-options"]).toBe("nosniff");

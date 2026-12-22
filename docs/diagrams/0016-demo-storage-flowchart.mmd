@@ -1,11 +1,12 @@
 flowchart TD
     %% ADR 0016, amended 2026-12-22 (going-public stop 6.1, note N450): how the demo's storage stays bounded, the owner's combination of B, A and C.
     %% Updated 2026-12-22 (the owner's answers at 6.1's approval, N450): the storage fuse of 6.2, stop 8's storage alarm, 3 months of production audit retention, V = 20.
+    %% Updated 2026-12-22 (going-public stop 6.2, N451): the fuse and the cap as built, in this order, after the address buckets; the fuse reads Neon's logical data size, every database of the branch.
     %% Living source: embedded in the brief's "Going public decision notes (step l)"; dated snapshots in ADR 0016's amendments "2026-12-22: stop 6.1" and "2026-12-22: stop 6.1 approved".
     %% S is measured on scratch clones (200 demos): 203,776 bytes kept per demo at the worst case of the bounds below. V is the daily global cap, K (the smoke test's demos) inside it.
-    visit(["A visitor asks for a demo: POST /demo"]) --> fuse{"6.2's storage fuse: the database's size,<br/>read at most about once a minute,<br/>at or below m x L (512 MiB)?"}
+    visit(["A visitor asks for a demo: POST /demo"]) --> fuse{"The storage fuse (6.2): the sum of pg_database_size<br/>over every database of the branch, Neon's logical data size (N451),<br/>read at most about once a minute: at or below m x L (512 MiB)?"}
     fuse -->|"no, or the size cannot be read (fails closed)"| full["The demo is full answer: no new demo.<br/>Logins and existing demos keep working,<br/>because the database is still below Neon's limit"]
-    fuse -->|"yes"| cap{"The global cap V = 20 a day not yet reached?<br/>(V + K) x S x H <= m x (L - U), m = 0.5, L = 1 GiB,<br/>U = 10 MiB, H = 125 days (3 months of retention)"}
+    fuse -->|"yes"| cap{"The global cap V = 20 a UTC day not yet reached?<br/>(counted in the handler, only after the fuse, N451)<br/>(V + K) x S x H <= m x (L - U), m = 0.5, L = 1 GiB,<br/>U = 10 MiB, H = 125 days (3 months of retention)"}
     cap -->|"no"| full
     cap -->|"yes"| bounds["A new demo, 24 hours. B: the per-demo bucket,<br/>50 audited writes and 10 invitations a UTC day (fixed UTC windows,<br/>so at most 100 and 20 in a demo): S = 203,776 bytes"]
     bounds --> stop8{"Is stop 8 live?<br/>(the purge of sealed demos, 3 months of production retention,<br/>the scheduled audit-partitions, the storage alarm)"}

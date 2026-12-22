@@ -891,6 +891,13 @@ export const DB_EXCEPTIONS = [
     reason:
       "The startup identity check of the API and the worker (going-public stop 2) runs ONE read-only SELECT of current_user, rolsuper and the two timeouts from pg_roles and pg_settings, on a client the database module checked out: catalog views the query builder does not describe. It imports no driver.",
   },
+  {
+    file: "packages/db/src/storage-size.ts",
+    lifts: [RAW_CALL.tag],
+    register: 40,
+    reason:
+      "The storage fuse of the demo route (going-public stop 6.2, N451) runs ONE read-only SELECT of sum(pg_database_size(datname)) over pg_database, the branch's logical data size as Neon's documentation reads the figure its limit counts, on a client the database module checked out: a catalog function the query builder does not describe. It imports no driver.",
+  },
 ];
 
 const exceptionBlocks = DB_EXCEPTIONS.map(({ file, lifts }) => ({

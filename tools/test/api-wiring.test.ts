@@ -65,9 +65,9 @@ describe("the real entry points", () => {
 describe("apiBuildAppProblems: what main.ts passes to buildApp", () => {
   const call = (options: string) => `const app = buildApp(${options});`;
   const GOOD =
-    "{ logLevel: env.LOG_LEVEL, trustProxyHops: env.TRUSTED_PROXY_HOPS, database, session: sessionSettingsFrom(env), appOrigin: appOriginFrom(env), rateLimitKey: env.RATE_LIMIT_KEY_SECRET, signUp: env.SIGNUP_ENABLED }";
+    "{ logLevel: env.LOG_LEVEL, trustProxyHops: env.TRUSTED_PROXY_HOPS, database, session: sessionSettingsFrom(env), appOrigin: appOriginFrom(env), rateLimitKey: env.RATE_LIMIT_KEY_SECRET, signUp: env.SIGNUP_ENABLED, demo: env.DEMO_ENABLED }";
 
-  it("accepts exactly the seven settings, on one line or several", () => {
+  it("accepts exactly the eight settings, on one line or several", () => {
     expect(apiBuildAppProblems(call(GOOD))).toEqual([]);
     expect(apiBuildAppProblems(call(GOOD.replaceAll(" ", "\n  ")))).toEqual([]);
   });
@@ -81,6 +81,13 @@ describe("apiBuildAppProblems: what main.ts passes to buildApp", () => {
     ["a log stream, which is a test seam too", `${GOOD.slice(0, -2)}, logStream: s }`],
     ["sign-up hard-coded on (going-public stop 2)", GOOD.replace("env.SIGNUP_ENABLED", "true")],
     ["sign-up dropped", GOOD.replace(", signUp: env.SIGNUP_ENABLED", "")],
+    // Going-public stop 6.2: the demo's setting from the environment, and never the storage fuse's test seam.
+    ["the demo hard-coded on", GOOD.replace("env.DEMO_ENABLED", "true")],
+    ["the demo dropped", GOOD.replace(", demo: env.DEMO_ENABLED", "")],
+    [
+      "the storage fuse's seam passed",
+      `${GOOD.slice(0, -2)}, demoStorageRead: () => Promise.resolve({ bytes: 1, databases: 1 }) }`,
+    ],
   ])("flags %s", (_name, options) => {
     expect(apiBuildAppProblems(call(options))).toHaveLength(1);
   });
@@ -92,7 +99,7 @@ describe("apiBuildAppProblems: what main.ts passes to buildApp", () => {
 });
 
 describe("the seam in the real tree", () => {
-  it("apps/api/src/main.ts passes exactly the seven settings: no plugins, the real proxy count and the real sign-up setting", () => {
+  it("apps/api/src/main.ts passes exactly the eight settings: no plugins, the real proxy count, the real sign-up setting and the real demo setting", () => {
     expect(apiBuildAppProblems(read("apps/api/src/main.ts"))).toEqual([]);
   });
 
@@ -100,7 +107,8 @@ describe("the seam in the real tree", () => {
     expect(buildAppCallers(repoRoot)).toEqual(["apps/api/src/main.ts"]);
   });
 
-  it("no environment variable can supply plugins: env.ts does not name them", () => {
+  it("no environment variable can supply plugins or the storage fuse's reading: env.ts names neither", () => {
     expect(read("apps/api/src/env.ts")).not.toMatch(/plugins/i);
+    expect(read("apps/api/src/env.ts")).not.toMatch(/TEST_DEMO_STORAGE|demoStorageRead/);
   });
 });

@@ -185,6 +185,11 @@ export function rateLimitProblem(declared: unknown): string | undefined {
   ) {
     return "names a rate-limit bucket that does not exist";
   }
+  // The global bucket (the demo's daily cap) is counted by POST /demo's handler, after the address buckets and the storage fuse; in the
+  // hook, every refused request would take one of the day's places (going-public stop 6.2, N451).
+  if (declared.some((name: RateLimitBucket) => RATE_LIMIT_BUCKETS[name].key === "global")) {
+    return "declares the global bucket, which only POST /demo's handler counts";
+  }
   return new Set(declared).size === declared.length ? undefined : "names a rate-limit bucket twice";
 }
 
@@ -294,4 +299,10 @@ export const NO_ORGANIZATION_ROUTES: Readonly<Record<string, string>> = {
   "POST /invitations/accept": "accept an invitation",
   "POST /invitations/register":
     "an invitation link, before any session (the ADR 0011 amendment of 2026-11-24)",
+  // Going-public stop 6.2 (the ADR 0011 amendment of 2026-12-22; ADR 0016's amendment of 2026-12-22, C1 B): a demo is made before the
+  // visitor has an organization, and "View as" acts on the caller's OWN demo, which the data layer finds from the caller's user id, never
+  // from the request. Registered only when DEMO_ENABLED is on, so with it off this list is a superset (apps/api/test/demo-setting.test.ts).
+  "POST /demo": "start a demo, before any organization (the ADR 0011 amendment of 2026-12-22)",
+  "POST /demo/switch":
+    "View as, within the caller's own demo (the ADR 0011 amendment of 2026-12-22)",
 };

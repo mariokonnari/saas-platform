@@ -12,7 +12,24 @@ export {
   shutdownTimeoutMsSchema,
 } from "./env.js";
 export { CLOUDFLARE_IPV4_RANGES, CLOUDFLARE_IPV6_RANGES } from "./cloudflare-ranges.js";
-export { DEMO_EMAIL_DOMAIN } from "./demo.js";
+export {
+  DEMO_ACCOUNT_CODE,
+  DEMO_ADDRESS_DOMAIN_CODE,
+  DEMO_EMAIL_DOMAIN,
+  DEMO_FULL_CODE,
+  DEMO_GLOBAL_PER_DAY,
+  DEMO_STORAGE_FUSE_BYTES,
+  DEMO_STORAGE_READ_INTERVAL_SECONDS,
+  authMeDemoSchema,
+  demoFullBodySchema,
+  demoStartResponseSchema,
+  demoSwitchBodySchema,
+  demoSwitchResponseSchema,
+  isDemoAddress,
+  isReservedDemoAddress,
+  type DemoStartResponse,
+  type DemoSwitchResponse,
+} from "./demo.js";
 export { healthResponseSchema, type HealthResponse } from "./health.js";
 export {
   CSRF_HEADER,

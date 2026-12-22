@@ -47,7 +47,13 @@ export function memberRoutes(database: Database): FastifyPluginAsync {
 
     group.patch(
       "/members/:userId",
-      { config: { policy: "organization", permission: "member:update_role" } },
+      {
+        config: {
+          policy: "organization",
+          permission: "member:update_role",
+          rateLimit: ["demo-write"],
+        },
+      },
       async (request, reply) => {
         const params = userIdParamsSchema.safeParse(request.params);
         const body = changeRoleBodySchema.safeParse(request.body);
@@ -70,7 +76,9 @@ export function memberRoutes(database: Database): FastifyPluginAsync {
 
     group.delete(
       "/members/:userId",
-      { config: { policy: "organization", permission: "member:remove" } },
+      {
+        config: { policy: "organization", permission: "member:remove", rateLimit: ["demo-write"] },
+      },
       async (request, reply) => {
         const params = userIdParamsSchema.safeParse(request.params);
         if (!params.success || !UUID.test(params.data.userId))
@@ -86,7 +94,7 @@ export function memberRoutes(database: Database): FastifyPluginAsync {
     // Leaving (member:leave, every role): the caller's own membership; the last owner cannot (409 last_owner, D11's stated limit).
     group.delete(
       "/membership",
-      { config: { policy: "organization", permission: "member:leave" } },
+      { config: { policy: "organization", permission: "member:leave", rateLimit: ["demo-write"] } },
       async (request, reply) => {
         const context = contextOf(request.organization);
         const result = await withOrganization(database, context, (scope) =>

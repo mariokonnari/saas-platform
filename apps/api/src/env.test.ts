@@ -47,6 +47,7 @@ describe("ADR 0007: api environment", () => {
       "API_HOST",
       "API_PORT",
       "APP_BASE_URL",
+      "DEMO_ENABLED",
       "LOG_LEVEL",
       "NODE_ENV",
       "RATE_LIMIT_KEY_SECRET",

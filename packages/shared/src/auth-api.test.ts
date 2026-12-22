@@ -30,6 +30,7 @@ const valid = () => ({
     emailVerifiedAt: new Date().toISOString(),
   },
   csrfToken: "A".repeat(43),
+  demo: null as { organizationId: string; expiresAt: string } | null,
 });
 
 describe("GET /auth/me: the schemas", () => {
@@ -42,6 +43,24 @@ describe("GET /auth/me: the schemas", () => {
         user: { ...unverified.user, emailVerifiedAt: null },
       }).success,
     ).toBe(true);
+  });
+
+  it("going-public stop 6.2: `demo` is the caller's demo or null, and it must be there", () => {
+    const demo = {
+      organizationId: "22222222-2222-4222-8222-222222222222",
+      expiresAt: new Date().toISOString(),
+    };
+    expect(authMeResponseSchema.safeParse({ ...valid(), demo }).success).toBe(true);
+    const without: Record<string, unknown> = { ...valid() };
+    delete without["demo"];
+    expect(authMeResponseSchema.safeParse(without).success).toBe(false);
+    expect(
+      authMeResponseSchema.safeParse({ ...valid(), demo: { ...demo, organizationId: "1" } })
+        .success,
+    ).toBe(false);
+    expect(
+      authMeResponseSchema.safeParse({ ...valid(), demo: { ...demo, extra: true } }).success,
+    ).toBe(false);
   });
 
   it.each([

@@ -9,6 +9,7 @@ export {
   createDatabase,
   createDemoOrganization,
   previewInvitation,
+  readDatabaseStorage,
   registerByInvitation,
   withOrganization,
   withUnscoped,
@@ -19,6 +20,7 @@ export { cleanupExpiredAuth } from "./auth-cleanup.js";
 export type { AuthCleanupCounts } from "./auth-cleanup.js";
 export type { VerifiedContext } from "./context.js";
 export type { Database } from "./handle.js";
+export type { StorageSize } from "./storage-size.js";
 export type { EnqueueResult, JobEnqueueOptions } from "./jobs/layer.js";
 export type {
   JobScope,

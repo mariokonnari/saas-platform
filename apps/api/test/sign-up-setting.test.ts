@@ -12,8 +12,9 @@ const apps: FastifyInstance[] = [];
 afterEach(async () => {
   await Promise.all(apps.splice(0).map((app) => app.close()));
 });
+// The demo on, so the only listed route a closed sign-up removes is sign-up itself (the demo's own setting: demo-setting.test.ts).
 const build = (signUp: boolean) => {
-  const app = buildTestApp({ logLevel: "silent", signUp });
+  const app = buildTestApp({ logLevel: "silent", signUp, demo: true });
   apps.push(app);
   return app;
 };
@@ -57,7 +58,7 @@ describe("sign-up off (SIGNUP_ENABLED=false)", () => {
   it("GET /auth/options says it is closed, with no database and no session", async () => {
     const response = await build(false).inject({ method: "GET", url: "/auth/options" });
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({ signUp: false });
+    expect(response.json()).toEqual({ signUp: false, demo: true });
   });
 
   it("registering through an invitation is not affected: its route still exists", async () => {
@@ -93,6 +94,6 @@ describe("control: sign-up on (SIGNUP_ENABLED=true, the default outside producti
   it("GET /auth/options says it is open", async () => {
     const response = await build(true).inject({ method: "GET", url: "/auth/options" });
     expect(response.statusCode).toBe(200);
-    expect(response.json()).toEqual({ signUp: true });
+    expect(response.json()).toEqual({ signUp: true, demo: true });
   });
 });

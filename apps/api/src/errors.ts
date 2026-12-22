@@ -1,5 +1,7 @@
 import {
   CSRF_REJECTED_CODE,
+  DEMO_ACCOUNT_CODE,
+  DEMO_FULL_CODE,
   INVALID_CREDENTIALS_CODE,
   INVALID_CURRENT_PASSWORD_CODE,
   INVALID_TOKEN_CODE,
@@ -42,6 +44,29 @@ export function csrfRejectedBody(requestId: string): ErrorBody {
 /** The 429 of the limiter: a fixed message, and the same for every account. */
 export function rateLimitedBody(requestId: string): ErrorBody {
   return { error: { code: "rate_limited", message: "Too many requests" }, requestId };
+}
+
+/**
+ * The "demo is full" 429 (going-public stop 6.2): the global cap for today, with the time it reopens (the next UTC day), or the storage
+ * fuse, with null (no time can be promised). The same code for both, so the start screen has one "full" screen (6.4).
+ */
+export function demoFullBody(
+  requestId: string,
+  reopensAt: Date | null,
+): ErrorBody & { reopensAt: string | null } {
+  return {
+    error: { code: DEMO_FULL_CODE, message: "The demo is full" },
+    reopensAt: reopensAt?.toISOString() ?? null,
+    requestId,
+  };
+}
+
+/** What only a demo account is refused (change password: it has none; create an organization): a clear answer, not "wrong password". */
+export function demoAccountBody(requestId: string): ErrorBody {
+  return {
+    error: { code: DEMO_ACCOUNT_CODE, message: "A demo account cannot do this" },
+    requestId,
+  };
 }
 
 /** Every failed login (ADR 0013): the same for every account, so it says nothing about which of them failed. */

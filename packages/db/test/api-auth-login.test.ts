@@ -82,8 +82,11 @@ describe("a correct login", () => {
     const body = JSON.parse(response.body) as {
       user: { id: string; email: string; emailVerifiedAt: string };
       csrfToken: string;
+      demo: unknown;
     };
     expect(body.user.id).toBe(user.id);
+    // The same shape as /auth/me (going-public stop 6.2): a real account's demo is null, and the field is there.
+    expect(body).toHaveProperty("demo", null);
     expect(body.user.email).toBe(user.email);
     expect(body.user.emailVerifiedAt).not.toBeNull();
     expect(body.csrfToken).toMatch(/^[A-Za-z0-9_-]{43}$/);

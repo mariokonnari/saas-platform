@@ -119,9 +119,11 @@ describe("the account pool", () => {
 });
 
 describe("the rate-limit ledger", () => {
-  it("counts exactly the seven per-address buckets of the API's policy", () => {
+  it("counts exactly the nine per-address buckets of the API's policy (the two of POST /demo since going-public stop 6.2)", () => {
     expect([...ADDRESS_BUCKETS].sort()).toEqual(
       [
+        "demo-start-address",
+        "demo-start-address-day",
         "forgot-address",
         "invitation-link-address",
         "login-address",

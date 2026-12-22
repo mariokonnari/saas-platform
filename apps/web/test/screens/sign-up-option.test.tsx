@@ -77,7 +77,7 @@ describe("the sign-up link on the login page", () => {
       "GET /auth/options",
       () =>
         new Promise((resolve) => {
-          release = () => resolve(json(200, { signUp: true }));
+          release = () => resolve(json(200, { signUp: true, demo: false }));
         }),
     );
     renderApp("/login", api);

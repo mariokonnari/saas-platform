@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { authMeDemoSchema } from "./demo.js";
 
 // The wire contract of the auth API (auth stop 3b; ADR 0013 "The flows"). Pure Zod and constants: the API validates against these and
 // the web client will read the same types.
@@ -24,6 +25,8 @@ export const authMeResponseSchema = z
       })
       .strict(),
     csrfToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+    // The caller's demo, or null for a real account (going-public stop 6.2): the web shows the demo bar and the time left from it.
+    demo: authMeDemoSchema,
   })
   .strict();
 
@@ -51,7 +54,10 @@ export const signUpResponseSchema = z.object({ status: z.literal("check_email") 
  * `GET /auth/options` (going-public stop 2; ADR 0016 D4, the owner's choice Q2 = A): whether public sign-up is open on this server. The web
  * shows the sign-up link and page only when this answer says `true`; a failed call or any other answer shows neither (fail closed).
  */
-export const authOptionsResponseSchema = z.object({ signUp: z.boolean() }).strict();
+// `demo` (going-public stop 6.2): whether the demo route is registered (DEMO_ENABLED), so the start screen offers it.
+export const authOptionsResponseSchema = z
+  .object({ signUp: z.boolean(), demo: z.boolean() })
+  .strict();
 
 /**
  * `POST /auth/verify`. The token is `unknown` on purpose: a missing or malformed token gets the same answer as an unknown one, so it is not

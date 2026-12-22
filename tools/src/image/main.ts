@@ -293,6 +293,9 @@ async function startApp(
     "TRUSTED_PROXY_HOPS=1",
     "-e",
     "SIGNUP_ENABLED=false",
+    // Going-public stop 6.2: required in production since 6.2; off here, and a check holds that POST /api/demo is then a 404.
+    "-e",
+    "DEMO_ENABLED=false",
     "-e",
     `APP_BASE_URL=${APP_ORIGIN}`,
     // Stop 7: the http transport, against the fake provider over HTTPS (its certificate checked against the run's CA).

@@ -24,7 +24,13 @@ export function settingsRoutes(database: Database): FastifyPluginAsync {
 
     group.patch(
       "/settings",
-      { config: { policy: "organization", permission: "settings:update" } },
+      {
+        config: {
+          policy: "organization",
+          permission: "settings:update",
+          rateLimit: ["demo-write"],
+        },
+      },
       async (request, reply) => {
         const body = renameOrganizationBodySchema.safeParse(request.body);
         if (!body.success) return reply.code(400).send(errorBody(400, request.id));

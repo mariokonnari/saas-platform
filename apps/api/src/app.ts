@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import fastifyCookie from "@fastify/cookie";
-import type { Database } from "@saas/db";
+import { readDatabaseStorage, type Database, type StorageSize } from "@saas/db";
 import { healthResponseSchema, type SessionSettings } from "@saas/shared";
 import Fastify, { type FastifyInstance, type FastifyPluginAsync } from "fastify";
 import type { ApiEnv } from "./env.js";
@@ -9,6 +9,8 @@ import { installRequestGuards } from "./auth/guards.js";
 import { installRateLimiter } from "./auth/rate-limit.js";
 import { installClientAddress } from "./client-address.js";
 import { authRoutes } from "./auth/routes.js";
+import { demoRoutes } from "./demo/routes.js";
+import { createStorageFuse } from "./demo/storage-fuse.js";
 import { createLoggerOptions } from "./logger.js";
 import { invitationLinkRoutes } from "./invitations/routes.js";
 import { auditEventsRoutes } from "./organizations/audit-events.js";
@@ -35,6 +37,17 @@ export interface BuildAppOptions {
    * it answers the generic 404, and `GET /auth/options` says `signUp: false`. Registering through an invitation is not affected.
    */
   signUp: boolean;
+  /**
+   * Whether the demo is offered (DEMO_ENABLED, going-public stop 6.2). Off: `POST /demo` and `POST /demo/switch` are not registered, so
+   * they answer the generic 404, and `GET /auth/options` says `demo: false`.
+   */
+  demo: boolean;
+  /**
+   * The storage fuse's reading. Defaults to `readDatabaseStorage(database)`, the real one. A test passes its own (a size over the
+   * limit, or a read that fails) to see the fuse refuse; an injected seam (ADR 0008 rule 17), which main.ts cannot pass
+   * (tools/test/api-wiring.test.ts pins the exact call).
+   */
+  demoStorageRead?: () => Promise<StorageSize>;
   /**
    * Where log lines go. Defaults to standard output. A test passes a stream to capture them. This is
    * an injected seam, not a test branch in the code (ADR 0008 rule 17).
@@ -113,8 +126,27 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   });
 
   void app.register(
-    authRoutes({ database: options.database, session: options.session, signUp: options.signUp }),
+    authRoutes({
+      database: options.database,
+      session: options.session,
+      signUp: options.signUp,
+      demo: options.demo,
+    }),
   );
+  // The demo (going-public stop 6.2): registered only when DEMO_ENABLED is on, like sign-up (ADR 0016's amendment of 2026-12-22, guard (2)).
+  if (options.demo) {
+    const database = options.database;
+    void app.register(
+      demoRoutes({
+        database,
+        session: options.session,
+        rateLimitKey: options.rateLimitKey,
+        fuse: createStorageFuse({
+          read: options.demoStorageRead ?? (() => readDatabaseStorage(database)),
+        }),
+      }),
+    );
+  }
   // The routes with no organization of the orgs-and-invites step (ADR 0011 rule 7 as amended on 2026-11-24): the person's own
   // organizations, and the invitation link's preview, accept and register.
   void app.register(myOrganizationRoutes(options.database));

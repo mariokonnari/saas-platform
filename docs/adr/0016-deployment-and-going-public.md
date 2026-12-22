@@ -1605,3 +1605,79 @@ flowchart TD
 ```
 
 **Περίληψη:** Ο owner ενέκρινε το 6.1. Το stop 8 παίρνει ειδοποίηση για τον χώρο αποθήκευσης, και το 6.2 παίρνει μια «ασφάλεια»: πριν φτιάξει demo, το POST /demo διαβάζει το μέγεθος της βάσης (το πολύ περίπου μία φορά το λεπτό) και απαντά ότι το demo είναι γεμάτο πάνω από τα 512 MiB ή αν δεν μπορεί να το διαβάσει, ώστε τα logins να συνεχίζουν να δουλεύουν. Η διατήρηση του audit log στην παραγωγή γίνεται 3 μήνες (H = 125 ημέρες), δεν χρειάζεται όριο για όλη τη ζωή του demo, και με U = 10 MB το ημερήσιο όριο είναι V = 20 και η προθεσμία του stop 8 είναι 130 ημέρες από το άνοιγμα. Διορθώνεται επίσης η αναφορά του σχεδίου σε ειδοποίηση του stop 8 που δεν υπήρχε.
+
+### 2026-12-22: stop 6.2, the demo API and the storage fuse as built, and the manual skip decided for 6.4
+
+**Status of this amendment:** built on `feat/demo-access` on 2026-12-22, not merged (brief, note N451). Decided by the owner the same day: the three choices below, made while building, and the manual skip of 6.4, decided at the approval of the 6.1 documents. **Not built here:** the demo accept route and the inbox writer (6.3), the start screen, the demo bar, the smoke test's demo and the manual skip (6.4), the purge and the retention setting (stop 8).
+
+Everyday analogy: 6.1 built the hotel rooms; 6.2 builds the front desk. One button hands out a room; a guest may swap name badges only with people of their own room; every room has a daily allowance of actions; the hotel takes at most 20 new guests a day; and a fuse box closes the front desk (only the front desk) before the building runs out of space.
+
+**First task, which size Neon's 1 GB limit counts** (Neon's documentation, read 2026-12-22): the free plan limits a branch's **logical data size**, "the total logical size of all databases on the branch" (the glossary); the Branches page's "Data size" is that figure and "does not include history"; and the "Manage branches" page reads it with `SELECT pg_size_pretty(sum(pg_database_size(datname))) FROM pg_database`, which "may differ slightly" from the Console. The documentation does not say whether the system databases are counted; the documented query counts them, and it is the larger of the two sizes the owner read (10 MB is the application's database alone). **So the fuse reads the sum of `pg_database_size` over every database of the branch** (`packages/db/src/storage-size.ts`, register row 40), and logs each reading with the number of databases, to be compared with the Console's "Data size" on the live branch at 6.5.
+
+**The owner's decisions** (2026-12-22; options presented with a recommendation and the strongest argument against each):
+
+| | Options | Chosen | The strongest argument against it |
+|---|---|---|---|
+| **How the per-demo bucket knows the demo** | A new `demo` key kind: the limiter reads the session user's `demo_members` row on routes that declare a demo bucket (recommended); or a demo flag on `VerifiedContext`, joined by `verifyMembership` | **The `demo` key kind** | Every audited write of a real account also pays one indexed read, for a feature that is not the product |
+| **Where the global cap is counted** | In `POST /demo`'s handler, in its own committed transaction, after the address buckets and the storage fuse (recommended); inside the creation transaction (exact, but holds the counter's lock for the whole seed); in the limiter's hook (one address could use up the day: every refused request would take a place) | **In the handler** | One bucket is counted outside the one hook every other route uses, so it needs its own tests and mutation (M5); a creation that fails after its place was taken loses that place |
+| **A visitor who leaves the demo organization while viewing as someone** | Keep the switch as built (the caller must be a member), and 6.4 offers "Start a new demo" (recommended); refuse leaving in a demo organization; let a removed demo person switch | **Keep, 6.4 offers a new demo** | The visitor loses their demo for one click, and it reads as a dead end |
+| **The manual skip for 6.4** (consequence (b) of the amendment "stop 6.1 approved") | Build it; or leave every deploy blocked while the fuse is tripped | **Build it in 6.4:** a manual Deploy run from `main` gets an input that skips ONLY the demo-creation part of the smoke test; every other smoke check still runs; the run's summary says plainly that the demo part was skipped and why; an automatic deploy after a merge can never skip it | **It is a pipeline bypass:** a way to ship a release without the check that guards the stop's most sensitive feature, and a skip used out of habit would hide a broken demo. **Accepted because** a tripped fuse would otherwise block every deploy, stop 8's purge included, the one release that would untrip it; the skip is narrow (manual, from `main`, the demo part only) and visible in the summary |
+
+**Built** (the full list in N451): `DEMO_ENABLED` (required in production, off by default elsewhere); `GET /auth/options` says `demo`, `GET /auth/me` carries the caller's demo or null; `POST /demo` (the address buckets of N449 Q3, the storage fuse, the global cap, `createDemoOrganization`); `POST /demo/switch` (one refusal, the generic 404); the `demo` and `global` key kinds, the `demo-write` bucket on the nine audited organization routes and the switch, the `demo-invitation` bucket on invitation create; the route policy refuses a route that declares the global bucket; the reserved domain both ways (a demo invites only at `demo.example`, a real organization and sign-up never take an address under it); a demo account's change password and create an organization refused (403 `demo_account`), forgot-password and resend enqueue nothing for an address under the reserved domain (the same 202); log out everywhere allowed. The two routes join ADR 0011 rule 7's explicit list (ADR 0011's amendment of 2026-12-22).
+
+**Rule 16 and findings while building** (N451): (1) **the deploy's options check would have broken:** the image check and the live smoke test compared `/api/auth/options` with exactly `{"signUp":false}`, and the rollback check of the Deploy workflow reads the same expectation from a release older than 6.2; it now checks the part `"signUp":false`, which both versions give. (2) **The image check runs with `DEMO_ENABLED=false`,** required in production since 6.2, and checks that `POST /api/demo` is then a 404. (3) **An open browser tab from before a deploy** parses `/auth/me` with the old strict schema, so it shows its error until it is reloaded (and the reverse after a rollback); production has no real users at 6.5; accepted and recorded. (4) **Locally the runtime role reads every database** (PUBLIC holds CONNECT); on Neon this is unknown until 6.5: if refused, the fuse fails closed, and from 6.4 the smoke test shows it on the first deploy. (5) **Stated limit of the fuse:** within one minute's kept reading, the few demos of that minute can pass it, far below the half it keeps. (6) **The full suite caught a broken login** (rule 17): the login's answer is parsed with the same shared schema as `/auth/me`, which now requires `demo`, and only `/auth/me` had the field, so every successful login answered 500 (41 failed tests in 7 files). One helper now builds the field for both answers, and the login test pins it.
+
+**The demo access, as built in 6.2** (source: [docs/diagrams/0016-demo-access-sequence.mmd](../diagrams/0016-demo-access-sequence.mmd)), a dated snapshot:
+
+```mermaid
+%% ADR 0016: trying the demo without signing up (the owner's decision D3 with its three guards, note N418). Planned for stop 6, not built.
+%% Amended 2026-12-04 (notes N425 and N427): the reset ran on wake and hourly while awake (the owner's choice O3 B).
+%% Amended 2026-12-22 (going-public stop 6's plan, notes N448 and N449): D3 revised, a private organization per visitor (C1 B), sealed after 24 hours and never reset (C2 A). Living source; ADR 0016 keeps the 2026-12-01 version and the 2026-12-22 snapshot.
+%% Updated 2026-12-22 (going-public stop 6.1, note N450): sealed demos are purged by stop 8 after a production audit retention of 3 months; the global bucket sized by the Q1 rule with the measured worst case (20 a day); the storage fuse of 6.2 (the owner, at 6.1's approval).
+%% Updated 2026-12-22 (going-public stop 6.2, note N451): the API as built, in its real order. The address buckets in the limiter's hook, then the storage fuse, then the global cap counted in the handler (the owner's choice), then the demo. The start screen and the demo bar are 6.4's.
+sequenceDiagram
+    autonumber
+    participant V as Visitor
+    participant W as Web app (the start screen at /)
+    participant A as API
+    participant DB as PostgreSQL
+    V->>W: opens the app, signed out
+    W->>A: GET /auth/options
+    A-->>W: signUp false, demo true (DEMO_ENABLED)
+    W-->>V: one primary action, Try the live demo, no sign-up,<br/>a small Sign in link, and the privacy line
+    V->>W: one click, a POST, so a link preview or a crawler creates nothing
+    W->>A: POST /demo
+    alt DEMO_ENABLED is off
+        A-->>W: 404, the route is not registered
+    else on
+        A->>A: CSRF layer 1, then the address buckets in the limiter's hook<br/>(3 an hour, 10 a day, keyed by the stop 5b client address)
+        alt an address bucket is full
+            A-->>W: 429 rate_limited, the limiter's own answer
+        else
+        A->>DB: the storage fuse: the sum of pg_database_size over every database<br/>(Neon's logical data size, N451), read at most about once a minute
+        alt above m x L (512 MiB), or the size cannot be read
+            A-->>W: 429 demo_full, reopensAt null, and no place taken
+            W-->>V: The demo is full (6.4)
+        else
+        A->>DB: the global cap, counted in the handler in its own transaction<br/>(20 a UTC day by the Q1 rule, N450, the smoke test's demos inside it)
+        alt the 21st place of the day
+            A-->>W: 429 demo_full, reopensAt the next UTC midnight
+            W-->>V: The demo is full for today, it reopens at a local time (UTC as a fallback, 6.4)
+        else allowed
+            A->>DB: createDemoOrganization in ONE transaction, the organization and its demo row (24 h),<br/>fictional users with no credential, memberships in every role, projects,<br/>pending invitations, every event by the system actor demo-seed
+            A->>DB: a session for the demo owner, its absolute expiry clamped to the demo's
+            A-->>W: Set-Cookie __Host-sid, the organization
+            W-->>V: the organization, with the demo bar<br/>(View as, the time left, Things to try, the Demo inbox, 6.4)
+        end
+        end
+        end
+    end
+    Note over V,DB: At expiry every demo session has ended (the clamp) and demo users have no password,<br/>so nobody can enter again. The organization is SEALED, not deleted, because its audit rows<br/>RESTRICT the delete within the audit retention (ADR 0010). auth.cleanup removes the dead sessions.<br/>Stop 8 purges a sealed demo once its audit partitions are dropped, with a production retention of 3 months<br/>(ADR 0012 decided first, N450). Until then nothing is deleted and the demo link is not published
+    V->>W: a later visit, with the dead cookie
+    W-->>V: Your demo has ended, with one button to start a new one
+    Note over A,DB: Refused for a demo user (6.2), change password and create an organization (403 demo_account),<br/>the login form (no credential), forgot-password and resend (the same 202, nothing enqueued),<br/>an invitation outside @demo.example (400). Accept into a non-demo organization is 6.3's.<br/>Every audited write of a demo counts in its bucket, 50 a UTC day and 10 invitations (N450).<br/>Log out everywhere is allowed (N449 Q4, D3 guard 1 reversed)
+```
+
+**How I'd explain this in an interview (one line):** "The demo's front door checks, in order, the visitor's address allowance, a fuse that reads the same size Neon bills against, and a daily cap counted only for requests that passed both, so no one client and no slow purge can fill a 1 GB database; every write inside a demo counts in that demo's own allowance."
+
+**Περίληψη:** Χτίστηκε το API του demo: το `DEMO_ENABLED`, το `POST /demo` (όρια ανά διεύθυνση, η «ασφάλεια» χώρου, το ημερήσιο όριο των 20 που μετράει μόνο όσα πέρασαν τα προηγούμενα, και η δημιουργία), το `POST /demo/switch` με μία άρνηση, το όριο εγγραφών κάθε demo (50 την ημέρα, 10 προσκλήσεις), ο δεσμευμένος τομέας `demo.example` και προς τις δύο κατευθύνσεις, και οι αρνήσεις για λογαριασμό demo. Η «ασφάλεια» διαβάζει το άθροισμα όλων των βάσεων του branch, όπως το μετράει το Neon. Ο owner διάλεξε: νέο είδος κλειδιού `demo`, το ημερήσιο όριο μέσα στον handler, και όποιος φύγει από τον οργανισμό του demo ξεκινά νέο demo (6.4). Αποφασίστηκε επίσης η χειροκίνητη παράκαμψη του 6.4 (μόνο το κομμάτι του demo στο smoke test, μόνο σε χειροκίνητο run από το `main`): είναι παράκαμψη του pipeline, αλλά χωρίς αυτήν μια ενεργή «ασφάλεια» θα μπλόκαρε κάθε deploy, και το purge του stop 8.

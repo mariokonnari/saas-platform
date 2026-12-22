@@ -1,6 +1,6 @@
 import { isIPv4, isIPv6 } from "node:net";
 import { hmacSha256 } from "@saas/core";
-import { withUnscoped, type Database } from "@saas/db";
+import { withUnscoped, withUser, type Database } from "@saas/db";
 import {
   RATE_LIMIT_BUCKETS,
   RATE_LIMIT_FAILURE_RETRY_SECONDS,
@@ -24,6 +24,12 @@ import { rateLimitedBody, temporarilyUnavailableBody } from "../errors.js";
 //   IPv4, and IPv6 is grouped by /64: a client holding a whole prefix must not get a new counter per address.
 //   ACCOUNT. The SUBMITTED email, after the normalization of the data layer (trim, then lower case), whether or not the account exists.
 //   USER. The session's user id (stop 5b: change password, whose body names no email). Each kind keys under its own label.
+//   DEMO. The caller's demo organization (going-public stop 6.2, the owner's choice, N451): on a route that declares a `demo` bucket,
+//   the session user's demo is read (`demo.identity`, one primary-key read of demo_members, in its own transaction) and its organization
+//   is the key, so every audited write of one demo, by whichever of its people, counts in one bucket. A real account has no demo and
+//   counts nothing. The read is inside the failure rule below: if it fails, the route answers 503.
+//   GLOBAL. One key for the whole service (the demo's daily cap). No route declares it (the route policy refuses one): POST /demo counts
+//   it in its handler, after the address buckets and the storage fuse, so a refused request never takes one of the day's places.
 //   FAILURE. If the limiter's own database call fails, the route answers 503: these routes are the attack surface, so it fails closed.
 //
 // STATED LIMITS. A fixed window lets a burst at its boundary reach twice the limit. A client holding a /56 or /48 can rotate through many
@@ -98,10 +104,14 @@ export interface RateLimiterOptions {
  * address, or a user id typed as an email, still keys a different counter. The log pseudonym's label (`log-client|`) is a fourth.
  */
 export function keyMaterial(
-  kind: "address" | "account" | "user" | "organization",
+  kind: "address" | "account" | "user" | "organization" | "demo" | "global",
   value: string,
 ): string {
   switch (kind) {
+    case "demo":
+      return `demo|${value}`;
+    case "global":
+      return `global|${value}`;
     case "address":
       return `address|${addressMaterial(value)}`;
     case "account":
@@ -118,11 +128,18 @@ export function keyMaterial(
  * bucket counts the session's user (a session route, so the guards have proved the identity before this hook); with no identity it counts
  * nothing, which cannot happen on a session route, because the guard has already answered 401.
  */
-function planHits(request: FastifyRequest, declared: readonly RateLimitBucket[], secret: string) {
+function planHits(
+  request: FastifyRequest,
+  declared: readonly RateLimitBucket[],
+  secret: string,
+  demoOrganizationId: string | undefined,
+) {
   return declared.flatMap((bucket) => {
     const { key } = RATE_LIMIT_BUCKETS[bucket];
     let value: string | undefined;
-    if (key === "address") value = request.clientAddress;
+    if (key === "global") throw new Error("a route declared the global bucket");
+    if (key === "demo") value = demoOrganizationId;
+    else if (key === "address") value = request.clientAddress;
     else if (key === "account") value = submittedEmail(request);
     // The organization of an organization route, as the group's membership hook proved it (preParsing, before this preValidation hook):
     // never the raw path value, so a stranger's 404 is not counted against the organization (orgs-and-invites stop 5).
@@ -133,13 +150,35 @@ function planHits(request: FastifyRequest, declared: readonly RateLimitBucket[],
   });
 }
 
+/** The caller's demo organization, read only when a declared bucket is keyed by it and there is a session; undefined otherwise. */
+async function callerDemo(
+  database: Database,
+  request: FastifyRequest,
+  declared: readonly RateLimitBucket[],
+): Promise<string | undefined> {
+  const userId = request.identity?.userId;
+  if (
+    userId === undefined ||
+    !declared.some((bucket) => RATE_LIMIT_BUCKETS[bucket].key === "demo")
+  ) {
+    return undefined;
+  }
+  const demo = await withUser(database, userId, (scope) => scope.demo.identity());
+  return demo?.organizationId;
+}
+
 export function installRateLimiter(app: FastifyInstance, options: RateLimiterOptions): void {
   app.addHook("preValidation", async (request, reply) => {
     const declared = request.routeOptions.config?.rateLimit;
     if (declared === undefined) return undefined;
-    const planned = planHits(request, declared, options.keySecret);
     let exceeded: number[];
     try {
+      const planned = planHits(
+        request,
+        declared,
+        options.keySecret,
+        await callerDemo(options.database, request, declared),
+      );
       exceeded = await withUnscoped(options.database, async (scope) => {
         const retries: number[] = [];
         for (const { bucket, keyHash } of planned) {

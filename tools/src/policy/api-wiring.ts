@@ -40,18 +40,20 @@ export function workerWarmUpProblems(mainSource: string): string[] {
 /**
  * How main.ts builds the app. `buildApp` has two parameters a deployment must not reach or lose: `plugins` is a seam for tests
  * (a route added through it runs in the real app), and `trustProxyHops` must really come from TRUSTED_PROXY_HOPS. So the one call
- * in main.ts must be EXACTLY its seven properties, written directly: no `plugins`, no spread, no variable holding the options. The
+ * in main.ts must be EXACTLY its eight properties, written directly: no `plugins`, no spread, no variable holding the options. The
  * seventh, `signUp` (going-public stop 2, ADR 0016 D4), must come from SIGNUP_ENABLED: a hard-coded `true` would open sign-up in production.
+ * The eighth, `demo` (going-public stop 6.2), must come from DEMO_ENABLED, for the same reason; and `demoStorageRead`, the storage fuse's
+ * test seam, must not appear at all.
  */
 export function apiBuildAppProblems(mainSource: string): string[] {
   const args = callArguments(stripComments(mainSource), "buildApp");
   if (args === undefined) return ["there is no buildApp(...) call"];
   const exact =
-    /^\s*\{\s*logLevel\s*:\s*env\.LOG_LEVEL\s*,\s*trustProxyHops\s*:\s*env\.TRUSTED_PROXY_HOPS\s*,\s*database\s*,\s*session\s*:\s*sessionSettingsFrom\(env\)\s*,\s*appOrigin\s*:\s*appOriginFrom\(env\)\s*,\s*rateLimitKey\s*:\s*env\.RATE_LIMIT_KEY_SECRET\s*,\s*signUp\s*:\s*env\.SIGNUP_ENABLED\s*,?\s*\}\s*$/;
+    /^\s*\{\s*logLevel\s*:\s*env\.LOG_LEVEL\s*,\s*trustProxyHops\s*:\s*env\.TRUSTED_PROXY_HOPS\s*,\s*database\s*,\s*session\s*:\s*sessionSettingsFrom\(env\)\s*,\s*appOrigin\s*:\s*appOriginFrom\(env\)\s*,\s*rateLimitKey\s*:\s*env\.RATE_LIMIT_KEY_SECRET\s*,\s*signUp\s*:\s*env\.SIGNUP_ENABLED\s*,\s*demo\s*:\s*env\.DEMO_ENABLED\s*,?\s*\}\s*$/;
   return exact.test(args)
     ? []
     : [
-        "buildApp must be called with exactly logLevel, trustProxyHops, database, session, appOrigin, rateLimitKey and signUp, each from the environment",
+        "buildApp must be called with exactly logLevel, trustProxyHops, database, session, appOrigin, rateLimitKey, signUp and demo, each from the environment",
       ];
 }
 

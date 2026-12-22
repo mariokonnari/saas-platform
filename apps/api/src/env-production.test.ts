@@ -18,6 +18,7 @@ const production = (overrides: Record<string, string | undefined> = {}) => {
     RATE_LIMIT_KEY_SECRET: randomBytes(32).toString("base64url"),
     TRUSTED_PROXY_HOPS: "2",
     SIGNUP_ENABLED: "false",
+    DEMO_ENABLED: "false",
   };
   for (const [key, value] of Object.entries(overrides)) {
     if (value === undefined) delete source[key];
@@ -99,6 +100,37 @@ describe("SIGNUP_ENABLED (ADR 0016 D4): required in production, true or false on
     const value = password();
     const message = messageOf(production({ SIGNUP_ENABLED: value }));
     expect(message).toContain("SIGNUP_ENABLED");
+    expect(message).not.toContain(value);
+  });
+});
+
+describe("DEMO_ENABLED (going-public stop 6.2): required in production, true or false only, off by default elsewhere", () => {
+  it("missing is refused in production, naming the variable", () => {
+    expect(messageOf(production({ DEMO_ENABLED: undefined }))).toMatch(
+      /DEMO_ENABLED: is required in production/,
+    );
+  });
+
+  it("control: both values are read in production, and missing outside production means off, today's behaviour", () => {
+    expect(loadEnv(production()).DEMO_ENABLED).toBe(false);
+    expect(loadEnv(production({ DEMO_ENABLED: "true" })).DEMO_ENABLED).toBe(true);
+    expect(loadEnv(development({ DEMO_ENABLED: undefined })).DEMO_ENABLED).toBe(false);
+    expect(loadEnv(development({ DEMO_ENABLED: "true" })).DEMO_ENABLED).toBe(true);
+  });
+
+  it.each(["", "1", "yes", "TRUE", " true"])("%j is refused in every environment", (value) => {
+    expect(messageOf(production({ DEMO_ENABLED: value }))).toMatch(
+      /DEMO_ENABLED: must be true or false/,
+    );
+    expect(messageOf(development({ DEMO_ENABLED: value }))).toMatch(
+      /DEMO_ENABLED: must be true or false/,
+    );
+  });
+
+  it("the refused value is never printed", () => {
+    const value = password();
+    const message = messageOf(production({ DEMO_ENABLED: value }));
+    expect(message).toContain("DEMO_ENABLED");
     expect(message).not.toContain(value);
   });
 });

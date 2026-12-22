@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DEMO_GLOBAL_PER_DAY } from "./demo.js";
 
 // The session and cookie settings of the API (auth stop 3a, item 8; ADR 0013 "Further rules" and D4 "Client IP"). Pure Zod fragments
 // and constants, like env.ts: nothing here reads `process.env`; the API composes them in its own env.ts.
@@ -185,6 +186,18 @@ export const RATE_LIMIT_BUCKETS = {
   // Projects (ADR 0015 D3 = A, projects step stop 3): ONE bucket for create, rename and delete, per user. Every write records an audit
   // event, and nothing else bounds how fast one member can fill the log; the number is a guess with no traffic data (the ADR's stated con).
   "project-write-user": { key: "user", max: 120, windowSeconds: HOUR },
+  // The demo (going-public stop 6.2; ADR 0016's amendments of 2026-12-22; N449 Q3, N450). POST /demo: 3 an hour and 10 a day per client
+  // address (the address of stop 5b). The global cap is NOT declared by any route: POST /demo counts it in its handler, only after these
+  // two passed and the storage fuse said not full, so one address cannot use up the day's places (the owner's choice, N451); the route
+  // policy refuses a route that declares a `global` bucket.
+  "demo-start-address": { key: "address", max: 3, windowSeconds: HOUR },
+  "demo-start-address-day": { key: "address", max: 10, windowSeconds: DAY },
+  "demo-start-global": { key: "global", max: DEMO_GLOBAL_PER_DAY, windowSeconds: DAY },
+  // Every audited write of a demo, keyed by the caller's demo organization (the `demo` key, the owner's choice, N451): 50 a UTC day, and at
+  // most 10 invitations (N450). It counts REQUESTS, as 6.1's measurement assumed (the heavier). A real account has no demo, so these count
+  // nothing for it.
+  "demo-write": { key: "demo", max: 50, windowSeconds: DAY },
+  "demo-invitation": { key: "demo", max: 10, windowSeconds: DAY },
 } as const;
 
 export type RateLimitBucket = keyof typeof RATE_LIMIT_BUCKETS;

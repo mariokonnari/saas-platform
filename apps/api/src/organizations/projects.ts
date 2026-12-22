@@ -38,7 +38,9 @@ import { authorizeOwnedResource } from "./membership-hook.js";
 // response under /organizations by security-headers.ts, and the CSRF guard checks every non-GET (ADR 0013 D3).
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const WRITES: readonly RateLimitBucket[] = ["project-write-user"];
+// Since going-public stop 6.2, also the caller's demo-write bucket (50 audited writes a demo a UTC day, N450): it counts nothing for a
+// real account.
+const WRITES: readonly RateLimitBucket[] = ["project-write-user", "demo-write"];
 
 /** The project id of the path, or null when it is not a uuid (the one 404, before any statement). */
 function projectIdOf(request: FastifyRequest): string | null {

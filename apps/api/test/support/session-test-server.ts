@@ -242,6 +242,17 @@ const organizationTestRoutes: FastifyPluginAsync = async (group) => {
   });
 };
 
+function demoStorageSeam(value: string | undefined) {
+  if (value === undefined) return {};
+  if (value === "fail") {
+    return {
+      demoStorageRead: () => Promise.reject(new Error("the test's storage read fails")),
+    };
+  }
+  const bytes = Number(value);
+  return { demoStorageRead: () => Promise.resolve({ bytes, databases: 1 }) };
+}
+
 const root: FastifyInstance = buildApp({
   logLevel: env.LOG_LEVEL,
   trustProxyHops: env.TRUSTED_PROXY_HOPS,
@@ -250,6 +261,10 @@ const root: FastifyInstance = buildApp({
   appOrigin: appOriginFrom(env),
   rateLimitKey: env.RATE_LIMIT_KEY_SECRET,
   signUp: env.SIGNUP_ENABLED,
+  demo: env.DEMO_ENABLED,
+  // The storage fuse's seam (going-public stop 6.2): TEST_DEMO_STORAGE, a variable of this program only (never of the API's schema),
+  // makes the reading a fixed size in bytes, or a read that fails ("fail"); absent, the real reading runs against the clone.
+  ...demoStorageSeam(process.env["TEST_DEMO_STORAGE"]),
   plugins: [testRoutes],
   organizationPlugins: [organizationTestRoutes],
 });

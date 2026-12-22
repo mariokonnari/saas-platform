@@ -1,6 +1,7 @@
 import { DataError } from "@saas/db";
 import {
   ALREADY_MEMBER_CODE,
+  DEMO_ADDRESS_DOMAIN_CODE,
   INVALID_INVITATION_CODE,
   INVITATION_FOR_ANOTHER_ACCOUNT_CODE,
   INVITATION_PENDING_CODE,
@@ -26,6 +27,8 @@ import { errorBody, type ErrorBody } from "../errors.js";
 //   invitation_for_another_account 403 invitation_for_another_account (D3), which never names the invited address
 //   project_name_taken             409 project_name_taken (ADR 0015): another project of this organization has the exact name; the body
 //                                  never repeats the name
+//   address_domain                 400 address_domain_refused (going-public stop 6.2, M9): outside the demo domain in a demo
+//                                  organization, inside it in a real one; the body never repeats the address
 //   DataError INVALID_INPUT        400, the generic body (a value only the data layer refuses)
 
 export type Refusal =
@@ -39,7 +42,8 @@ export type Refusal =
   | "log_in_to_accept"
   | "invalid_invitation"
   | "invitation_for_another_account"
-  | "project_name_taken";
+  | "project_name_taken"
+  | "address_domain";
 
 const fixed =
   (code: string, message: string) =>
@@ -79,6 +83,10 @@ const ANSWERS: Readonly<
   project_name_taken: {
     status: 409,
     body: fixed(PROJECT_NAME_TAKEN_CODE, "A project with this name already exists"),
+  },
+  address_domain: {
+    status: 400,
+    body: fixed(DEMO_ADDRESS_DOMAIN_CODE, "This address cannot be invited here"),
   },
 };
 

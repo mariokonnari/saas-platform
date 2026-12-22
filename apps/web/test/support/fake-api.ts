@@ -309,6 +309,8 @@ export function createFakeApi(): FakeApi {
   const me = () => ({
     user: { id: account.id, name: account.name, email: account.email, emailVerifiedAt: null },
     csrfToken: api.csrfToken,
+    // A real account (going-public stop 6.2): the demo screens come in 6.4.
+    demo: null,
   });
   const sessionOk = (r: Recorded) => api.signedIn && r.headers["x-csrf-token"] === api.csrfToken;
   let resetUsed = false;
@@ -319,7 +321,7 @@ export function createFakeApi(): FakeApi {
       case "GET /auth/me":
         return api.signedIn ? json(200, me()) : json(401, errorBody("unauthorized"));
       case "GET /auth/options":
-        return json(200, { signUp: api.signUpOpen });
+        return json(200, { signUp: api.signUpOpen, demo: false });
       case "POST /auth/sign-up":
         return api.signUpOpen
           ? json(202, { status: "check_email" })

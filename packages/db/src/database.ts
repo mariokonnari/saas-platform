@@ -32,6 +32,7 @@ import {
   type UserScope,
 } from "./repositories/scope.js";
 import { readRuntimeIdentity, runtimeIdentityProblems } from "./runtime-identity.js";
+import { readStorageSize, type StorageSize } from "./storage-size.js";
 
 // The database module (register row 22): the one pool, and the one way a transaction runs. Everything an
 // application does with tenant data goes through `withOrganization`, and everything it does without an
@@ -151,6 +152,25 @@ export async function checkRuntimeIdentity(database: Database): Promise<string[]
   let failed = false;
   try {
     return runtimeIdentityProblems(await readRuntimeIdentity(client));
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    client.release(failed);
+  }
+}
+
+/**
+ * The storage fuse's reading (going-public stop 6.2; register row 40): the branch's logical data size, the sum of `pg_database_size` over
+ * every database, as Neon's documentation reads the figure its limit counts (storage-size.ts). One read-only catalog statement on one
+ * connection of the pool, no transaction, no table. It THROWS on any failure, a refused privilege included: the demo route treats that
+ * as full (it fails closed). For the demo route only (a scan holds its callers).
+ */
+export async function readDatabaseStorage(database: Database): Promise<StorageSize> {
+  const client = await poolOf(database).connect();
+  let failed = false;
+  try {
+    return await readStorageSize(client);
   } catch (error) {
     failed = true;
     throw error;

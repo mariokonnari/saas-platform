@@ -54,6 +54,7 @@ const app = buildApp({
   appOrigin: appOriginFrom(env),
   rateLimitKey: env.RATE_LIMIT_KEY_SECRET,
   signUp: env.SIGNUP_ENABLED,
+  demo: env.DEMO_ENABLED,
 });
 
 const shutdown = createShutdown({

@@ -82,6 +82,12 @@ describe("a route's declaration", () => {
       ["login-address", "login-address"],
       "names a rate-limit bucket twice",
     ],
+    // Going-public stop 6.2 (N451): only POST /demo's handler counts the global cap, after the address buckets and the storage fuse.
+    [
+      "the global bucket",
+      ["demo-start-address", "demo-start-global"],
+      "declares the global bucket, which only POST /demo's handler counts",
+    ],
   ])("refuses %s", (_name, value, message) => {
     expect(() => route(bare(), value)).toThrow(message);
   });
@@ -98,8 +104,12 @@ describe("a route's declaration", () => {
     expect(message).not.toContain(sentinel);
   });
 
-  it("control: every real bucket is accepted", () => {
-    expect(() => route(bare(), Object.keys(RATE_LIMIT_BUCKETS))).not.toThrow();
+  it("control: every real bucket but the global one is accepted", () => {
+    const declarable = Object.entries(RATE_LIMIT_BUCKETS)
+      .filter(([, bucket]) => bucket.key !== "global")
+      .map(([name]) => name);
+    expect(declarable).toHaveLength(Object.keys(RATE_LIMIT_BUCKETS).length - 1);
+    expect(() => route(bare(), declarable)).not.toThrow();
   });
 
   it("the real app lists every route with its buckets", async () => {
@@ -107,6 +117,8 @@ describe("a route's declaration", () => {
     const app = track(
       buildTestApp({
         logLevel: "silent",
+        // The demo on, as production runs it from 6.5 (going-public stop 6.2).
+        demo: true,
         plugins: [
           async (scope) => {
             scope.post(
@@ -123,10 +135,10 @@ describe("a route's declaration", () => {
       .map((entry) => `${entry.method} ${entry.url} [${entry.rateLimit.join(",")}]`)
       .sort();
     expect(listed).toEqual([
-      "DELETE /organizations/:organizationId/invitations/:invitationId []",
-      "DELETE /organizations/:organizationId/members/:userId []",
-      "DELETE /organizations/:organizationId/membership []",
-      "DELETE /organizations/:organizationId/projects/:projectId [project-write-user]",
+      "DELETE /organizations/:organizationId/invitations/:invitationId [demo-write]",
+      "DELETE /organizations/:organizationId/members/:userId [demo-write]",
+      "DELETE /organizations/:organizationId/membership [demo-write]",
+      "DELETE /organizations/:organizationId/projects/:projectId [project-write-user,demo-write]",
       "GET /auth/me []",
       "GET /auth/options []",
       "GET /health []",
@@ -149,9 +161,9 @@ describe("a route's declaration", () => {
       "HEAD /organizations/:organizationId/projects []",
       "HEAD /organizations/:organizationId/projects/:projectId []",
       "HEAD /organizations/:organizationId/settings []",
-      "PATCH /organizations/:organizationId/members/:userId []",
-      "PATCH /organizations/:organizationId/projects/:projectId [project-write-user]",
-      "PATCH /organizations/:organizationId/settings []",
+      "PATCH /organizations/:organizationId/members/:userId [demo-write]",
+      "PATCH /organizations/:organizationId/projects/:projectId [project-write-user,demo-write]",
+      "PATCH /organizations/:organizationId/settings [demo-write]",
       "POST /auth/change-password [change-password-account]",
       "POST /auth/forgot-password [forgot-address,forgot-account]",
       "POST /auth/login [login-address,login-account]",
@@ -161,13 +173,15 @@ describe("a route's declaration", () => {
       "POST /auth/reset-password [reset-address]",
       "POST /auth/sign-up [sign-up-address,sign-up-account]",
       "POST /auth/verify [verify-address]",
+      "POST /demo [demo-start-address,demo-start-address-day]",
+      "POST /demo/switch [demo-write]",
       "POST /invitations/accept [invitation-link-address]",
       "POST /invitations/preview [invitation-link-address]",
       "POST /invitations/register [invitation-link-address]",
       "POST /limited [login-address,login-account]",
       "POST /organizations [organization-create-user]",
-      "POST /organizations/:organizationId/invitations [invitation-create-organization,invitation-create-actor]",
-      "POST /organizations/:organizationId/projects [project-write-user]",
+      "POST /organizations/:organizationId/invitations [invitation-create-organization,invitation-create-actor,demo-write,demo-invitation]",
+      "POST /organizations/:organizationId/projects [project-write-user,demo-write]",
     ]);
   });
 });
@@ -324,7 +338,7 @@ describe("the client's pseudonym in the log (note N220)", () => {
 
 describe("keyMaterial: every key kind under its own label (the owner's decision (6), note N226)", () => {
   // `organization` joined in orgs-and-invites stop 5 (the invitation buckets of ADR 0014).
-  const KINDS = ["address", "account", "user", "organization"] as const;
+  const KINDS = ["address", "account", "user", "organization", "demo", "global"] as const;
   // One value that is plausible as each kind at once, and values built to look like another kind's material.
   const values = () => [
     "11111111-1111-4111-8111-111111111111",
@@ -334,11 +348,19 @@ describe("keyMaterial: every key kind under its own label (the owner's decision 
     "account|a@example.test",
     "user|11111111-1111-4111-8111-111111111111",
     "organization|11111111-1111-4111-8111-111111111111",
+    "demo|11111111-1111-4111-8111-111111111111",
+    "global|demo-start",
   ];
 
   it("the organization key is the organization id under the label `organization|`", () => {
     const id = "11111111-1111-4111-8111-111111111111";
     expect(keyMaterial("organization", id)).toBe(`organization|${id}`);
+  });
+
+  it("the demo key is the demo organization's id under `demo|`, and the global key its fixed name under `global|` (going-public stop 6.2)", () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    expect(keyMaterial("demo", id)).toBe(`demo|${id}`);
+    expect(keyMaterial("global", "demo-start")).toBe("global|demo-start");
   });
 
   it("the user key is the user id under the label `user|`", () => {
@@ -362,18 +384,18 @@ describe("keyMaterial: every key kind under its own label (the owner's decision 
 
   it("each label is a prefix ending at the first `|`, and no two labels are equal: the property that makes the materials disjoint", () => {
     const labels = KINDS.map((kind) => keyMaterial(kind, "198.51.100.7").split("|")[0]);
-    expect(labels).toEqual(["address", "account", "user", "organization"]);
-    expect(new Set([...labels, "log-client"]).size).toBe(5);
+    expect(labels).toEqual(["address", "account", "user", "organization", "demo", "global"]);
+    expect(new Set([...labels, "log-client"]).size).toBe(7);
   });
 
   it("so the keyed hashes differ too, for one value under every kind (control)", () => {
     const key = randomBytes(32).toString("base64url");
     const value = "11111111-1111-4111-8111-111111111111";
     const hashes = KINDS.map((kind) => hmacSha256(key, keyMaterial(kind, value)).toString("hex"));
-    expect(new Set(hashes).size).toBe(4);
+    expect(new Set(hashes).size).toBe(6);
   });
 
-  it("the real buckets use the four kinds; the user buckets are change password, invitation create per actor, organization create (stop 5) and project writes (projects stop 3), the organization bucket is invitation create", () => {
+  it("the real buckets use the six kinds; the user buckets are change password, invitation create per actor, organization create (stop 5) and project writes (projects stop 3), the organization bucket is invitation create, the demo buckets are its writes and invitations, and the one global bucket is the demo's daily cap (stop 6.2)", () => {
     const byKind = (kind: string) =>
       Object.entries(RATE_LIMIT_BUCKETS)
         .filter(([, bucket]) => bucket.key === kind)
@@ -385,6 +407,8 @@ describe("keyMaterial: every key kind under its own label (the owner's decision 
       "project-write-user",
     ]);
     expect(byKind("organization")).toEqual(["invitation-create-organization"]);
+    expect(byKind("demo")).toEqual(["demo-write", "demo-invitation"]);
+    expect(byKind("global")).toEqual(["demo-start-global"]);
     expect(new Set(Object.values(RATE_LIMIT_BUCKETS).map((bucket) => bucket.key))).toEqual(
       new Set(KINDS),
     );

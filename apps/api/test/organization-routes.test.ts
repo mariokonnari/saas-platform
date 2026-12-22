@@ -24,6 +24,8 @@ afterEach(async () => {
 function build(options: { organization?: FastifyPluginAsync[]; root?: FastifyPluginAsync[] } = {}) {
   const app = buildTestApp({
     logLevel: "silent",
+    // The demo on, as production runs it from 6.5: the list of rule 7 holds its two routes (going-public stop 6.2).
+    demo: true,
     organizationPlugins: options.organization ?? [],
     plugins: options.root ?? [],
   });

@@ -416,3 +416,33 @@ flowchart TD
 - **Περίληψη:** το `GET /auth/options` μπαίνει στη ρητή λίστα του κανόνα 7: λέει μόνο αν η εγγραφή είναι ανοιχτή, χωρίς session και χωρίς βάση. Το `POST /auth/sign-up` μένει στη λίστα, αλλά καταχωρείται μόνο όταν το `SIGNUP_ENABLED` είναι true· αλλιώς απαντά το γενικό 404.
 
 **The original text and diagram above are unchanged.**
+
+### 2026-12-22: `POST /demo` and `POST /demo/switch` join rule 7's explicit list, registered only when the demo is on (going-public stop 6.2)
+
+- **Added to `NO_ORGANIZATION_ROUTES`** (`apps/api/src/route-policy.ts`): `POST /demo` (**public**), which makes a private demo organization for a visitor who has no account and no organization yet (ADR 0016's amendment of 2026-12-22, C1 B); and `POST /demo/switch` (**authenticated, no organization**), "View as", which acts only within the caller's OWN demo: the data layer finds that demo from the caller's user id, and no input names an organization (register row 36).
+- **Not among the purposes rule 7 names.** They are allowed because neither takes an organization from the request: the first creates one, the second is bound to the caller's own, as accept-an-invitation is bound to the invited address (the amendment of 2026-11-24).
+- **Both are registered only when `DEMO_ENABLED` is true.** With it off they do not exist and answer the generic 404 of any unknown path; the test that diffs the route table against the list then allows exactly those two listed routes to be missing (`apps/api/test/demo-setting.test.ts`), and with it on the diff in both directions is empty (`apps/api/test/organization-routes.test.ts` builds the app with the demo on).
+- **The route classes, as of today** (source: [docs/diagrams/0011-route-classes.mmd](../diagrams/0011-route-classes.mmd); the copy in "Diagram" above is the original, the copies in the amendments of 2026-11-24 and 2026-12-07 are dated snapshots):
+
+```mermaid
+flowchart TD
+    %% ADR 0011's route classes. Updated 2026-11-19 (the ADR 0011 amendment of that date): /health and change-password join the
+    %% explicit list, and the pre-handler is the organization group's preParsing hook. Updated 2026-11-24 (orgs-and-invites stop 5, the
+    %% amendment of that date): the organizations and invitation routes. Updated 2026-12-07 (going-public stop 2, the amendment of that
+    %% date): GET /auth/options, and sign-up registered only when SIGNUP_ENABLED is true. Updated 2026-12-22 (going-public stop 6.2, the
+    %% amendment of that date): POST /demo and POST /demo/switch, registered only when DEMO_ENABLED is true. The copy embedded in the ADR's
+    %% "Diagram" section is the original and is not edited (CLAUDE.md rule 10).
+    R["Every route in the registry<br/>declares exactly one class"]
+    R --> P["Public<br/>login, sign-up (only when SIGNUP_ENABLED), email verification,<br/>password reset, /health, invitation preview and register (stop 5),<br/>GET /auth/options: whether sign-up is open (2026-12-07),<br/>POST /demo: start a demo, only when DEMO_ENABLED (2026-12-22)"]
+    R --> N["Authenticated, no organization<br/>list and create my organizations, logout, current user,<br/>change password, accept an invitation (stop 5),<br/>POST /demo/switch: View as in the caller's own demo,<br/>only when DEMO_ENABLED (2026-12-22)"]
+    R --> O["Organization-scoped<br/>under /organizations/:organizationId/<br/>the group's preParsing hook + one permission:<br/>audit-events, membership, members, invitations, settings"]
+
+    O --> C1["CI fails when an organization-scoped route<br/>lacks the pre-handler or a permission,<br/>or a route under the prefix is not organization-scoped"]
+    P --> C2["CI fails on any no-organization route<br/>that is not on the explicit list in ADR 0011"]
+    N --> C2
+```
+
+- **Caused by:** ADR 0016's amendments of 2026-12-22 (stop 6's plan, and stop 6.2 as built; brief notes N449 and N451).
+- **Περίληψη:** τα `POST /demo` (δημόσιο: φτιάχνει ένα ιδιωτικό demo πριν υπάρξει λογαριασμός ή οργανισμός) και `POST /demo/switch` (με session: «View as» μόνο μέσα στο δικό σου demo) μπαίνουν στη ρητή λίστα του κανόνα 7, γιατί κανένα δεν παίρνει οργανισμό από το αίτημα. Καταχωρούνται μόνο όταν το `DEMO_ENABLED` είναι true· αλλιώς απαντούν το γενικό 404.
+
+**The original text and diagram above are unchanged.**

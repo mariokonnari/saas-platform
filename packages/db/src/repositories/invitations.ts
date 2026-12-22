@@ -1,6 +1,8 @@
 import {
   authorize,
   INVITATION_ROLES,
+  isDemoAddress,
+  isReservedDemoAddress,
   mayInvite,
   mayRevokeInvitation,
   type InvitationRole,
@@ -18,7 +20,14 @@ import type { Tx } from "../handle.js";
 import type { JobContext } from "../jobs/job-context.js";
 import type { OrganizationJobs } from "../jobs/layer.js";
 import type { Invitation } from "../models.js";
-import { authTokens, invitations, memberships, organizations, users } from "../schema/tables.js";
+import {
+  authTokens,
+  demoOrganizations,
+  invitations,
+  memberships,
+  organizations,
+  users,
+} from "../schema/tables.js";
 import { recordEvent, recordForNewMembership, type AuditRequest } from "./audit.js";
 import { credentialsRepository, isArgon2idHash } from "./credentials.js";
 import { freshRole, lockOrganization } from "./organization-lock.js";
@@ -58,12 +67,21 @@ export type InvitationRefusal =
   | "already_member"
   /** A live invitation to this address exists in this organization (409 invitation_pending). */
   | "invitation_pending"
+  /**
+   * The address's domain is not allowed in this organization (going-public stop 6.2, M9): a demo organization invites only addresses at
+   * the reserved demo domain, and a real one never invites an address under it (400 address_domain_refused).
+   */
+  | "address_domain"
   /** No invitation with this id in this organization (an id of another organization is the same as an id of nobody). */
   | "not_found";
 
 export type InvitationCreate =
   | { ok: true; invitation: Invitation }
-  | { ok: false; reason: "not_member" | "forbidden" | "already_member" | "invitation_pending" };
+  | {
+      ok: false;
+      reason:
+        "not_member" | "forbidden" | "already_member" | "invitation_pending" | "address_domain";
+    };
 
 export type InvitationRevoke =
   { ok: true } | { ok: false; reason: "not_member" | "forbidden" | "not_found" };
@@ -172,6 +190,17 @@ export function invitationsRepository(
         const actor = await lockAndCheck("invitation:create");
         if ("refusal" in actor) return { ok: false, reason: actor.refusal };
         if (!mayInvite(actor.role, role)) return { ok: false, reason: "forbidden" };
+
+        // The reserved demo domain (going-public stop 6.2, M9), under the organization's lock: a demo organization (a demo_organizations
+        // row, which is never removed) invites only fictional people at `demo.example`, so a demo stores no real address and its accept
+        // never meets a real account (N448 R6); a real organization never invites an address under that domain, which only the demo uses.
+        const [demo] = await tx
+          .select({ organizationId: demoOrganizations.organizationId })
+          .from(demoOrganizations)
+          .where(eq(demoOrganizations.organizationId, organizationId));
+        if (demo === undefined ? isReservedDemoAddress(email) : !isDemoAddress(email)) {
+          return { ok: false, reason: "address_domain" };
+        }
 
         // A member of THIS organization only: whether the address has an account anywhere is never asked (ADR 0002 rule 5).
         const member = await tx

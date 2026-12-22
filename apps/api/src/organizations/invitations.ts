@@ -38,7 +38,14 @@ export function invitationRoutes(database: Database): FastifyPluginAsync {
         config: {
           policy: "organization",
           permission: "invitation:create",
-          rateLimit: ["invitation-create-organization", "invitation-create-actor"],
+          // Since going-public stop 6.2, also the demo's buckets: an invitation is an audited write, and a demo sends at most 10 a
+          // UTC day (N450). Both count nothing for a real account.
+          rateLimit: [
+            "invitation-create-organization",
+            "invitation-create-actor",
+            "demo-write",
+            "demo-invitation",
+          ],
         },
       },
       async (request, reply) => {
@@ -61,7 +68,13 @@ export function invitationRoutes(database: Database): FastifyPluginAsync {
 
     group.delete(
       "/invitations/:invitationId",
-      { config: { policy: "organization", permission: "invitation:revoke" } },
+      {
+        config: {
+          policy: "organization",
+          permission: "invitation:revoke",
+          rateLimit: ["demo-write"],
+        },
+      },
       async (request, reply) => {
         const params = invitationIdParamsSchema.safeParse(request.params);
         if (!params.success || !UUID.test(params.data.invitationId))

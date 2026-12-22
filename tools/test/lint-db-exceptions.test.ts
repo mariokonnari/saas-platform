@@ -53,7 +53,7 @@ beforeAll(async () => {
 }, 60_000);
 
 describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
-  it("has the eighteen registered modules", () => {
+  it("has the nineteen registered modules", () => {
     expect(exceptions.map((e) => e.file).sort()).toEqual([
       "packages/db/src/audit-erasure.ts",
       "packages/db/src/audit-maintenance.ts",
@@ -73,6 +73,7 @@ describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
       "packages/db/src/roles/bootstrap.ts",
       "packages/db/src/runtime-identity.ts",
       "packages/db/src/schema/tables.ts",
+      "packages/db/src/storage-size.ts",
     ]);
   });
 
@@ -193,6 +194,7 @@ describe("packages/db/src raw-SQL exceptions (decision note N71)", () => {
     "packages/db/src/repositories/projects.ts",
     "packages/db/src/repositories/demo.ts",
     "packages/db/src/runtime-identity.ts",
+    "packages/db/src/storage-size.ts",
   ])("%s trips exactly the rules its exception lifts", async (file) => {
     const entry = exceptions.find((e) => e.file === file)!;
     const source = readFileSync(path.join(repoRoot, file), "utf8");

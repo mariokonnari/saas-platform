@@ -14,7 +14,9 @@ const files = shippedSourceFiles(repoRoot);
 const read = readFrom(repoRoot);
 // Since orgs-and-invites stop 4b, register row 12's second named function too: register from an invitation link, with no user yet.
 // Since going-public stop 6 (register row 35), the demo seed too: for the demo route only, never a job, ops or the web app.
-const NAME = /\b(?:withUser|registerByInvitation|previewInvitation|createDemoOrganization)\b/;
+// Since going-public stop 6.2 (register row 40), the storage fuse's reading too.
+const NAME =
+  /\b(?:withUser|registerByInvitation|previewInvitation|createDemoOrganization|readDatabaseStorage)\b/;
 const ALLOWED = /^(?:packages\/db\/src\/|apps\/api\/src\/)/;
 
 const naming = (reader: (file: string) => string) =>
@@ -34,6 +36,15 @@ describe("register rows 10 and 11: who may name withUser", () => {
     (target) => {
       const planted = (file: string) =>
         file === target ? `${read(file)}\nvoid createDemoOrganization;` : read(file);
+      expect(naming(planted).filter((file) => !ALLOWED.test(file))).toEqual([target]);
+    },
+  );
+
+  it.each(["apps/worker/src/handlers.ts", "apps/ops/src/cli.ts"])(
+    "control: readDatabaseStorage planted in %s is reported (register row 40)",
+    (target) => {
+      const planted = (file: string) =>
+        file === target ? `${read(file)}\nvoid readDatabaseStorage;` : read(file);
       expect(naming(planted).filter((file) => !ALLOWED.test(file))).toEqual([target]);
     },
   );

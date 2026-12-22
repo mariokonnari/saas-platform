@@ -151,6 +151,12 @@ describe("the rate limits (ADR 0013 D4)", () => {
       "invitation-link-address": { key: "address", max: 30, windowSeconds: 900 },
       // ADR 0015 D3 = A (projects step stop 3), its numbers written out.
       "project-write-user": { key: "user", max: 120, windowSeconds: 3600 },
+      // The demo (going-public stop 6.2; N449 Q3, N450), its numbers written out.
+      "demo-start-address": { key: "address", max: 3, windowSeconds: 3600 },
+      "demo-start-address-day": { key: "address", max: 10, windowSeconds: 86_400 },
+      "demo-start-global": { key: "global", max: 20, windowSeconds: 86_400 },
+      "demo-write": { key: "demo", max: 50, windowSeconds: 86_400 },
+      "demo-invitation": { key: "demo", max: 10, windowSeconds: 86_400 },
     });
     // The per-user bucket of change password (note N226), held to its numbers here.
     expect(RATE_LIMIT_BUCKETS["change-password-account"]).toEqual({

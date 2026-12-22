@@ -9,7 +9,7 @@ import {
   validatePassword,
   type PasswordPolicyReason,
 } from "@saas/core";
-import { withUnscoped, type Database, type User } from "@saas/db";
+import { withUnscoped, withUser, type Database, type User } from "@saas/db";
 import {
   authMeQuerySchema,
   authMeResponseSchema,
@@ -18,6 +18,7 @@ import {
   changePasswordResponseSchema,
   checkEmailResponseSchema,
   emailOnlyBodySchema,
+  isReservedDemoAddress,
   loginBodySchema,
   PASSWORD_BUSY_RETRY_SECONDS,
   resetPasswordBodySchema,
@@ -32,6 +33,7 @@ import {
 } from "@saas/shared";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest, RouteHandlerMethod } from "fastify";
 import {
+  demoAccountBody,
   errorBody,
   invalidCredentialsBody,
   invalidCurrentPasswordBody,
@@ -83,12 +85,25 @@ export function authRoutes({
   database,
   session,
   signUp,
+  demo,
 }: {
   database: Database;
   session: SessionSettings;
   /** Public sign-up open (SIGNUP_ENABLED, ADR 0016 D4). Off: the sign-up route is not registered at all. */
   signUp: boolean;
+  /** The demo offered (DEMO_ENABLED, going-public stop 6.2): only what GET /auth/options says; the demo routes are registered in app.ts. */
+  demo: boolean;
 }): FastifyPluginAsync {
+  /** The caller's demo, or null for a real account (register row 36): one read of demo_members by the session's user. */
+  const demoOf = (userId: string) => withUser(database, userId, (scope) => scope.demo.identity());
+  // The `demo` field of /auth/me and of a login's answer (going-public stop 6.2): the caller's demo, or null for a real account.
+  const demoField = async (userId: string) => {
+    const identity = await demoOf(userId);
+    return identity === null
+      ? null
+      : { organizationId: identity.organizationId, expiresAt: identity.expiresAt.toISOString() };
+  };
+
   /**
    * Forgot-password and resend-verification: one transaction, one read of the address, and a job only when an account exists. Every case gets
    * the same 202. THE STATED DIFFERENCE (ADR 0013, "Known residual difference"): an unknown address skips the one enqueue insert, so it does
@@ -101,7 +116,9 @@ export function authRoutes({
       if (!body.success) return reply.code(400).send(errorBody(400, request.id));
       await withUnscoped(database, async (unscoped) => {
         const user = await unscoped.users.findByEmail(body.data.email);
-        if (user === null) return;
+        // An address under the reserved demo domain gets nothing (going-public stop 6.2, M13): every demo person has one, no mail can
+        // reach `.example` (RFC 2606), and a job would only be work. The same 202 as an unknown address, which also gets nothing.
+        if (user === null || isReservedDemoAddress(user.email)) return;
         await unscoped.jobs.enqueue(
           "email.send",
           { userId: user.id, template: templateFor(user) },
@@ -123,6 +140,8 @@ export function authRoutes({
       );
       // The session row cascades with the user, so this is the moment between the two reads.
       if (user === null) return refuseSession(request, reply, session);
+      // The caller's demo (going-public stop 6.2): the web shows the demo bar and the time left from it.
+      const demo = await demoField(user.id);
       return authMeResponseSchema.parse({
         user: {
           id: user.id,
@@ -131,6 +150,7 @@ export function authRoutes({
           emailVerifiedAt: user.emailVerifiedAt?.toISOString() ?? null,
         },
         csrfToken: identity.csrfToken,
+        demo,
       });
     });
 
@@ -138,7 +158,7 @@ export function authRoutes({
     // read-only, the same answer for everyone, and no database: it reads the setting the process started with. GET, so CSRF layer 1
     // skips it (apps/api/src/auth/guards.ts).
     scope.get("/auth/options", { config: { policy: "public" } }, async () =>
-      authOptionsResponseSchema.parse({ signUp }),
+      authOptionsResponseSchema.parse({ signUp, demo }),
     );
 
     // Public sign-up exists only when SIGNUP_ENABLED says so (ADR 0016 D4, stop 2). Not registered means the generic 404, the same answer
@@ -151,7 +171,13 @@ export function authRoutes({
         { config: { policy: "public", rateLimit: ["sign-up-address", "sign-up-account"] } },
         async (request, reply) => {
           const body = signUpBodySchema.safeParse(request.body);
-          if (!body.success || !isPlainAddress(body.data.email)) {
+          // The reserved demo domain is refused like any address that cannot be one (going-public stop 6.2, M9): only the demo makes
+          // accounts there, so a sign-up can never take a demo person's address. It says nothing about any account.
+          if (
+            !body.success ||
+            !isPlainAddress(body.data.email) ||
+            isReservedDemoAddress(body.data.email)
+          ) {
             return reply.code(400).send(errorBody(400, request.id));
           }
           const { email, name } = body.data;
@@ -289,6 +315,8 @@ export function authRoutes({
             emailVerifiedAt: user.emailVerifiedAt?.toISOString() ?? null,
           },
           csrfToken: issued.csrfToken,
+          // The same shape as /auth/me: a demo account has no password, so this is null in practice, but it is read, not assumed.
+          demo: await demoField(user.id),
         });
       },
     );
@@ -408,6 +436,11 @@ export function authRoutes({
         const presented = request.cookies[session.cookieName];
         if (identity === null || presented === undefined) {
           return refuseSession(request, reply, session);
+        }
+        // A demo account has no password (N449 Q4): a clear refusal, before any read of a credential and before any hash, rather than
+        // "the current password is not correct" (going-public stop 6.2).
+        if ((await demoOf(identity.userId)) !== null) {
+          return reply.code(403).send(demoAccountBody(request.id));
         }
 
         const account = await withUnscoped(database, async (unscoped) => {

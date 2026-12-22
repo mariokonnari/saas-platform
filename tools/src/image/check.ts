@@ -144,7 +144,9 @@ export const RESPONSE_EXPECTATIONS: readonly ResponseExpectation[] = [
     method: "GET",
     path: "/api/auth/options",
     status: 200,
-    bodyEquals: '{"signUp":false}',
+    // A part, not the whole body (going-public stop 6.2, N451): since 6.2 the answer also says whether the demo is offered, and the
+    // rollback check of the deploy reads this same expectation from a release older than 6.2, whose answer has no `demo`.
+    bodyIncludes: '"signUp":false',
   },
   {
     name: "an unknown API path is the API's 404, not the page",
@@ -159,6 +161,14 @@ export const RESPONSE_EXPECTATIONS: readonly ResponseExpectation[] = [
     path: "/apix",
     status: 200,
     bodyIncludes: PAGE_MARKER,
+  },
+  {
+    name: "the demo is not registered (DEMO_ENABLED=false)",
+    method: "POST",
+    path: "/api/demo",
+    body: {},
+    status: 404,
+    bodyExcludes: PAGE_MARKER,
   },
   {
     name: "sign-up is not registered (SIGNUP_ENABLED=false)",
