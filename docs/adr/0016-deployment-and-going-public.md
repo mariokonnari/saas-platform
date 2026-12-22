@@ -1300,3 +1300,172 @@ This stop also updated the living sources `0016-deploy-sequence.mmd`, `0016-depl
 **How I'd explain this in an interview:** "Behind two proxies, the rate limiter saw one address for everybody: the proxy's. Instead of guessing which header to trust, I shipped a throwaway diagnostic for ten minutes that logged a keyed pseudonym and a class for every candidate, never a raw address, and compared a phone on mobile data with my laptop. Only Cloudflare's header told them apart, and the edge refuses a client that sends its own. So I trust it, but only when the request's path is the one I measured: from the local proxy, through a Cloudflare address two hops back. Every other path falls back to the old shared key, so a mistake costs availability, not a key the attacker picks. I wrote down the case that slips through: Cloudflare's own docs say a Worker could forge the header if it can reach Render's load balancer directly. I can't close that from my side; it needs an authenticated origin connection, which is Render's to configure, and the per-account limit still holds. And the smoke test checks the one property it all rests on at every deploy."
 
 **Περίληψη:** Το rate limiter έβλεπε για όλους τους επισκέπτες την ίδια διεύθυνση, του proxy του Render πάνω στο loopback (`::1`). Ένα προσωρινό diagnostic έδειξε ότι μόνο το `CF-Connecting-IP` ξεχωρίζει το κινητό από τον υπολογιστή, και ότι το edge απορρίπτει με 403 όποιον το στέλνει μόνος του. Επιλογή του owner: το A, με ασφαλή αποτυχία. Το API εμπιστεύεται το header μόνο αν η σύνδεση και ο peer του Caddy είναι loopback και η τρίτη από δεξιά εγγραφή του `X-Forwarded-For` ανήκει στα καρφωμένα ranges του Cloudflare· αλλιώς μένει το κοινό κλειδί. Το ισχυρότερο επιχείρημα κατά: ένας Cloudflare Worker με απευθείας δρόμο προς το load balancer του Render θα μπορούσε να διαλέξει το κλειδί του. Το δέχεται ο owner, γιατί σήμερα ο καθένας μπλοκάρει όλα τα logins, το όριο ανά λογαριασμό ισχύει, τίποτα δεν εκτίθεται, και η πλήρης λύση είναι του Render. Το smoke test ελέγχει σε κάθε deploy ότι το πλαστό header απορρίπτεται. Επίσης ένα χειροκίνητο deploy σταματά πια σε digest άγνωστου commit, και με `forward_only`.
+
+### 2026-12-22: stop 6's plan, demo access: a private organization per visitor (D3 revised)
+
+**Status of this amendment:** decided by the owner on 2026-12-22 (brief, notes N448 and N449). **Planned, not built:** sub-steps 6.1 to 6.4 build it on `feat/demo-access`, and 6.5 deploys it. Two points that the owner's answers raised (F1 and F2 of N448) were answered by the owner the same day and are written below.
+
+- **What it revises:** D3 (B, one shared demo organization reset every hour) becomes D3's own option C, a private organization for each visitor; guard (1) loses its log-out-everywhere half (Q4 below); guard (3) "the demo resets every hour and the screen says so" and O3 B (the reset on wake and hourly while awake) fall away, with no reset of any kind; the landing row of N417 R6 is decided by it (no reset writes anything); the seed command of stop 6 becomes a named function called by the demo route; the demo-access diagram of this ADR's Diagram section and of the 2026-12-04 amendment (both stay as they are, as dated snapshots).
+- **Unchanged:** guard (2) in substance (the demo route exists only when a production setting enables it, is rate-limited per address, and issues sessions only for demo users of the right organization); demo users have no password; change-password is refused for a demo user; sign-up stays off (D4); demo invitations send no email (now through the Demo inbox); D1, D2 as revised, D6 to D8, O1, O2 and O4; the client address of stop 5b; every limit that exists today.
+
+Everyday analogy: the old plan was one show flat that a cleaner tidies every hour, so the next visitor might walk into the last one's mess. Now each visitor gets a hotel room of their own, already furnished, and after a day the room is locked for good. It is not knocked down: the guest book (the audit log) is written in ink and bolted to the room, so a room with entries can only go once the book's pages expire.
+
+**The decisions** (the owner, 2026-12-22; the options were presented with the plan, N448):
+
+| | Choice | The strongest argument against it |
+|---|---|---|
+| **C1 = B** | One private demo organization for each visitor, made by one click; a second browser shows tenant isolation live | It builds a path that only ever adds rows to a 1 GB free database, and nothing is deleted in this stop |
+| **C2 = A** | At 24 hours the demo is **sealed, not deleted**: every demo session's absolute expiry is clamped to the demo's, demo users have no password, so nobody can enter again; `auth.cleanup` removes the dead sessions. No new job. A purge waits for ADR 0012 (a landing row). Production's audit retention is not changed | The only protection against a full database is the cap of the rule below, not a mechanism that removes rows |
+| **C3 = A** | Three tenant-owned tables: `demo_organizations` (the organization, `expires_at`), `demo_members` (a user, the one demo organization it belongs to; the user as primary key) and `demo_inbox`. Never a column on `sessions` (ADR 0003 rule 1) or `users` (a global table has no `organization_id`) | Three more tables to classify, grant, put in the leak suite and register, for a feature that is not the product |
+| **C4 = A** | "View as" switches to a **person** of the same demo organization, with their current role; the session is replaced on the server, its expiry clamped to the demo's; **every switch is audited** (`demo.identity_switched`, Q2) | It is a second way to obtain a session for another user, the most sensitive code of the stop |
+| **C5 = A** | A demo invitation's message, with its raw link, goes to the **Demo inbox**, never to the `Mailer`; the link opens a demo-only accept ("Join as the invitee") that creates a passwordless demo member; register-by-invitation refuses every demo invitation; demo invitations only to a reserved domain (RFC 2606, chosen in 6.2). **The owner's addition:** `demo_inbox.organization_id` references `demo_organizations`, so **the database refuses a raw token for a real organization**; the demo accept still compares the presented token with the invitation's stored hash | Raw tokens sit at rest in the database, a recorded exception to "store only the hash" (the brief's register row 38) |
+| **C6 = A** | The seed's events name the system actor `demo-seed`, the truth; the seed's events, like every event, carry the database's clock, so they read "just now" (ADR 0010) | The first screen of the log is all "demo-seed" and all "just now" |
+| **C7 = A** | The daily global cap is the rate limiter with a new key kind, `global`, in a window of one UTC day. **The owner's addition:** the "full for today" screen shows when the demo reopens in the visitor's local time, with UTC as a fallback | A fifth key kind is a change to the limiter |
+| **C8 = A** | "Try something your role can't do" is a checklist item with a "Send it anyway" button in the demo bar: the real request, and the server's 403 shown. The screens keep R23 (hidden when the role can never use a control) | A demo-only control that sends a request expected to fail may look odd to a reviewer |
+
+**The owner's answers to the plan's questions:**
+
+- **Q1, the global cap by construction, not an alarm.** The rule: **(V + K) x S x H <= m x (L - U)**, where V is the global cap a day, K the smoke test's demos a day, S the size of one demo **measured in 6.1** (not the plan's 50 KB estimate), H = 730 days (the audit log's retention, the horizon until a purge can exist), L Neon's storage limit (1 GB on the free plan, N431), U today's use (read in 6.1 from Neon's own figure), and m the margin. V is the largest whole number that satisfies it; the arithmetic is shown in 6.1; **if V is too low for real use, work stops and the owner is told before any number is chosen.** **The owner's answer to F1 (N448):** S is the worst case a visitor can reach within the limits, not a typical demo. Today's limits allow thousands of audited writes in one demo (120 project writes an hour per user, and the visitor can switch between every user), so one bucket keyed by the demo organization bounds every audited write of a demo (project writes, invitations, role changes, removals, accepts, switches) at **N = 100 a UTC day**; a demo can span two UTC days, so S is the seed plus 2N = 200 events. **Why 100:** a visitor working through "Things to try" in one sitting writes about 20 to 30 audited events (one or two invitations and their accepts, a role change or two, a few project creates, renames and deletes, five to ten switches), so 100 leaves three to five times that; a visitor who reaches it gets the bucket's 429 until the next UTC day. 6.1 counts the events of a scripted sitting on the data layer, and 6.4 counts them again on the browser journey. **The margin m = 0.5** (the owner). **If the arithmetic is too tight** (the owner expects it may be: with a 730-day horizon even a modest worst case can give a V below real use), 6.1 stops and brings the owner the options with numbers, at least: a shorter production audit retention (C2 B), a smaller N, and a horizon shorter than 730 days covered by stop 8's storage alarm; none is chosen without the owner.
+- **Q2:** every switch is audited.
+- **Q3:** 24 hours; 3 demos an hour and 10 a day per client address; the global cap from the Q1 rule.
+- **Q4, log out everywhere is allowed for a demo user: this reverses the log-out-everywhere half of guard (1).** Guard (1) refused it because the demo users were shared, so one visitor could end every other visitor's sessions. With a private organization per visitor, every demo user belongs to one visitor, so log out everywhere reaches only that visitor's own sessions; a refusal would be special-case code that protects no one. Change-password stays refused: a demo user has no credential, and a clear refusal is better than "wrong current password".
+- **Q5:** the smoke test creates a demo on every deploy, and those demos are counted in the Q1 rule (K). **The owner's answer to F2 (N448):** the smoke test's demos go through the same global bucket, so K is inside V; a deploy on a day the cap is full then fails its smoke test and is rolled back, and **its failure message says plainly that the demo cap is full**, so it is never mistaken for a broken release (a test). **An option for 6.4, recorded and not built:** an input of the Deploy workflow's manual run that skips only the demo-creation part of the smoke test, available only on the owner's manual run from `main` and shown in the run's summary, so that a fix can still ship on a day the cap is full.
+- **Q6:** `DEMO_ENABLED` is set on Render before the merge, after two checks reported to the owner (N448 (5)): the live version's environment schemas drop an unknown variable (shown on the compiled loaders), and Render's "Save only" stores a variable without a deploy. The owner sets it with "Save only" at sub-step 6.5, before the merge, and not earlier.
+
+**Privacy (the owner's addition):** the start screen and the README say in one line that **a demo is visible only to its visitor, is kept sealed until a purge exists, and should hold no personal data.** Demo invitations go only to a reserved domain, so no real address is stored by one.
+
+**Required tests, changed** (the others of this ADR are unchanged): the demo route answers 404 unless `DEMO_ENABLED` is on; a demo user's change-password is refused, and log out everywhere works (Q4); two demos cannot see or touch each other on any organization route (generated from the registry); the switch refuses a user of another demo, a real user, an unknown or malformed id and a removed member, with one answer, and never extends the demo; the demo accept refuses another demo's token, a token whose hash does not match, and any accept after expiry; register-by-invitation refuses a demo invitation; a demo invitation sends no email (a fake `Mailer` counts zero) and an invitation to an address outside the reserved domain is refused in a demo organization; **the database refuses a `demo_inbox` row for a real organization** (the owner's addition); forgot-password and resend enqueue nothing for a demo user and answer the same 202; the address buckets and the global cap, also under 20 concurrent starts; the seed's events carry the system actor; every switch writes its event; a demo's audited writes stop at N a UTC day (F1); the smoke test's failure on a full global cap says so plainly (Q5); each of these with the mutation that must turn it red (brief, N449).
+
+**Risks:** demo organizations and their rows are only ever added until the purge exists (the cap of Q1 bounds them); a script can still keep the app awake and use up Render's bandwidth (unchanged by the demo, the brief's risk "The free hosts can stop the demo for the rest of a month"); if Render or Cloudflare changes the measured path, the per-address buckets fall back to the one shared key (stop 5b), and the global cap is then reached sooner.
+
+**What it means for stop 9b:** the demo cannot start from the landing page. A POST from GitHub Pages is cross-site, which CSRF layer 1 refuses, and the cookie must come from the app's origin. The landing page's button opens the app's start screen (a GET that creates nothing), where one click starts the demo. The living sources `0016-landing-wake-sequence.mmd` and `0016-deployment-topology.mmd` are updated (no demo reset; their current copies are in the brief).
+
+The demo tables (source: [docs/diagrams/0016-demo-er.mmd](../diagrams/0016-demo-er.mmd)), a dated snapshot:
+
+```mermaid
+%% ADR 0016, amended 2026-12-22 (going-public stop 6's plan, notes N448 and N449): the demo tables, as planned for sub-step 6.1. Not built.
+%% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-22: stop 6's plan".
+%% A demo user is a users row with a demo_members row and no user_credentials row. The three demo tables are tenant-owned (C3 A), never a column on users or sessions (ADR 0003 rule 1, the classification's global definition).
+erDiagram
+    organizations ||--o| demo_organizations : "is a demo, at most once"
+    demo_organizations ||--o{ demo_members : "has passwordless members"
+    users ||--o| demo_members : "is a demo user of exactly one"
+    organizations ||--o{ memberships : "has"
+    users ||--o{ memberships : "holds"
+    organizations ||--o{ invitations : "has"
+    demo_organizations ||--o{ demo_inbox : "only a demo has an inbox"
+    invitations ||--o| demo_inbox : "its message, with the raw link"
+    organizations ||--o{ audit_logs : "RESTRICT and append-only, so no delete for 24 months"
+    demo_organizations {
+        uuid organization_id PK, FK "organizations, RESTRICT"
+        timestamptz created_at "the database's clock"
+        timestamptz expires_at "created_at plus 24 hours, the database's clock"
+    }
+    demo_members {
+        uuid user_id PK, FK "users, RESTRICT, so one demo organization per user"
+        uuid organization_id FK "demo_organizations, RESTRICT"
+    }
+    demo_inbox {
+        uuid id PK
+        uuid organization_id FK "demo_organizations, so the database refuses a real organization"
+        uuid invitation_id FK "invitations, of the same organization"
+        text link_token "the raw token, demo organizations only (register row 38)"
+        timestamptz created_at "the database's clock"
+    }
+```
+
+Trying the demo (source: [docs/diagrams/0016-demo-access-sequence.mmd](../diagrams/0016-demo-access-sequence.mmd)), a dated snapshot:
+
+```mermaid
+%% ADR 0016: trying the demo without signing up (the owner's decision D3 with its three guards, note N418). Planned for stop 6, not built.
+%% Amended 2026-12-04 (notes N425 and N427): the reset ran on wake and hourly while awake (the owner's choice O3 B).
+%% Amended 2026-12-22 (going-public stop 6's plan, notes N448 and N449): D3 revised, a private organization per visitor (C1 B), sealed after 24 hours and never reset (C2 A). Living source; ADR 0016 keeps the 2026-12-01 version and the 2026-12-22 snapshot.
+sequenceDiagram
+    autonumber
+    participant V as Visitor
+    participant W as Web app (the start screen at /)
+    participant A as API
+    participant DB as PostgreSQL
+    V->>W: opens the app, signed out
+    W->>A: GET /auth/options
+    A-->>W: signUp false, demo true (DEMO_ENABLED)
+    W-->>V: one primary action, Try the live demo, no sign-up,<br/>a small Sign in link, and the privacy line
+    V->>W: one click, a POST, so a link preview or a crawler creates nothing
+    W->>A: POST /demo
+    alt DEMO_ENABLED is off
+        A-->>W: 404, the route is not registered
+    else on
+        A->>A: CSRF layer 1, then the address buckets (3 an hour, 10 a day,<br/>keyed by the stop 5b client address) and the global bucket<br/>(a UTC day, its size from the N449 rule)
+        alt a bucket is full
+            A-->>W: 429, and for the global bucket the time it reopens
+            W-->>V: The demo is full for today, it reopens at a local time (UTC as a fallback)
+        else allowed
+            A->>DB: createDemoOrganization in ONE transaction, the organization and its demo row (24 h),<br/>fictional users with no credential, memberships in every role, projects,<br/>pending invitations, every event by the system actor demo-seed
+            A->>DB: a session for the demo owner, its absolute expiry clamped to the demo's
+            A-->>W: Set-Cookie __Host-sid, the organization
+            W-->>V: the organization, with the demo bar<br/>(View as, the time left, Things to try, the Demo inbox)
+        end
+    end
+    Note over V,DB: At expiry every demo session has ended (the clamp) and demo users have no password,<br/>so nobody can enter again. The organization is SEALED, not deleted, because its audit rows<br/>RESTRICT the delete for 24 months (ADR 0010). auth.cleanup removes the dead sessions.<br/>A purge waits for ADR 0012 (a landing row)
+    V->>W: a later visit, with the dead cookie
+    W-->>V: Your demo has ended, with one button to start a new one
+    Note over A,DB: Refused for a demo user, change password, create an organization,<br/>accept into a non-demo organization, the login form (no credential),<br/>forgot-password and resend (the same 202, nothing enqueued).<br/>Log out everywhere is allowed (N449 Q4, D3 guard 1 reversed)
+```
+
+"View as" (source: [docs/diagrams/0016-demo-switch-flowchart.mmd](../diagrams/0016-demo-switch-flowchart.mmd)), a dated snapshot:
+
+```mermaid
+flowchart TD
+    %% ADR 0016, amended 2026-12-22 (going-public stop 6's plan, notes N448 and N449): the "View as" switch (C4 A), as planned for sub-steps 6.1 and 6.2. Not built.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-22: stop 6's plan".
+    start(["POST /demo/switch with a userId, from a signed-in session"]) --> guards{"CSRF layers 1 and 2, the session,<br/>the demo-switch-user bucket?"}
+    guards -->|"no"| own["The guard's own refusal"]
+    guards -->|"yes"| caller{"Is the caller a demo member?<br/>(demo_members by the session's user)"}
+    caller -->|"no"| same["ONE refusal, the same for every case below,<br/>nothing written"]
+    caller -->|"yes"| live{"Is the caller's demo still live?<br/>(expires_at after now, the database's clock)"}
+    live -->|"no"| same
+    live -->|"yes"| target{"Is the target a demo member<br/>of the SAME demo organization?"}
+    target -->|"no: another demo's, a real user,<br/>unknown, malformed"| same
+    target -->|"yes"| member{"Is the target still a member<br/>of that organization?"}
+    member -->|"no: removed"| same
+    member -->|"yes"| switch["ONE transaction: this session deleted, the target's created<br/>with its absolute expiry clamped to the demo's and a new CSRF token,<br/>and demo.identity_switched (actor the caller, target the new user, N449 Q2)"]
+    switch --> done["Set-Cookie and the new identity,<br/>announced in a status live region"]
+```
+
+The Demo inbox (source: [docs/diagrams/0016-demo-inbox-sequence.mmd](../diagrams/0016-demo-inbox-sequence.mmd)), a dated snapshot:
+
+```mermaid
+%% ADR 0016, amended 2026-12-22 (going-public stop 6's plan, notes N448 and N449): a demo invitation goes to the Demo inbox, never to email (C5 A), as planned for sub-step 6.3. Not built.
+%% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-22: stop 6's plan".
+sequenceDiagram
+    autonumber
+    participant V as Visitor (as a demo member who may invite)
+    participant A as API
+    participant DB as PostgreSQL
+    participant WK as Worker (invitation.send)
+    V->>A: POST invitations, an address at the reserved demo domain, a role
+    A->>A: the usual permission and buckets,<br/>and in a demo organization the reserved domain only
+    A->>DB: the invitation and its job in one transaction (ADR 0005 rule 1)
+    WK->>DB: the handler makes the token and stores its hash on the invitation (ADR 0014)
+    alt the organization has a demo_organizations row
+        WK->>DB: the message with its raw link into demo_inbox, whose foreign key<br/>to demo_organizations refuses any real organization
+        Note over WK: the Mailer is never called for a demo organization<br/>(a test counts zero sends)
+    else a real organization
+        WK->>WK: the Mailer sends the email as today,<br/>and nothing goes into demo_inbox
+    end
+    V->>A: GET the Demo inbox, of the caller's own demo organization only
+    A-->>V: the messages, each with its link
+    V->>A: opens a link, the demo accept, Join as the invitee (demo)
+    A->>DB: the invitation found by the HASH of the presented token, live,<br/>of the caller's own demo organization, the demo not expired
+    alt any check fails
+        A-->>V: one refusal, nothing written
+    else every check passes
+        A->>DB: ONE transaction, a fictional user with no credential, its membership<br/>with the invited role, its demo_members row, the invitation consumed,<br/>the events, and the session switched to the new member (clamped)
+        A-->>V: now viewing as the new member
+    end
+    Note over A,DB: Register by invitation (with a password) refuses every invitation of a demo organization,<br/>so the demo is never a way around sign-up being off (D4)
+```
+
+**How I'd explain this in an interview:** "An interviewer on an earlier project never got in, because the instant-login buttons sat next to a login form. So here the first screen has one button, and one click makes a private company just for you, filled with fictional people in every role. 'View as' really swaps your session on the server, so when you are a viewer the API refuses you, and a button lets you watch it refuse. Invitations land in an in-app inbox instead of anyone's email. I planned to delete expired demos with a job and found I couldn't: my audit log is append-only and every event references its organization, so a demo with history cannot be deleted until its log partitions expire. I kept the audit log's guarantee and sealed demos instead, and I sized the daily cap so that the worst case fits the free database by arithmetic, not by hoping an alarm fires."
+
+**Περίληψη:** Το D3 αλλάζει με απόφαση του owner: κάθε επισκέπτης παίρνει με ένα κλικ δικό του ιδιωτικό demo οργανισμό, με φανταστικά μέλη σε κάθε ρόλο, και μετά από 24 ώρες ο οργανισμός σφραγίζεται. Δεν διαγράφεται, γιατί το append-only audit log τον αναφέρει με RESTRICT· η διαγραφή περιμένει το ADR 0012. Το «View as» αλλάζει το session στον server μόνο μέσα στον ίδιο demo οργανισμό, και κάθε αλλαγή γράφεται στο audit log. Οι προσκλήσεις πηγαίνουν σε εσωτερικό Demo inbox, και η βάση αρνείται raw token για πραγματικό οργανισμό. Το ημερήσιο όριο υπολογίζεται ώστε η χειρότερη περίπτωση να χωράει στο δωρεάν όριο αποθήκευσης. Το χειρότερο demo φράσσεται με N = 100 audited writes ανά UTC ημέρα, τα demos του smoke test μετράνε στο ίδιο όριο με σαφές μήνυμα όταν είναι γεμάτο, και αν οι αριθμοί δεν βγαίνουν, ο owner διαλέγει ανάμεσα σε επιλογές με αριθμούς.

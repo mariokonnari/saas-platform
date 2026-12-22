@@ -1,0 +1,15 @@
+flowchart TD
+    %% ADR 0016, amended 2026-12-22 (going-public stop 6's plan, notes N448 and N449): the "View as" switch (C4 A), as planned for sub-steps 6.1 and 6.2. Not built.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-22: stop 6's plan".
+    start(["POST /demo/switch with a userId, from a signed-in session"]) --> guards{"CSRF layers 1 and 2, the session,<br/>the demo-switch-user bucket?"}
+    guards -->|"no"| own["The guard's own refusal"]
+    guards -->|"yes"| caller{"Is the caller a demo member?<br/>(demo_members by the session's user)"}
+    caller -->|"no"| same["ONE refusal, the same for every case below,<br/>nothing written"]
+    caller -->|"yes"| live{"Is the caller's demo still live?<br/>(expires_at after now, the database's clock)"}
+    live -->|"no"| same
+    live -->|"yes"| target{"Is the target a demo member<br/>of the SAME demo organization?"}
+    target -->|"no: another demo's, a real user,<br/>unknown, malformed"| same
+    target -->|"yes"| member{"Is the target still a member<br/>of that organization?"}
+    member -->|"no: removed"| same
+    member -->|"yes"| switch["ONE transaction: this session deleted, the target's created<br/>with its absolute expiry clamped to the demo's and a new CSRF token,<br/>and demo.identity_switched (actor the caller, target the new user, N449 Q2)"]
+    switch --> done["Set-Cookie and the new identity,<br/>announced in a status live region"]

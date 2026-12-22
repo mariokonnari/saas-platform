@@ -1,0 +1,29 @@
+%% ADR 0016, amended 2026-12-22 (going-public stop 6's plan, notes N448 and N449): a demo invitation goes to the Demo inbox, never to email (C5 A), as planned for sub-step 6.3. Not built.
+%% Living source: embedded in the brief's "Going public decision notes (step l)" and, as a dated snapshot, in ADR 0016's amendment "2026-12-22: stop 6's plan".
+sequenceDiagram
+    autonumber
+    participant V as Visitor (as a demo member who may invite)
+    participant A as API
+    participant DB as PostgreSQL
+    participant WK as Worker (invitation.send)
+    V->>A: POST invitations, an address at the reserved demo domain, a role
+    A->>A: the usual permission and buckets,<br/>and in a demo organization the reserved domain only
+    A->>DB: the invitation and its job in one transaction (ADR 0005 rule 1)
+    WK->>DB: the handler makes the token and stores its hash on the invitation (ADR 0014)
+    alt the organization has a demo_organizations row
+        WK->>DB: the message with its raw link into demo_inbox, whose foreign key<br/>to demo_organizations refuses any real organization
+        Note over WK: the Mailer is never called for a demo organization<br/>(a test counts zero sends)
+    else a real organization
+        WK->>WK: the Mailer sends the email as today,<br/>and nothing goes into demo_inbox
+    end
+    V->>A: GET the Demo inbox, of the caller's own demo organization only
+    A-->>V: the messages, each with its link
+    V->>A: opens a link, the demo accept, Join as the invitee (demo)
+    A->>DB: the invitation found by the HASH of the presented token, live,<br/>of the caller's own demo organization, the demo not expired
+    alt any check fails
+        A-->>V: one refusal, nothing written
+    else every check passes
+        A->>DB: ONE transaction, a fictional user with no credential, its membership<br/>with the invited role, its demo_members row, the invitation consumed,<br/>the events, and the session switched to the new member (clamped)
+        A-->>V: now viewing as the new member
+    end
+    Note over A,DB: Register by invitation (with a password) refuses every invitation of a demo organization,<br/>so the demo is never a way around sign-up being off (D4)

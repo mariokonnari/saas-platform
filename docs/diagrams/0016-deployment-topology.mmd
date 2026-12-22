@@ -10,6 +10,7 @@
 %% Updated 2026-12-15 (going-public stop 5, note N446): the deploy workflow as built (not run yet), its two environments, the migration only when a release needs one.
 %% Updated 2026-12-18 (going-public stop 5, note N446 (18)): the deploy workflow ran, deploy 1 of 5e687d7; every visitor gets the same limiter key, confirmed.
 %% Updated 2026-12-18 (going-public stop 5b, note N447): the limiter keys CF-Connecting-IP when the request came through Cloudflare and Render's proxy, otherwise the shared key.
+%% Updated 2026-12-22 (going-public stop 6's plan, notes N448 and N449): no demo reset any more (D3 revised: a private demo organization per visitor, sealed after 24 hours); demo invitations go to the Demo inbox, never to Resend.
 flowchart LR
     visitor["Visitor, from the CV link"]
     subgraph PAGES["GitHub Pages from this repository, on its github.io address (no domain for now, D2 revised), once the repository is public (O4 A)"]
@@ -22,7 +23,7 @@ flowchart LR
             direction TB
             caddy["Caddy<br/>serves apps/web/dist, CSP, HSTS, Referrer-Policy<br/>robots.txt disallows every crawler<br/>strips /api (N34)"]
             api["Node: apps/api<br/>runtime role only, exit 78 otherwise"]
-            worker["Node: apps/worker (O1 A)<br/>runtime role, pg-boss polls only while awake<br/>the demo reset on wake and hourly while awake (D3, O3 B)<br/>auth.cleanup on its pg-boss cron, every 10 min while awake (O2 A)<br/>the mail API key checked at start"]
+            worker["Node: apps/worker (O1 A)<br/>runtime role, pg-boss polls only while awake<br/>no demo reset (stop 6's plan: a demo per visitor, sealed after 24 h)<br/>demo invitations into the Demo inbox, never the Mailer<br/>auth.cleanup on its pg-boss cron, every 10 min while awake (O2 A)<br/>the mail API key checked at start"]
             caddy -->|"/api/* as /*"| api
         end
         ingress --> caddy
