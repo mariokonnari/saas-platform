@@ -1,13 +1,14 @@
 flowchart TD
     %% ADR 0016, amended 2026-12-22 (going-public stop 6.1, note N450): how the demo's storage stays bounded, the owner's combination of B, A and C.
-    %% Living source: embedded in the brief's "Going public decision notes (step l)"; a dated snapshot in ADR 0016's amendment "2026-12-22: stop 6.1".
+    %% Updated 2026-12-22 (the owner's answers at 6.1's approval, N450): the storage fuse of 6.2, stop 8's storage alarm, 3 months of production audit retention, V = 20.
+    %% Living source: embedded in the brief's "Going public decision notes (step l)"; dated snapshots in ADR 0016's amendments "2026-12-22: stop 6.1" and "2026-12-22: stop 6.1 approved".
     %% S is measured on scratch clones (200 demos): 203,776 bytes kept per demo at the worst case of the bounds below. V is the daily global cap, K (the smoke test's demos) inside it.
-    visit(["A visitor's demo, 24 hours"]) --> bounds["B: the per-demo bucket, 50 audited writes and 10 invitations a UTC day.<br/>The limiter's windows are fixed UTC windows, so a demo can see two:<br/>at most 100 writes and 20 invitations, S = 203,776 bytes"]
-    bounds --> cap["The global cap V a day, from (V + K) x S x H <= m x (L - U),<br/>m = 0.5, L = 1 GiB, U read on Neon's Branches page,<br/>H = the longest a demo's rows can live"]
-    cap --> stop8{"Is stop 8 live?<br/>(the purge of sealed demos, the production retention,<br/>the scheduled audit-partitions)"}
-    stop8 -->|"no: the bridge, C"| bridge["Nothing is deleted. The rows grow by at most V x S a day,<br/>so m x (L - U) is reached H days after the demo opens:<br/>stop 8's deadline. The demo link is not published"]
-    stop8 -->|"yes: A"| purge["Production keeps the audit log for a few months (a production setting;<br/>ADR 0010's 24 months stays the default). A sealed demo is purged<br/>once its audit partitions are dropped, the organization row last"]
-    bridge --> late{"Deadline reached<br/>before stop 8?"}
-    late -->|"yes"| off["Not decided (an open point of N450). DEMO_ENABLED off stops the growth;<br/>left on, Neon's limit fails every INSERT and UPDATE,<br/>logins included"]
-    late -->|"no"| purge
-    purge --> steady["Steady state: at most V x S x H bytes of demos,<br/>within half of what is left of Neon's free storage"]
+    visit(["A visitor asks for a demo: POST /demo"]) --> fuse{"6.2's storage fuse: the database's size,<br/>read at most about once a minute,<br/>at or below m x L (512 MiB)?"}
+    fuse -->|"no, or the size cannot be read (fails closed)"| full["The demo is full answer: no new demo.<br/>Logins and existing demos keep working,<br/>because the database is still below Neon's limit"]
+    fuse -->|"yes"| cap{"The global cap V = 20 a day not yet reached?<br/>(V + K) x S x H <= m x (L - U), m = 0.5, L = 1 GiB,<br/>U = 10 MiB, H = 125 days (3 months of retention)"}
+    cap -->|"no"| full
+    cap -->|"yes"| bounds["A new demo, 24 hours. B: the per-demo bucket,<br/>50 audited writes and 10 invitations a UTC day (fixed UTC windows,<br/>so at most 100 and 20 in a demo): S = 203,776 bytes"]
+    bounds --> stop8{"Is stop 8 live?<br/>(the purge of sealed demos, 3 months of production retention,<br/>the scheduled audit-partitions, the storage alarm)"}
+    stop8 -->|"no: the bridge, C"| bridge["Nothing is deleted, and the demo link is not published.<br/>At the full cap m x (L - U) is reached 130 days after the demo opens:<br/>stop 8's deadline. If it comes first, the fuse stops new demos"]
+    stop8 -->|"yes: A"| purge["Production keeps the audit log 3 months (a production setting;<br/>ADR 0010's 24 months stays the default). A sealed demo is purged<br/>once its audit partitions are dropped, the organization row last"]
+    purge --> steady["Steady state: at most V x S x H = 485.8 MiB of demos plus U,<br/>below the fuse; stop 8's storage alarm warns if that fails"]

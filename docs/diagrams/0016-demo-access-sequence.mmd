@@ -1,7 +1,7 @@
 %% ADR 0016: trying the demo without signing up (the owner's decision D3 with its three guards, note N418). Planned for stop 6, not built.
 %% Amended 2026-12-04 (notes N425 and N427): the reset ran on wake and hourly while awake (the owner's choice O3 B).
 %% Amended 2026-12-22 (going-public stop 6's plan, notes N448 and N449): D3 revised, a private organization per visitor (C1 B), sealed after 24 hours and never reset (C2 A). Living source; ADR 0016 keeps the 2026-12-01 version and the 2026-12-22 snapshot.
-%% Updated 2026-12-22 (going-public stop 6.1, note N450): sealed demos are purged by stop 8 after a production audit retention of a few months; the global bucket sized by the Q1 rule with the measured worst case.
+%% Updated 2026-12-22 (going-public stop 6.1, note N450): sealed demos are purged by stop 8 after a production audit retention of 3 months; the global bucket sized by the Q1 rule with the measured worst case (20 a day); the storage fuse of 6.2 (the owner, at 6.1's approval).
 sequenceDiagram
     autonumber
     participant V as Visitor
@@ -17,8 +17,8 @@ sequenceDiagram
     alt DEMO_ENABLED is off
         A-->>W: 404, the route is not registered
     else on
-        A->>A: CSRF layer 1, then the address buckets (3 an hour, 10 a day,<br/>keyed by the stop 5b client address) and the global bucket<br/>(a UTC day, its size from the Q1 rule, N450)
-        alt a bucket is full
+        A->>A: CSRF layer 1, then the address buckets (3 an hour, 10 a day,<br/>keyed by the stop 5b client address) and the global bucket<br/>(a UTC day, 20 a day by the Q1 rule, N450), and the storage fuse:<br/>the database size, read at most about once a minute, above m x L (512 MiB) or unreadable means full
+        alt a bucket is full, or the storage fuse
             A-->>W: 429, and for the global bucket the time it reopens
             W-->>V: The demo is full for today, it reopens at a local time (UTC as a fallback)
         else allowed
@@ -28,7 +28,7 @@ sequenceDiagram
             W-->>V: the organization, with the demo bar<br/>(View as, the time left, Things to try, the Demo inbox)
         end
     end
-    Note over V,DB: At expiry every demo session has ended (the clamp) and demo users have no password,<br/>so nobody can enter again. The organization is SEALED, not deleted, because its audit rows<br/>RESTRICT the delete within the audit retention (ADR 0010). auth.cleanup removes the dead sessions.<br/>Stop 8 purges a sealed demo once its audit partitions are dropped, with a production retention of a few months<br/>(ADR 0012 decided first, N450). Until then nothing is deleted and the demo link is not published
+    Note over V,DB: At expiry every demo session has ended (the clamp) and demo users have no password,<br/>so nobody can enter again. The organization is SEALED, not deleted, because its audit rows<br/>RESTRICT the delete within the audit retention (ADR 0010). auth.cleanup removes the dead sessions.<br/>Stop 8 purges a sealed demo once its audit partitions are dropped, with a production retention of 3 months<br/>(ADR 0012 decided first, N450). Until then nothing is deleted and the demo link is not published
     V->>W: a later visit, with the dead cookie
     W-->>V: Your demo has ended, with one button to start a new one
     Note over A,DB: Refused for a demo user, change password, create an organization,<br/>accept into a non-demo organization, the login form (no credential),<br/>forgot-password and resend (the same 202, nothing enqueued).<br/>Log out everywhere is allowed (N449 Q4, D3 guard 1 reversed)
