@@ -1227,7 +1227,7 @@ sequenceDiagram
 
 ### 2026-12-18: D4's client IP behind Render and Cloudflare (going-public stop 5b)
 
-**Status of this amendment:** a pointer. The decision, its options and the strongest argument against it are in ADR 0016's amendment "2026-12-18: stop 5b" and the brief's note N447; decided by the owner on 2026-12-18 and built on `fix/client-address-and-forward-only`, not live until that pull request is merged and deployed.
+**Status of this amendment:** a pointer. The decision, its options and the strongest argument against it are in ADR 0016's amendment "2026-12-18: stop 5b" and the brief's note N447; decided by the owner on 2026-12-18 and built on `fix/client-address-and-forward-only`, not live until that pull request is merged and deployed. *(Merged as `5073c69`, pull request #20, and deployed on 2026-12-19; shown live on 2026-12-22, brief, note N447 (6).)*
 
 - **What changes in D4:** "Client IP: Fastify `trustProxy` is `false` unless `TRUSTED_PROXY_HOPS` is set to an integer; it is never `true`" still holds, but the limiter's address key and the log's pseudonym no longer read `request.ip`. They read `request.clientAddress` (`apps/api/src/client-address.ts`): `CF-Connecting-IP` when the request came from Caddy, through Render's proxy on loopback, with a Cloudflare hop third from the right of `X-Forwarded-For` (Cloudflare's ranges pinned in `packages/shared`), and the header holds one address; otherwise `request.ip`, as before. With no `TRUSTED_PROXY_HOPS`, nothing changes.
 - **Why:** behind Render, `request.ip` was Caddy's peer, Render's proxy, so every visitor shared the per-address counters (ADR 0016, amendment of 2026-12-18 and stop 5b).
